@@ -69,7 +69,7 @@ def client():
 {% endif %}
     with TestClient(app) as test_client:
 {% if accounts %}
-        opened = test_client.post("/auth/sign-up", json=FIRST_ACCOUNT)
+        opened = test_client.post("/auth/sign-up", json={**FIRST_ACCOUNT, "setup_code": accounts.SETUP_CODE})
         assert opened.status_code == 201, opened.text
         test_client.headers["Authorization"] = "Bearer " + opened.json()["access_token"]
 {% endif %}

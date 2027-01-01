@@ -10,6 +10,16 @@ export interface OfferedProvider {
   id: string;
   label: string;
   start: string;
+  /** The address of the app that the person gets back to. */
+  app_url: string;
+}
+
+/** One that the app was made for and that lacks something where the backend runs. */
+export interface ProviderToSetUp {
+  id: string;
+  label: string;
+  missing: string[];
+  redirect_address: string;
 }
 
 const KEY = "besser.sign-in";
@@ -17,7 +27,8 @@ const AGAIN = "Please try again.";
 const PROBLEMS = new Map([
   ["too_many", "Too many attempts. Wait 15 minutes, then try again."],
   ["unreachable", "Signing in this way does not work at the moment. Please try again later."],
-  ["expired", `This sign-in took too long, or it began in another window. ${AGAIN}`],
+  ["set_up", "Signing in this way is not set up right yet. Whoever runs the app finds what to correct in the log of its backend."],
+  ["expired", `This sign-in took too long, or it began in another window or at another address of this app. ${AGAIN}`],
   ["cancelled", "You stopped signing in."],
   ["not_ready", "This app has no account yet. Create the first one with a user name and a password."],
   ["unverified", "This e-mail address is not confirmed as yours, so the app cannot let you in. Ask its administrator for help."],
@@ -26,6 +37,10 @@ const PROBLEMS = new Map([
 
 /** The providers that this app is set up for. */
 export const offeredProviders = (): Promise<OfferedProvider[]> => apiRequest<OfferedProvider[]>("GET", "/auth/providers");
+
+/** For an administrator: the others, and what they lack. */
+export const providersToSetUp = (): Promise<ProviderToSetUp[]> =>
+  apiRequest<ProviderToSetUp[]>("GET", "/auth/providers/to-set-up");
 
 interface Return {
   /** Whether the person is back from a provider and the session is about to open. */
@@ -56,6 +71,10 @@ const base64url = (bytes: Uint8Array): string =>
 /** Leaves for the provider. The person comes back to `address`, a path of this app. */
 export const signInWith = async (provider: OfferedProvider, address: string): Promise<void> => {
   forgetProblem();
+  if (new URL(provider.app_url).origin !== window.location.origin) { // it would end at an app that did not start it
+    change({ busy: false, problem: `Signing in with ${provider.label} works only at ${provider.app_url}. Open the app there, or sign in with a user name and a password.` });
+    return;
+  }
   if (!window.crypto?.subtle) { // a browser has it only on https and on this computer
     change({ busy: false, problem: `Signing in with ${provider.label} needs a secure address: open this app with https.` });
     return;

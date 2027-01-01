@@ -30,7 +30,7 @@ from urllib.parse import urlencode, urlsplit
 
 import httpx
 import jwt
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
@@ -67,7 +67,8 @@ def _own_address(variable: str, default: str) -> Optional[str]:
 APP_URL = _own_address("APP_URL", "http://localhost:3000")
 API_URL = _own_address("API_URL", "http://localhost:{{ port or 8000 }}")
 #: Whoever has an address of these domains gets an account by signing in. None by default.
-DOMAINS = {accounts._normal_email(name) for name in os.environ.get("SIGN_IN_DOMAINS", "").split(",") if name.strip()}
+DOMAINS = {accounts._normal_email(name).lstrip("@") for name in re.split(r"[,;\s]+", os.environ.get("SIGN_IN_DOMAINS", ""))
+           if name.strip("@")}
 
 
 @dataclass(frozen=True)
@@ -79,15 +80,10 @@ class Provider:
     address: str
     #: The environment variables it needs: the client id, the secret, and any other.
     variables: Tuple[str, ...]
-    #: Whether the claims of an ID token say that its e-mail address is the person's own.
-    is_verified: Callable[[dict], bool]
+    #: The claim of an ID token that says that its e-mail address is the person's own.
+    verified: str
     #: Whether the account at the provider is managed by the organisation that has this domain.
     is_managed_by: Callable[[dict, str], bool]
-
-
-def _says(claim: str) -> Callable[[dict], bool]:
-    """Whether a claim is true, which is sent as a boolean, a text or a 1."""
-    return lambda claims: str(claims.get(claim)).lower() in ("true", "1")
 
 
 {% if "microsoft" in providers %}
@@ -102,7 +98,7 @@ PROVIDERS: Dict[str, Provider] = {
         label="Google",
         address="https://accounts.google.com",
         variables=("{{ variables["google"] | join('", "') }}"),
-        is_verified=_says("email_verified"),
+        verified="email_verified",
         # The address alone does not say so: anyone can make a Google account with an address of another provider,
         # and keeps it after losing the address. ``hd`` is there only for an account of a Google Workspace.
         is_managed_by=lambda claims, domain: str(claims.get("hd", "")).lower() == domain,
@@ -115,19 +111,22 @@ PROVIDERS: Dict[str, Provider] = {
         variables=("{{ variables["microsoft"] | join('", "') }}"),
         # Microsoft sends no ``email_verified``, and any tenant can write any address into ``email``. ``xms_edov``
         # says that the address is of a domain the tenant proved to own; the app registration has to ask for it.
-        is_verified=_says("xms_edov"),
+        verified="xms_edov",
         is_managed_by=lambda claims, domain: _TENANT.lower() not in _OPEN_TENANTS,
     ),
 {% endif %}
 }
 
 
+def _missing(provider: Provider) -> List[str]:
+    """The variables that keep the provider off. The "..." of the README's example says nothing either."""
+    return [name for name in provider.variables if not os.environ.get(name, "").strip(" .")] + [
+        name for name, address in (("APP_URL", APP_URL), ("API_URL", API_URL)) if address is None]
+
+
 def offered() -> Dict[str, Provider]:
     """The providers that can be used: those whose variables are all set."""
-    if APP_URL is None or API_URL is None:
-        return {}
-    return {name: provider for name, provider in PROVIDERS.items()
-            if all(os.environ.get(variable, "").strip() for variable in provider.variables)}
+    return {name: provider for name, provider in PROVIDERS.items() if not _missing(provider)}
 
 
 def _client(provider: Provider) -> Tuple[str, str]:
@@ -177,11 +176,32 @@ def _discover(provider: Provider) -> Tuple[dict, _Keys]:
             document["authorization_endpoint"], document["token_endpoint"]
             # With the certificates httpx trusts: those of Python itself are missing in some installations.
             keys = _Keys(document["jwks_uri"], timeout=10, ssl_context=httpx.create_ssl_context())
+        except httpx.HTTPStatusError as failure:
+            if failure.response.status_code in (400, 404) and len(provider.variables) > 2:
+                raise _Refused("set_up", f"{provider.label} knows no organisation with this ID: check "
+                                         f"{provider.variables[2]}, then start the backend again.") from None
+            raise _Refused("unreachable", f"{provider.label} cannot be asked how to sign in: it answers "
+                                          f"{failure.response.status_code}") from None
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as failure:
             raise _Refused("unreachable", f"{provider.label} cannot be asked how to sign in: "
                                           f"{type(failure).__name__}") from None
         _documents[provider.address] = (time.monotonic(), document, keys)
     return document, keys
+
+
+def _advice(provider: Provider, error: str) -> Optional[str]:
+    """What to correct after this error of the provider; None when it is not about how the app is set up."""
+    client_id, client_secret = provider.variables[:2]
+    return {
+        "invalid_client": f"Check {client_id} and {client_secret}: the secret is mistyped or too old, or it is the ID of the "
+                          "secret and not its value. If in doubt, make a new secret",
+        "unauthorized_client": f"Check {' and '.join((client_id, *provider.variables[2:]))}: this app is not known there",
+        "redirect_uri_mismatch": f"Register the redirect address {_callback_address(_id_of(provider))} at {provider.label}",
+    }.get(error)
+
+
+def _id_of(provider: Provider) -> str:
+    return next(name for name, entry in PROVIDERS.items() if entry is provider)
 
 
 def _claims(provider: Provider, code: str, started) -> dict:
@@ -196,10 +216,14 @@ def _claims(provider: Provider, code: str, started) -> dict:
     except (httpx.HTTPError, ValueError) as failure:
         raise _Refused("unreachable", f"{provider.label} gave no token: {type(failure).__name__}") from None
     if answer.status_code != 200 or not isinstance(answered, dict) or not isinstance(answered.get("id_token"), str):
-        # Of the answer only the name of the error is logged: the rest can hold what was sent.
-        error = str(answered.get("error", "")) if isinstance(answered, dict) else ""
+        # Of the answer only the name and the number of the error are logged: the rest can hold what was sent.
+        answered = answered if isinstance(answered, dict) else {}
+        error = str(answered.get("error", ""))
         error = error if re.fullmatch(r"[a-z_]{1,40}", error) else "no reason"
-        raise _Refused("failed", f"{provider.label} gave no token: {answer.status_code}, {error}")
+        number = re.search(r"AADSTS\d{1,9}", str(answered.get("error_description", "")))
+        said = f"{provider.label} gave no token: {answer.status_code}, {error}{f' ({number[0]})' if number else ''}"
+        advice = _advice(provider, error)
+        raise _Refused("set_up", f"{said}. {advice}, then start the backend again.") if advice else _Refused("failed", said)
     try:
         return _checked(answered["id_token"], document["issuer"], keys, client_id, started.nonce)
     except jwt.PyJWKClientConnectionError as failure:
@@ -243,9 +267,12 @@ def _account_for(db, provider: Provider, claims: dict) -> int:
         return known
     # Nobody signed in as this person yet: the address decides, this one time, and only when it is theirs.
     email = claims.get("email")
-    if not isinstance(email, str) or not provider.is_verified(claims):
-        raise _Refused("unverified", f"{provider.label} does not say that the e-mail address of this person is "
-                                     "verified (see the README: what the app registration has to send).")
+    if not isinstance(email, str) or provider.verified not in claims:
+        lacks = provider.verified if isinstance(email, str) else "email"
+        raise _Refused("unverified", f"{provider.label} sent no claim {lacks}, so the e-mail address of this person is not "
+                                     "known to be verified (see the README: what the app registration has to send).")
+    if str(claims[provider.verified]).lower() not in ("true", "1"):  # sent as a boolean, a text or a 1
+        raise _Refused("unverified", f"{provider.label} says that the e-mail address of this person is not verified.")
     email = accounts._normal_email(email)
     domain = email.rpartition("@")[2]
     account_id = db.scalar(select(accounts._EmailRow.account_id).where(accounts._EmailRow.email == email))
@@ -256,7 +283,8 @@ def _account_for(db, provider: Provider, claims: dict) -> int:
         added = accounts.add_person(db, email) if len(email) <= 254 else None
         account_id = added.id if added is not None else None
     if account_id is None:
-        raise _Refused("not_invited")
+        raise _Refused("not_invited", f"Somebody signed in with {provider.label} whose e-mail address no account has: an "
+                                      "administrator adds it under Manage accounts.")
     db.add(accounts._IdentityRow(account_id=account_id, identity=identity))
     try:
         accounts._save(db)
@@ -280,6 +308,19 @@ class OfferedProvider(BaseModel):
     label: str
     #: Where the page sends the browser, with its ``challenge``.
     start: str
+    #: The one address of the app that people get back to.
+    app_url: str
+
+
+class ProviderToSetUp(BaseModel):
+    """A provider that the app was made for and that is off."""
+
+    id: str
+    label: str
+    #: The environment variables that have no value, or no right one.
+    missing: List[str]
+    #: What to register at the provider.
+    redirect_address: str
 
 
 class Exchange(BaseModel):
@@ -292,7 +333,7 @@ router = APIRouter(prefix="/auth", tags=["Accounts"], default_response_class=JSO
 
 
 def _callback_address(provider_id: str) -> str:
-    return f"{API_URL}{_PATH}/{provider_id}/callback"
+    return f"{API_URL or '<API_URL>'}{_PATH}/{provider_id}/callback"
 
 
 def _s256(value: str) -> str:
@@ -301,7 +342,7 @@ def _s256(value: str) -> str:
 
 def _count(step: str, request: Request) -> None:
     accounts._count_attempt(accounts.ATTEMPTS_PER_CLIENT,
-                            f"{step} {request.client.host if request.client else 'unknown'}")
+                            f"{step} {accounts._client(request)}")
 
 
 def _store(db, key: str, lifetime: timedelta, **values) -> None:
@@ -347,8 +388,18 @@ def _offered_or_404(provider_id: str) -> Provider:
 @router.get("/providers", response_model=List[OfferedProvider])
 def providers():
     """The providers a person can sign in with: those set up in the environment."""
-    return [OfferedProvider(id=name, label=provider.label, start=f"{API_URL}{_PATH}/{name}/start")
+    return [OfferedProvider(id=name, label=provider.label, start=f"{API_URL}{_PATH}/{name}/start",
+                            app_url=APP_URL)
             for name, provider in offered().items()]
+
+
+@router.get("/providers/to-set-up", response_model=List[ProviderToSetUp],
+            dependencies=[Depends(accounts.administrator)])
+def providers_to_set_up():
+    """The providers that are off, and what each needs. Administrator only."""
+    return [ProviderToSetUp(id=name, label=provider.label, missing=_missing(provider),
+                            redirect_address=_callback_address(name))
+            for name, provider in PROVIDERS.items() if _missing(provider)]
 
 
 @router.get("/providers/{provider_id}/start", include_in_schema=False)
@@ -391,7 +442,10 @@ def callback(provider_id: str, request: Request, state: str = "", code: str = ""
                     started.browser_hash, browser):
                 raise _Refused("expired")
             if error or not code:
-                raise _Refused("cancelled" if error == "access_denied" else "failed")
+                if error == "access_denied":
+                    raise _Refused("cancelled")
+                error = error if re.fullmatch(r"[a-z_]{1,40}", error) else "no reason"
+                raise _Refused("failed", f"{provider.label} sent the person back without a sign-in: {error}")
             claims = _claims(provider, code, started)
             account_id = _account_for(db, provider, claims)
             for_page = secrets.token_urlsafe(32)
@@ -435,8 +489,16 @@ def install(app) -> None:
     accounts.PUBLIC_ROUTES.update(("GET", f"{_PATH}/{name}/{step}") for name in PROVIDERS
                                   for step in ("start", "callback"))
     logging.getLogger("uvicorn.access").addFilter(_WithoutCode())
-    for provider in PROVIDERS.values():
-        missing = [name for name in provider.variables if not os.environ.get(name, "").strip()]
-        if missing:
+    for name, provider in PROVIDERS.items():
+        missing = _missing(provider)
+        if not missing:
+            logger.info("Sign-in with %s is on. The redirect address to register there is %s. People come back to %s "
+                        "(APP_URL).", provider.label, _callback_address(name), APP_URL)
+        else:
             logger.log(logging.INFO if len(missing) == len(provider.variables) else logging.WARNING,
                        "Sign-in with %s is off: set %s (see the README).", provider.label, ", ".join(missing))
+{% if "microsoft" in providers %}
+    if DOMAINS and "microsoft" in offered() and _TENANT.lower() in _OPEN_TENANTS:
+        logger.warning("SIGN_IN_DOMAINS does not count for Microsoft: for that, MICROSOFT_TENANT has to be the ID of your "
+                       "organisation and not %s.", _TENANT)
+{% endif %}

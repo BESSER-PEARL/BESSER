@@ -41,7 +41,8 @@ def _member(client, anonymous):
 
 def test_only_the_named_routes_are_open(client):
     assert _open_routes(client) == {("GET", "/"), ("GET", "/health"), ("GET", "/auth/status"),
-                                    ("POST", "/auth/sign-up"), ("POST", "/auth/sign-in"){% if sign_in_providers %},
+                                    ("POST", "/auth/sign-up"), ("POST", "/auth/sign-in"),
+                                    ("POST", "/auth/invitation"), ("POST", "/auth/invitation/accept"){% if sign_in_providers %},
                                     ("GET", "/auth/providers"), ("POST", "/auth/exchange"){% endif %}}
 
 
@@ -85,8 +86,20 @@ def test_a_member_uses_the_data_and_not_the_accounts(client, anonymous):
 
 
 def test_sign_up_makes_only_the_first_account(client, anonymous):
+    import accounts
+
     assert anonymous.get("/auth/status").json() == {"sign_up_open": False}
-    assert anonymous.post("/auth/sign-up", json=MEMBER).status_code == 403
+    assert anonymous.post("/auth/sign-up", json={**MEMBER, "setup_code": accounts.SETUP_CODE}).status_code == 403
+
+
+def test_a_new_person_chooses_a_password_with_an_invitation(client, anonymous):
+    token = client.post("/auth/accounts", json={"username": MEMBER["username"]}).json()["invitation"]
+    assert anonymous.post("/auth/sign-in", json=MEMBER).status_code == 401
+    assert anonymous.post("/auth/invitation", json={"token": token}).json() == {"username": MEMBER["username"]}
+    accept = {"token": token, "password": MEMBER["password"]}
+    assert anonymous.post("/auth/invitation/accept", json=accept).status_code == 200
+    assert anonymous.post("/auth/invitation/accept", json=accept).status_code == 400
+    assert anonymous.post("/auth/sign-in", json=MEMBER).status_code == 200
 
 
 def test_an_unknown_name_and_a_wrong_password_get_the_same_answer(anonymous, client):

@@ -15,9 +15,9 @@ a FastAPI backend (`backend/`) and a React + Vite frontend (`frontend/`)
 {%- if agent_models %}, with {{ agent_models | length }} agent{{ 's' if agent_models | length > 1 else '' }} (`agents/`){% endif %}.
 
 {% if accounts %}
-**Make the first account before you share the app.** The first person to register becomes the administrator, then
-sign-up closes. The administrator adds the others under **Manage accounts**. Everyone signed in sees and changes all
-records. Open without an account: the sign-in itself, the API's docs and its health check
+**Make the first account first:** {% if launcher %}`start.py` opens the page for it{% else %}the page for it asks for the setup code that the
+backend shows when it starts{% endif %}. It is the administrator, who adds the others under **Manage accounts**. Everyone signed in
+sees and changes all records. Open without an account: the sign-in itself, the API's docs and its health check
 {%- if agent_models %}, and the port of {{ 'each agent' if agent_models | length > 1 else 'the agent' }}{% endif %}.
 {% else %}
 **As generated, everyone who reaches this app can read and change its data.** To let in only people with an account,
@@ -124,31 +124,36 @@ npm run dev
 The GUI model has a place to sign in, so the app asks for it: whoever is signed out sees only the page to sign in on.
 
 {% endif %}
-People sign in before they see the data. As long as there is no account, the app asks whoever opens it to make the first
-one, with a user name and a password: that is the administrator. Sign-up then closes: the administrator adds the other
-accounts under the name at the top right, **Manage accounts**, each with a first password that its owner changes under
-**Change password**. A member sees and changes the same data as the administrator; only the administrator manages
-accounts. A sign-in lasts 12 hours.
+People sign in before they see the data. As long as there is no account, the app shows the page to make the first
+one, the administrator. It asks for a setup code, so that nobody else can take the app.
+{%- if launcher %} `start.py` opens that page
+with the code filled in.{% endif %} Started by hand{{ ' or with Docker' if docker }}, the backend shows the code in its terminal, as `use the setup code ...`.
 
-The administrator gives a member who forgot the password a new one under **Manage accounts**. If the only administrator
+The administrator adds the other accounts under the name at the top right, **Manage accounts**, **Add account**. The app
+shows a link for each, to send to its person: there they choose a password of their own. The link works once, for 7 days,
+and needs an address that the person can reach: on `localhost` it opens only on this computer.
+
+A member sees and changes the same data as the administrator; only the administrator manages accounts. A sign-in lasts 12
+hours. When it ends, the app asks the person to sign in again and then goes on where they were.
+
+Whoever forgot the password gets a new link from the administrator, **New password link**. If the only administrator
 forgot it, run this in the folder `backend`, on the computer the app runs on, with the same `DATABASE_URL` if you set one.
 On Windows, write `.venv\Scripts\python` for `.venv/bin/python`{{ '; with Docker Compose, `docker compose exec backend python`' if docker }}.
-It asks for the user name and a new password (8 to 128 characters). The app may keep running; if it answers "Too many
-attempts", wait 15 minutes or start it again.
+It prints a link to choose a new password on. The app may keep running.
 
 ```bash
-.venv/bin/python -c "import accounts, getpass; db = accounts._Sessions(); row = db.query(accounts._AccountRow).filter_by(username=accounts._normal_username(input('User name: '))).one(); row.password_hash = accounts._hash(getpass.getpass('New password: ')); db.commit()"
+.venv/bin/python accounts.py <name>
 ```
 
 Before you put the app online:
 
-- Make the first account first.
 - Serve the app and the API over HTTPS only: passwords and sessions travel in the requests.
-- Sign-in attempts are limited: 5 per user name and 60 per address in 15 minutes. Behind a reverse proxy, set the
+- Sign-in attempts are limited in 15 minutes: 5 for a user name from one address and 50 from all of them, and 60 per
+  address. Behind a reverse proxy, set the
   backend's environment variable `FORWARDED_ALLOW_IPS` to the proxy's address, or every visitor counts as the proxy
   and 60 attempts lock everybody out.
 - Keep the database private: it holds the password hashes (argon2), in the table `besser_account`. `besser migrate`
-  leaves that table and `besser_session` as they are.
+  leaves the tables of the accounts as they are.
 {% if agent_models %}
 - An agent of this app answers anyone who reaches its port, signed in or not, and can read the backend's database
   file. Keep the agent ports closed to the outside, or run the app without an agent.
@@ -165,7 +170,8 @@ Before you put the app online:
 ## Sign in with {{ labels }}
 
 The page to sign in on has a button for {{ 'each' if providers | length > 1 else 'it' }} once the backend is started with the variables below. Without
-them the app runs all the same, without the button, and the backend's log says what is missing. Keep the
+them the app runs all the same, without the button, and **Manage accounts** tells the administrator what is missing. When
+signing in does not work, the backend says why in its log{{ ', `logs/backend.log` with `start.py`' if launcher }}. Keep the
 secret{{ 's' if providers | length > 1 }} out of the code and out of git.
 
 The first account is still made with a user name and a password. That administrator then adds people under **Manage

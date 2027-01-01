@@ -193,6 +193,13 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
             logger.error("Error generating %s from %s: %s", file_path, template, exc)
             raise
 
+    def _as_written(self, template: str, context: Dict[str, Any]) -> str:
+        """The text that :meth:`_write_template` writes for ``template``."""
+        if template.endswith(".j2"):
+            return self.env.get_template(template).render(**context)
+        with open(os.path.join(TEMPLATES, template), encoding="utf-8") as source:
+            return source.read()
+
     def _write_traced(self, relative_path: str, rendered: str, *sources, **options) -> str:
         code = super()._write_traced(relative_path, rendered, *sources, **options)
         self._texts[relative_path] = code
@@ -217,7 +224,8 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         while wanted:
             rel = min(wanted)
             wanted.discard(rel)
-            if rel in own:
+            # A file as BESSER writes it is not the user's: a plain generate() left it there without recording it
+            if rel in own and users[rel].replace("\r\n", "\n") != self._as_written(offered[rel], context):
                 if any(imported_files(path, text, [rel]) for path, text in self._texts.items()):
                     logger.warning("%s is your own file and is kept: the generated code uses it in place of BESSER's", rel)
                 self._texts[rel] = users[rel]

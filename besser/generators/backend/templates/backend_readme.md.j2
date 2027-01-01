@@ -38,33 +38,35 @@ The API runs on {{ url }}. Open {{ url }}/docs to see and try every route.
 ## Accounts
 
 Every route of the model needs a signed-in account. The first account is the administrator. Make it now, with a user name
-and a password of your own (8 characters or more):
+and a password of your own (8 characters or more). The setup code is in what the API writes when it starts, as `use the
+setup code ...`; it shows that the API is yours:
 
 ```bash
-curl -X POST {{ url }}/auth/sign-up -H "Content-Type: application/json" -d "{\"username\": \"<name>\", \"password\": \"<password>\"}"
+curl -X POST {{ url }}/auth/sign-up -H "Content-Type: application/json" -d "{\"username\": \"<name>\", \"password\": \"<password>\", \"setup_code\": \"<code>\"}"
 ```
 
 The answer holds an `access_token`. Send it with each request as `-H "Authorization: Bearer <token>"`; in the docs,
 click **Authorize** and paste it. It ends after 12 hours or at `POST /auth/sign-out`; `POST /auth/sign-in` gives a
-new one. Sign-up closes with the first account: the administrator adds the other accounts (`POST /auth/accounts`), as
-`member` or `administrator`. A member uses every other route; only an administrator manages accounts.
+new one. Sign-up closes with the first account: the administrator adds the other accounts, as
+`member` or `administrator`. `POST /auth/accounts` with a `username` answers an `invitation`: with it, the new person chooses
+a password at `POST /auth/invitation/accept` (`{"token": "<invitation>", "password": "<password>"}`), once and within 7 days. A member uses every other route; only an administrator manages accounts.
 `POST /auth/password` changes your own password.
 
-An administrator gives a member who forgot the password a new one (`PUT /auth/accounts/<id>`). If the only
+For a person who forgot the password, `POST /auth/accounts/<id>/invitation` gives a new invitation. If the only
 administrator forgot it, run this in the folder of the API, on the computer it runs on, with the same Python and, if you
-set one, the same `DATABASE_URL`. It asks for the user name and a new password (8 to 128 characters). The API may keep
-running; if it answers "Too many attempts", wait 15 minutes or start it again.
+set one, the same `DATABASE_URL`. It prints a link whose end, after `#invite=`, is an invitation. The API may keep running.
 
 ```bash
-python -c "import accounts, getpass; db = accounts._Sessions(); row = db.query(accounts._AccountRow).filter_by(username=accounts._normal_username(input('User name: '))).one(); row.password_hash = accounts._hash(getpass.getpass('New password: ')); db.commit()"
+python accounts.py <name>
 ```
 
 Before you put it online:
 
-- Make the first account first.
+- With more than one process, set the environment variable `SETUP_CODE` (8 characters or more) before the first start:
+  each process makes up a code of its own.
 - Serve it over HTTPS only: passwords and tokens travel in the requests.
-- Sign-in attempts are limited: 5 per user name (a right password starts the count again) and 60 per address in 15
-  minutes, counted per process. Behind a reverse proxy, set the environment variable `FORWARDED_ALLOW_IPS` to the
+- Sign-in attempts are limited in 15 minutes, per process: 5 for a user name from one address and 50 from all of them (a
+  right password starts both again), and 60 per address. Behind a reverse proxy, set the environment variable `FORWARDED_ALLOW_IPS` to the
   proxy's address, or every visitor counts as the proxy and 60 attempts lock everybody out.
 - The docs at `/docs` and `/openapi.json` stay open. To close them, set `docs_url`, `redoc_url` and `openapi_url`
   to `None` in `main_api.py`.
@@ -72,7 +74,7 @@ Before you put it online:
   `accounts.PUBLIC_ROUTES`. A route with a parameter that you add in `before_routers` also answers the open paths
   it matches (`/{name}` answers `/health`).
 - Passwords are stored as argon2 hashes in the table `besser_account` of the database: keep the database private.
-- `besser migrate` leaves the tables `besser_account` and `besser_session` as they are. Do not delete them by hand:
+- `besser migrate` leaves the tables `besser_account`, `besser_session` and `besser_invitation` as they are. Do not delete them by hand:
   that removes every account and opens sign-up again.
 {% endif %}
 {% if providers %}

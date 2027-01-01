@@ -16,17 +16,17 @@ const HEADER = "Authorization";
 const ASKS_FOR_A_PASSWORD = ["/auth/sign-in", "/auth/password"];
 const API = new URL(`${API_BASE_URL}/`, window.location.href);
 
-const stored = (): Session | null => {
+/** What this browser keeps: a session, or that the API ended the last one. */
+const stored = (): { session: Session | null; refused: boolean } => {
   try {
-    const session = JSON.parse(window.localStorage.getItem(KEY) ?? "null");
-    return typeof session?.token === "string" ? session : null;
+    const kept = JSON.parse(window.localStorage.getItem(KEY) ?? "null");
+    return { session: typeof kept?.token === "string" ? kept : null, refused: kept?.refused === true };
   } catch {
-    return null; // not readable, or a browser that keeps nothing for this page
+    return { session: null, refused: false }; // not readable, or a browser that keeps nothing for this page
   }
 };
 
-let session = stored();
-let refused = false;
+let { session, refused } = stored();
 const listeners = new Set<() => void>();
 
 const change = (next: Session | null, byApi = false): void => {
@@ -35,7 +35,7 @@ const change = (next: Session | null, byApi = false): void => {
   listeners.forEach((listener) => listener());
 };
 
-const store = (next: Session | null): void => {
+const store = (next: Session | { refused: true } | null): void => {
   try {
     if (next) window.localStorage.setItem(KEY, JSON.stringify(next));
     else window.localStorage.removeItem(KEY);
@@ -45,6 +45,9 @@ const store = (next: Session | null): void => {
 };
 
 export const getToken = (): string | null => session?.token ?? null;
+
+/** How many milliseconds the session still lasts, by the clock of this device. */
+export const timeLeft = (): number => Date.parse(session?.expires_at ?? "") - Date.now() || 0;
 
 /** Whether the API ended the last session, rather than the person who signed out. */
 export const wasRefused = (): boolean => refused;
@@ -56,7 +59,7 @@ export const setSession = (token: string, expiresAt: string): void => {
 };
 
 export const endSession = (byApi = false): void => {
-  store(null);
+  store(byApi ? { refused: true } : null);
   change(null, byApi);
 };
 
@@ -69,7 +72,9 @@ export const subscribe = (listener: () => void): (() => void) => {
 
 // Signing in or out in one tab does so in the others
 window.addEventListener("storage", (event) => {
-  if (event.key === KEY || event.key === null) change(stored());
+  if (event.key !== KEY && event.key !== null) return;
+  const kept = stored();
+  change(kept.session, kept.refused);
 });
 
 /** The path of a request below the API's address; null for a request to anywhere else, which must not get the token. */

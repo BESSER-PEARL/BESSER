@@ -119,7 +119,7 @@ class BackendGenerator(GeneratorInterface):
     def __init__(self, model: DomainModel, http_methods: list = None, nested_creations: bool = False, output_dir: str = None, docker_image: bool = False, docker_config_path: str = None, port: int = None,
                  api_title: str = None, api_description: str = None, api_version: str = None,
                  uniform_responses: bool = False, tests: bool = None, readme: bool = True,
-                 list_search: bool = False, accounts: bool = None, sign_in_providers: Sequence[str] = (),
+                 list_search: bool = False, accounts: bool = None, sign_in_providers: Sequence[str] = None,
                  extra_routes: "str | list[str]" = None, docker: bool = None, docs: bool = True, launcher: bool = True,
                  remove_left_out: bool = False):
         super().__init__(model, output_dir)
@@ -147,6 +147,8 @@ class BackendGenerator(GeneratorInterface):
         self.list_search = list_search
         self._sign_in = sign_in.SignIn(accounts, output_dir or self._DEFAULT_FOLDER, "backend")
         self.accounts = self._sign_in.on
+        if sign_in_providers is None:
+            sign_in_providers = self._sign_in.providers if self.accounts else ()
         unknown = [provider for provider in sign_in_providers if provider not in PROVIDER_LABELS]
         if unknown or (sign_in_providers and not self.accounts):
             raise ValueError(f"sign_in_providers takes {' and '.join(PROVIDER_LABELS)}, not {', '.join(unknown)}"

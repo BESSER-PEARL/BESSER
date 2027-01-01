@@ -392,6 +392,7 @@ def _run_probe_once(folder: str, env: dict, model_actions: dict | None, abstract
         env = dict(env)
         db_file = database or os.path.join(work, "probe.db")
         set_databases(env, "sqlite:///" + db_file.replace("\\", "/"))
+        env["SETUP_CODE"] = _SETUP_CODE
         for data, file_name, variable in ((model_actions, "model_actions.json", _ACTIONS_ENV),
                                           (rules, "model_rules.json", _RULES_ENV),
                                           (values, "valid_values.json", _VALUES_ENV)):
@@ -1763,6 +1764,8 @@ _GRANT_WORDS = frozenset({"group", "access", "authority", "rights"})
 _PROBE_USERNAME = "probe_auth_user"
 _PROBE_EMAIL = "probe.auth.user@example.com"
 _PROBE_PASSWORD = "Probe-Passw0rd-2817"
+# What BESSER's accounts ask for with the first account; the backend that is probed is started with this one.
+_SETUP_CODE = "probe-setup-code"
 # The account-write step's second account: registered after the probe's own, so never the first.
 _MEMBER_IDENTITY = ("probe_member_user", "probe.member.user@example.com")
 
@@ -1874,6 +1877,8 @@ def _credential_body(op: dict, schemas: dict,
                 return None, f"it requires `{field}` ({choice}), a choice the probe does not make for its account"
         elif "password" in low:
             body[field] = _PROBE_PASSWORD
+        elif low == "setup_code":
+            body[field] = _SETUP_CODE
         elif "email" in low or resolved.get("format") == "email":
             body[field] = email
         elif low in ("username", "user_name", "login", "name"):

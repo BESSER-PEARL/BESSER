@@ -453,13 +453,14 @@ class WebAppGenerator(GeneratorInterface):
 
     def _generate_start_file(self, env):
         """Write ``start.py``, which installs, starts and opens the app without Docker, unless the user wrote the one
-        that is there. It is the same for every app."""
+        that is there. It is the same for every app with accounts, and for every one without."""
         path = os.path.join(self.output_dir, start_file.START_FILE)
         if start_file.is_users(self.output_dir):
             logger.warning("%s was not written by BESSER and is kept as it is.", path)
             return
         with open(path, "wb") as f:
-            f.write(start_file.signed(env.get_template("start.py.j2").render().encode("utf-8") + b"\n"))
+            f.write(start_file.signed(env.get_template("start.py.j2").render(accounts=self.accounts).encode("utf-8")
+                                      + b"\n"))
 
     def _generate_readme(self, env):
         """Write the README that tells how to run the generated application."""
@@ -513,6 +514,7 @@ class WebAppGenerator(GeneratorInterface):
                 link_agent_database=self.link_agent_database,
                 webapp_db_mount=WEBAPP_DB_MOUNT,
                 docker_name=self.docker_name,
+                accounts=self.accounts,
                 provider_variables=provider_variables(self.sign_in_providers),
             ))
 

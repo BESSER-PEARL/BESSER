@@ -13,6 +13,9 @@ import hashlib
 import http.client
 import os
 import re
+{% if accounts %}
+import secrets
+{% endif %}
 import shutil
 import signal
 import socket
@@ -226,6 +229,20 @@ def answers(port):
         connection.close()
 
 
+{% if accounts %}
+def needs_first_account():
+    """Whether the app still waits for its first account: then the browser opens with the code to make it."""
+    connection = http.client.HTTPConnection("localhost", BACKEND_PORT, timeout=10)
+    try:
+        connection.request("GET", "/auth/status")
+        return b'"sign_up_open":true' in connection.getresponse().read().replace(b" ", b"")
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
+{% endif %}
 def check_running(part):
     if part.process.poll() is not None:
         raise part.failed("The %s stopped, for the reason above: correct that, then start the app again." % part.name)
@@ -297,7 +314,11 @@ def run(parts, pause):
     install(install_commands(backend, frontend, npm), pause)
 
     say("Starting the app ...")
-    backend.run([VENV_PYTHON, "main_api.py"], PORT=str(BACKEND_PORT), PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+{% if accounts %}
+    setup_code = os.environ.get("SETUP_CODE") or "%s-%s" % (secrets.token_hex(3), secrets.token_hex(3))
+{% endif %}
+    backend.run([VENV_PYTHON, "main_api.py"], PORT=str(BACKEND_PORT), PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8"{% if accounts %},
+                SETUP_CODE=setup_code{% endif %})
     frontend.run([npm, "run", "dev", "--", "--port", FRONTEND_PORT, "--strictPort"])
     wait_until_it_answers(backend, BACKEND_PORT, pause)
     wait_until_it_answers(frontend, FRONTEND_PORT, pause)
@@ -308,6 +329,11 @@ def run(parts, pause):
         say("On a phone in the same network: http://%s:%d" % (address, FRONTEND_PORT))
     if (APP / "agents").is_dir():
         say("Its agents are not started: the readme.txt of each agent, in the folder agents, says how to start it.")
+{% if accounts %}
+    if needs_first_account():
+        url += "/#setup=" + setup_code
+        say("", "Nobody has an account yet. Make the first one, its administrator, at this address:", "  " + url)
+{% endif %}
     say("", "Press Ctrl+C to stop it.")
     open_browser(url)
     while True:

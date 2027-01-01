@@ -840,8 +840,8 @@ def test_a_rename_names_every_line_that_goes_with_the_old_name(starter, change, 
 def test_apply_names_a_rule_of_no_class_and_goes_on(starter, change, besser, write):
     """Before: it ran no test and failed, also for a helper whose name cannot change."""
     toml = (starter.parent / "besser.toml").read_text(encoding="utf-8")
-    command = next(line for line in toml.splitlines() if line.startswith("test ="))
-    passing, failing = (toml.replace(command, f"test = 'python -c \"{code}\"'") for code in ("print(1)", "exit(3)"))
+    passing, failing = (re.sub("^(# )?test = .*$", f"test = 'python -c \"{code}\"'", toml, flags=re.M)
+                        for code in ("print(1)", "exit(3)"))
     write("besser.toml", passing)
     write("web_app/backend/extensions.py", "def check_Book(book, db):\n    pass\n")
     fits = besser("apply", output=None)

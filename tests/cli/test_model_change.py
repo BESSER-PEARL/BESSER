@@ -929,7 +929,7 @@ def test_an_association_class_is_shown_and_edited_like_a_class(enrolled, change,
     change("set-multiplicity", "enrollment.courses", "[1..*]")
     # Its association is named after it, and so follows its rename.
     assert "; association enrollment -> registration" in change("rename", "Enrollment", "Registration")
-    assert "enrollment" not in enrolled().lower()
+    assert "enrollment" not in enrolled().lower().replace('.renames = [("enrollment", "registration")]', "")
     change("remove", "Registration.grade")
     change("remove", "Registration.since")
     assert "AssociationClass(name=\"Registration\", attributes=set(), association=registration_link)" in enrolled()

@@ -3,7 +3,8 @@
 
 Changes the database of a generated backend to the changed model, and keeps its rows. A generated FastAPI
 backend makes most changes itself when it starts, such as a new optional attribute. It does not start when only you
-can say what to do with the rows, as after a rename: this command asks, and makes the change.
+can say what to do with the rows, as after a rename by hand: this command asks, and makes the change. What
+``besser model rename`` renamed, a class, an attribute or an association end, the backend renames itself when it starts.
 
 .. code-block:: console
 
@@ -32,7 +33,8 @@ them. The file is copied beside itself, everything happens in one transaction, a
 What it asks
 ------------
 
-A database does not tell a rename from a removal, and BESSER does not record renames. When values would be lost
+A database does not tell a rename from a removal, and this command does not read the renames that the model file notes.
+When values would be lost
 or are missing, nothing is changed, and the error ends with the command to run. It proposes the likely renames:
 check them. An answer of yours that matches nothing is left out of it, and named.
 

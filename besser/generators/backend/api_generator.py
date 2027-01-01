@@ -749,9 +749,11 @@ def generate_modular_api(
         name=model.name, invariants=invariants, computed=computed, functions=functions,
         more_ocl_helpers=needs_more_helpers(invariants + computed),
         link_limits=_link_limits(model, renamed, assoc_by_association)))
-    # database_update.py: brings a database of an earlier model to this one when the app starts.
+    # database_update.py: brings a database of an earlier model to this one when the app starts. A model file lists in
+    # <model>.renames what 'besser model rename' renamed.
     write("database_update.py", _make_env().get_template("database_update.py.j2").render(
-        has_decimals=any(attribute.precision for cls in classes for attribute in cls.attributes)))
+        has_decimals=any(attribute.precision for cls in classes for attribute in cls.attributes),
+        renames=[(repr(str(old)), repr(str(new))) for old, new in getattr(given_model, "renames", [])]))
 
     if accounts:
         # The same file for every model: it has its own tables and reads no class.

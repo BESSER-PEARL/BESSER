@@ -668,6 +668,9 @@ def domain_model_to_code(
                 pairs = [f'"{key}": "{_escape_python_string(str(value))}"' for key, value in rule.items()]
                 f.write(f"    {{{', '.join(pairs)}}},\n")
             f.write("]\n")
+        if renames := getattr(model, "renames", None):  # what 'besser model rename' noted
+            pairs = ", ".join(f'("{_escape_python_string(old)}", "{_escape_python_string(new)}")' for old, new in renames)
+            f.write(f"\n{model_var_name}.renames = [{pairs}]\n")
 
         # Generate object model code if provided
         if objectmodel:

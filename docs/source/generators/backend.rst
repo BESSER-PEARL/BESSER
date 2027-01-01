@@ -737,7 +737,11 @@ nothing happens. A newer version can add an index or a rule to the same model; t
      - The rule is added. While records share a value, it is not, and the log says so at each start.
    * - A new required attribute without a default value, or a new required link
      - The application does not start: nothing tells what the records should have.
-   * - A renamed attribute, link or class
+   * - An attribute, a link or a class renamed with ``besser model rename``
+     - It is renamed, and the records that exist keep their values. The command notes the rename in the model file
+       (``library_model.renames = [("Book.title", "name")]``). A model that was saved in the web editor since has lost the
+       note, and is like one renamed by hand.
+   * - An attribute, a link or a class renamed by hand, or a renamed association or value of an enumeration
      - The application does not start: a database cannot tell a new name from a removal and an addition. The same goes
        for an attribute that is removed while one of the same type is added. If it was no rename, start the application
        once without the new one, then add it.
@@ -785,6 +789,34 @@ Copy it out, migrate it, and copy it back, in the folder of ``docker-compose.yml
     besser migrate backend --rename Book.title=name
     docker compose cp backend/data/. backend:/app/data
     docker compose up --build
+
+.. _old-records:
+
+**Your own code for old records.** When the records need more, such as one field that becomes two, write a file
+``old_records.py`` beside ``database_update.py``. No generation overwrites it.
+
+.. code-block:: python
+
+    from sqlalchemy import text
+
+    def update(connection):
+        for column in ("first", "last"):
+            connection.execute(text(f"ALTER TABLE person ADD COLUMN {column} VARCHAR"))
+        for id, name in connection.execute(text("SELECT id, name FROM person")).all():
+            first, _, last = name.partition(" ")
+            connection.execute(text("UPDATE person SET first = :first, last = :last WHERE id = :id"),
+                               {"id": id, "first": first, "last": last})
+
+- It runs when the application starts and the database differs from the model: after the copy of an SQLite file and the noted
+  renames, and before the comparison. The comparison then adds the rules, such as that ``first`` is required. So keep a
+  new attribute required, and fill it here.
+- All of it is one transaction. When the code fails, or the records still do not fit, nothing was changed, the application
+  does not start, and the message has the error and its line. The code must not commit.
+- It runs once for each content of the file, which the database notes. For the next change of the model, replace the content: code
+  that stays would run again with the new one. A new, empty database starts without it, and so does one that fits the model already;
+  the log says so.
+- The old column ``name`` stays in the database, and the application does not use it.
+- It is for SQLite and PostgreSQL. With another database it does not run, and the log says so.
 
 .. _Keeping links:
 

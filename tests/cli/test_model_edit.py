@@ -159,6 +159,9 @@ def test_a_literal_used_as_a_default_cannot_be_removed(edit):
     assert "the default of Book.genre is a literal this removes" in run.stderr
 
 
+EARLIER_NAMES = "# Earlier names, oldest first: the application renames them in its database too"
+
+
 def test_rename_a_class_renames_its_variable_and_the_name_only(edit):
     run, text = edit(INLINE, "rename", "Book", "Volume", output=None)
 
@@ -171,7 +174,8 @@ def test_rename_a_class_renames_its_variable_and_the_name_only(edit):
                        '    types={library, book},']
     assert added == ['volume = Class(name="Volume", attributes={',
                      '    Property(name="books", type=volume, multiplicity=Multiplicity(0, "*")),',
-                     '    types={library, volume},']
+                     '    types={library, volume},',
+                     EARLIER_NAMES, 'library_model.renames = [("Book", "Volume")]']
 
 
 @pytest.mark.parametrize("new_name, hint", [
@@ -244,7 +248,8 @@ def test_a_name_spelled_like_the_variable_is_no_use_of_it(edit):
     # Before: refused, "'Label' is still used on line 7"; and a rename turned label= into tag=.
     run, text = edit(SPELLED_AS_KEYWORDS, "rename", "Label", "Tag")
     assert run.returncode == 0, run.stderr
-    assert text.endswith('shop = DomainModel(name="Shop", types={tag, book})\nbook.label = dict(label="spine")\n')
+    assert text.endswith(f'shop = DomainModel(name="Shop", types={{tag, book}})\n{EARLIER_NAMES}\n'
+                         'shop.renames = [("Label", "Tag")]\nbook.label = dict(label="spine")\n')
     run, text = edit(SPELLED_AS_KEYWORDS, "remove", "Label")
     assert run.returncode == 0, run.stderr
     assert "types={book}" in text and 'book.label = dict(label="spine")' in text
@@ -416,7 +421,8 @@ def test_an_association_end_is_named_by_its_association_too(edit, besser):
     assert run.returncode == 0, run.stderr
     assert run.stdout == "model.py: renamed library_books.books to library_books.volumes\n"
     assert _changed_lines(INLINE, text)[1] == [
-        '    Property(name="volumes", type=book, multiplicity=Multiplicity(0, "*")),']
+        '    Property(name="volumes", type=book, multiplicity=Multiplicity(0, "*")),',
+        EARLIER_NAMES, 'library_model.renames = [("Library.books", "volumes")]']
     removed, text = edit(INLINE, "remove", "library_books.library")
     assert removed.returncode == 0, removed.stderr
     assert "library_books" not in text
@@ -543,7 +549,8 @@ def test_a_character_python_does_not_end_a_line_with_does_not_shift_the_change(e
     assert renamed.returncode == 0, renamed.stderr
     assert _changed_lines(text, renamed_text)[1] == [
         'volume = Class(name="Volume", attributes={', '    Property(name="books", type=volume, '
-        'multiplicity=Multiplicity(0, "*")),', '    types={library, volume},']
+        'multiplicity=Multiplicity(0, "*")),', '    types={library, volume},', EARLIER_NAMES,
+        'library_model.renames = [("Book", "Volume")]']
 
 
 def test_an_editor_json_file_is_refused(besser, write):

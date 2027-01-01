@@ -295,6 +295,8 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("--title",), {"help": "the screen's title (default: the plural of the class name)"}),
         (("--route",), {"metavar": "/PATH", "help": "the page's address (default: the title's words, in lower case)"}),
         (("--rows",), {"metavar": "N", "type": int, "help": "rows the table shows a page (default: 5)"}),
+        (("--where",), {"metavar": "CONDITION", "help": "a page of its own for the objects where attribute == value (also "
+                                                        "!= > >= < <=, today for a date), several joined by 'and'"}),
         (("--no-button",), {"action": "store_true",
                             "help": "add no button on the main page that opens it (where a menu links the pages, "
                                     "there is none anyway)"}),
@@ -344,6 +346,33 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("--kind",), {"choices": ["bar", "line", "pie"], "default": "bar", "help": "the chart (default: bar)"}),
         (("--where",), {"metavar": "CONDITION", "help": "only the objects where attribute == value (also != > >= < "
                                                         "<=), several joined by 'and'"}),
+    ],
+    "add-export": [
+        (("class_name",), {"metavar": "CLASS", "help": "the class whose list it is"}),
+        (("columns",), {"nargs": "*", "metavar": "COLUMN", "help": "an attribute, end.attribute of the one record it is "
+                                                                   "linked to, or heading=either (default: all)"}),
+        (("--route",), {"metavar": "/PATH", "help": "its address in the API (default: /<class>/export/)"}),
+        (("--button",), {"action": "store_true", "help": "and a button that saves it, on the page of the class (its table "
+                                                         "has one for the rows it shows)"}),
+    ],
+    "add-summary": [
+        (("class_name",), {"metavar": "CLASS", "help": "the class whose list it is"}),
+        (("--by",), {"required": True, "metavar": "ATTRIBUTE", "help": "one row for each value of it, or of end.attribute"}),
+        (("--of",), {"metavar": "ATTRIBUTE", "help": "the number to sum and average (default: records are counted)"}),
+        (("--route",), {"metavar": "/PATH", "help": "its address in the API (default: /<class>/summary/)"}),
+    ],
+    "add-action": [
+        (("class_name",), {"metavar": "CLASS", "help": "the class"}),
+        (("name",), {"help": "what the button does, as one word: confirm, mark_paid"}),
+        (("changes",), {"nargs": "+", "metavar": "ATTRIBUTE=VALUE", "help": "what it sets; today or now for a date"}),
+        (("--when",), {"metavar": "CONDITION", "help": "refuse it unless attribute == value (also != > >= < <=), several "
+                                                       "joined by 'and'"}),
+        (("--no-button",), {"action": "store_true", "help": "no button on the pages of the class"}),
+    ],
+    "add-record-page": [
+        (("class_name",), {"metavar": "CLASS", "help": "the class; a click on a row of its table opens the page"}),
+        (("--title",), {"help": "the page's title (default: the class name)"}),
+        (("--route",), {"metavar": "/PATH", "help": "the page's address, before the id (default: the title's words)"}),
     ],
     "remove-card": [
         (("screen",), {"help": "the screen: its name, title or route"}),

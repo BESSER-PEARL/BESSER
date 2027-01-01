@@ -235,7 +235,8 @@ def test_the_first_use_of_a_package_in_an_installed_app_needs_no_merge(build_app
 @pytest.mark.parametrize("edit", [
     lambda lock: lock["packages"][""]["dependencies"].update({"is-odd": "^3.0.1"}),
     lambda lock: lock["packages"]["node_modules/axios"].update(version="1.99.0", integrity="sha512-other"),
-], ids=["a package added", "a version changed"])
+    lambda lock: lock["packages"]["node_modules/axios"].update(resolved="https://npm.company.test/axios.tgz"),
+], ids=["a package added", "a version changed", "a company mirror"])
 def test_a_lock_file_that_its_owner_changed_is_never_overwritten(build_app, tmp_path, monkeypatch, edit):
     monkeypatch.setattr(three_way_merge, "_load_pygit2", lambda: None)
     app = build_app(CLASSES, {"Books": [TABLE]})

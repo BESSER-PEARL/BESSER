@@ -343,12 +343,12 @@ def _is_edited(found: bytes | None, generated: bytes) -> bool:
 
 
 def _locks_the_same(found: bytes, generated: bytes) -> bool:
-    """Whether two ``package-lock.json`` install the same packages: npm adds a last line ending, and fields that only
+    """Whether two ``package-lock.json`` install the same packages from the same addresses: npm adds a last line ending, and fields that only
     some of its versions write, which is nobody's edit."""
     def installs(text: bytes) -> tuple:
         packages = json.loads(text)["packages"]
         wanted = {name: section for name, section in packages[""].items() if name.lower().endswith("dependencies")}
-        return wanted, {path: [entry.get(key) for key in ("version", "integrity", "link")]
+        return wanted, {path: [entry.get(key) for key in ("version", "resolved", "integrity", "link")]
                         for path, entry in packages.items() if path}
 
     try:

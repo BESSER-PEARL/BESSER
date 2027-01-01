@@ -154,7 +154,9 @@ class GeneratorOptionInfo(ResponseModel):
     type: Literal["boolean", "integer", "string", "array"]
     choices: List[OptionChoice]  # the allowed values (of an array: of its items); empty = any
     suggestions: List[str]  # values to propose for a text that can be any other one
-    default: Union[bool, int, str, List[Union[int, str]], None]
+    # ``list[str | int]``, not ``List[Union[...]]``: typing caches the latter without regard to the order of
+    # the union, so the OpenAPI schema would depend on what was imported before.
+    default: Union[bool, int, str, list[str | int], None]
     names: Optional[Literal["class"]]  # "class": the value is the name of a class of the model
     optional: bool  # an empty value switches the option off
     needs: Optional[str]  # what the model must hold for the option to have an effect

@@ -79,7 +79,7 @@ def api_client_context(model: DomainModel, list_search: bool = False, uniform_re
     """Template context of the client: the contract, the backend's port, and each class's routes grouped by kind.
     ``choice``: the routes the backend is generated with, when its options leave some out."""
     contract = build_api_contract(model, list_search=list_search, uniform_responses=uniform_responses, choice=choice)
-    by_entity = {entity["name"]: {"crud": {}, "relations": {}, "methods": []} for entity in contract["entities"]}
+    by_entity = {entity["name"]: {"crud": {}, "relations": {}, "methods": [], "queries": []} for entity in contract["entities"]}
     for route in contract["routes"]:
         if route["entity"] is None:
             continue
@@ -88,6 +88,8 @@ def api_client_context(model: DomainModel, list_search: bool = False, uniform_re
             routes["crud"][route["op"]] = route
         elif route["group"] == "relation":
             routes["relations"].setdefault(route["end"], {})[route["op"]] = route
+        elif route["group"] == "query":
+            routes["queries"].append(route)
         else:
             routes["methods"].append(route)
     return {"api_contract": contract, "api_port": contract["base_url"]["port"],
@@ -118,7 +120,7 @@ def client_functions(contract: dict) -> dict:
             functions[f"{api}.relations.{route['end']}.{route['op']}"] = route
             if route["op"] == "list" and route["response"].get("links_key"):
                 functions[f"{api}.relations.{route['end']}.links"] = route
-        else:
+        elif route["group"] != "query":  # the client has no function for an address a method declares
             functions[f"{api}.methods.{route['op']}"] = route
     return functions
 

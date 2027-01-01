@@ -127,6 +127,31 @@ and what an existing app keeps:
         print(route["method"], route["path"], "-", route["reason"])
     print(plan["kept"])
 
+.. _backend-list-addresses:
+
+A list as CSV or as a summary
+-----------------------------
+
+A method of a class can declare an address of its list instead of code to run. ``besser model add-export`` and ``add-summary``
+(:doc:`../cli`) write it, and so can you, in the code of the method:
+
+.. code-block:: python
+
+   def export(self):
+       """GET export/ as csv"""
+       return {"number": self.number, "customer": self.customer.name}
+
+   def summary(self):
+       """GET summary/ as summary"""
+       return {"status": self.status, "total": self.total}
+
+``GET /invoice/export/`` then answers a CSV file with these columns, and ``GET /invoice/summary/`` a JSON array with the
+``count``, ``sum``, ``average`` and ``share`` (from 0 to 1) of each status; without a second column it counts only. An address that
+starts with ``/`` is used as it is. Both take the filters of the list, ask for the same sign-in, and are in ``API.md`` and
+``api_contract.json``; the typed client has no function for them. A password or another stored secret is never a column. A
+method that reads more than its own attributes and those of one related record stays an ordinary method, and a warning says
+why. A spreadsheet runs a CSV cell that starts with ``=`` as a formula: the file has the values as they are stored.
+
 The files
 ---------
 
@@ -525,7 +550,8 @@ the generated ``Dockerfile`` copies ``extensions.py`` into the image when it exi
   ``sql_alchemy.py`` to query it.
 - **Middleware and authentication**: register them on ``app`` in ``setup`` (``app.middleware()``,
   ``app.add_middleware()``), or protect your own routes with FastAPI dependencies.
-- **Rules on a record**: listen to SQLAlchemy's ``before_insert`` and ``before_update`` events of a class of
+- **Rules on a record**: write a function that is :ref:`run by its name <backend-record-functions>`, such as
+  ``check_Invoice``. To work with SQLAlchemy directly, listen to SQLAlchemy's ``before_insert`` and ``before_update`` events of a class of
   ``sql_alchemy.py`` and raise ``HTTPException`` to refuse the change. The listener reads the foreign key of a
   to-one end (``booking.room_id``) and the record it names (``booking.room``), on a create as on an update.
   It runs whichever side changes the link: ``POST /room/`` and ``PUT /room/{room_id}/`` with a list of
@@ -586,6 +612,50 @@ the generated ``Dockerfile`` copies ``extensions.py`` into the image when it exi
 - **Configuration and secrets**: read them from environment variables (``os.environ``) instead of writing them
   into code. The generated code already reads ``DATABASE_URL`` and ``PORT`` this way. With Docker, pass them at
   run time, for example ``docker run --env-file .env ...``.
+
+.. _backend-record-functions:
+
+Functions Run by Their Name
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+A function of ``extensions.py`` with one of these names runs whenever a record of the class is written, by the routes that
+create, change and delete one record or many, and by your own routes. ``Invoice`` stands for any class of the model:
+
+.. code-block:: python
+
+    # extensions.py
+    from fastapi import HTTPException
+    from sql_alchemy import Status
+
+
+    def check_Invoice(invoice, db):  # a new or changed invoice, as it will be stored
+        if invoice.status is Status.PAID and not invoice.lines:
+            raise HTTPException(422, "An invoice without lines cannot be paid")
+
+
+    def before_delete_Invoice(invoice, db):
+        if invoice.status is Status.PAID:
+            raise HTTPException(409, "A paid invoice is kept")
+
+
+    def after_change_Invoice(invoice, db):  # created, changed or deleted
+        if invoice.customer:
+            invoice.customer.open_invoices = sum(one.status is Status.OPEN for one in invoice.customer.invoices)
+
+- A refusal leaves nothing of the request behind. What ``after_change_X`` sets on records is stored with the request, and
+  runs their functions too; what a function sets on its own record does not run it again. The checks come last.
+- The functions of a class run for its subclasses too. Adding or removing a many-to-many link counts as a change of both
+  records: in the list of either one, with ``db.execute`` and SQLAlchemy's ``insert``, ``update`` or ``delete`` on the
+  table of the links, and when one of them is deleted.
+- ``db`` is the session of the request. Do not commit it: the request does.
+- **Generate the app again after you write the first one** (``besser build``, or ``besser apply``): an app whose
+  ``extensions.py`` beside ``main_api.py`` has no such function is generated without the code that runs them. Later ones
+  are found when the app starts. The app itself cannot warn about this, ``besser run`` does. The
+  editor's download never sees your ``extensions.py``: generate in the folder of the app.
+- A name that nearly fits (``check_invoices``), or a function that does not take the record and the session, is not run.
+  Both the generation and the start of the app log a warning that says so. A listener that you give to SQLAlchemy
+  (``listens_for``, ``listen``) is left to SQLAlchemy, whatever its name.
+- A record written with an SQL statement of your own (``db.query(Invoice).update(...)``) runs no function, and neither does
+  SQL written as text.
 
 .. _backend-database-after-a-model-change:
 
@@ -910,8 +980,8 @@ How the model shapes these endpoints:
   ``a%2Fb`` as two segments and answers 404. Such a record can be found with
   ``GET /{entity}/search/`` and deleted with ``DELETE /{entity}/bulk/``.
 * The **filters and sort names** are attributes of the class and its parents,
-  except derived attributes (their stored value is not kept up to date by the
-  generated code) and **stored secrets**.
+  except derived attributes (only one that :ref:`a rule computes <backend-computed-attributes>` is kept up to date)
+  and **stored secrets**.
 * No response carries a **password**: ``main_api.py`` answers through
   ``PasswordFreeJSONResponse``, which drops every key whose name says password,
   at any depth, from every route, including routes you add that return a
@@ -1207,6 +1277,37 @@ It checks the records the request changed and the records directly linked to the
 request's labels also re-checks that request's results. A record that already breaks a rule (for example
 in a database created before the rule was added) is refused again on any change that touches it or a
 record linked to it.
+
+.. _backend-computed-attributes:
+
+**Computed values.** A rule that starts with ``self.x =``, where ``x`` is a *derived* attribute of the class, is no check:
+the backend computes ``x`` from it and stores it.
+
+.. code-block:: text
+
+   context Line inv Amount:
+       self.amount = self.quantity * self.product.price
+   context Invoice inv Total:
+       self.total = self.lines.amount->sum()
+   context Invoice inv State:
+       self.state = if self.total > 100 then State::BIG else State::SMALL endif
+
+- The value is stored before the commit of every request that creates, changes or deletes a record it reads, one linked to
+  it or many at once. What counts as a change in your own routes is the same as for
+  :ref:`functions run by their name <backend-record-functions>`. Only the records that read the change are computed
+  again. A value can read another computed one.
+- When the app starts, every record gets its values, so old records have them too. This reads all records of these classes:
+  count some seconds per 20,000 records.
+- A value that needs an empty one is empty: ``null``, or the default (0, ``""``, ``false``) when the attribute is required.
+  A number for an ``int`` attribute is rounded.
+- Put a value made of conditions in brackets: ``self.late = (self.days > 30 and self.open)``. A value that reads itself or
+  the clock (``Date::today()``) is not computed. The generation logs a warning that gives the reason, and the rule stays
+  a rule like any other.
+- A rule holds for the subclasses too, unless one has its own rule for the attribute: ``context Manager inv Pay:
+  self.pay = self.salary + self.bonus`` goes before the rule of ``Employee``.
+- A change whose value cannot be computed, such as a date after the year 9999, is refused with HTTP 422. An old record of
+  that kind keeps the value it has, and the log names it when the app starts.
+- A change that makes a value depend on itself, such as two people who lead each other, is refused with HTTP 422.
 
 The rules it can check navigate from ``self`` through attributes and association ends and use the operators,
 iterators and operations listed in :doc:`../buml_language/model_types/ocl`, for example:

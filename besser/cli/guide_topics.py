@@ -72,23 +72,32 @@ add-column Invoice customer.email --label Email
 add-page "Sales overview" --route /sales --main
 add-card /sales "Open" sum:Invoice.total --where "status == OPEN and total > 0"
 add-chart /sales "Payments" sum:Payment.amount --by day --kind line
-add-link /invoices "Export" http://localhost:8000/invoice/export/
+add-link /invoices "API" http://localhost:8000/docs
+add-screen Invoice --title "Late invoices" --where "status == OPEN and due < today"
+add-action Invoice pay status=PAID --when "status == OPEN"
+add-record-page Customer
+add-export Invoice number total customer.name
+add-summary Invoice --by status --of total
 set-title /sales "Sales"
 set-main /overview
 remove-card /sales "Open"
 remove-chart /sales "Payments"
-remove-link /invoices "Export"
+remove-link /invoices "API"
 remove-page /sales
 rename Product Article --keep-pages
 ```
 - `add-screen`: a page with a table of the class, to add, edit and delete, at `/invoices` without `--route`. `--rows` (5 without it) alone changes a page that exists. `add-class` with `--screen` takes the same options.
-- `add-menu`: a menu linking every page, on every page; new pages join it. Without one they get a button on the main
-  page.
-- A table shows the class's own attributes, and its parents'; `add-column` adds one of the object that a to-one end
-  leads to. `order-columns`: these columns first.
+- The second page brings a menu that links every page (`--no-menu`: a button on the main page opens it); new pages join
+  it. `add-menu` adds it to pages without one.
+- A table shows the class's attributes, its parents', and the record each to-one end leads to (`--no-related`: not).
+  `add-column` adds another attribute of that record. `order-columns`: these columns first.
 - Cards and charts: `count:Invoice`, or `sum avg min max median` of an attribute, and `--where`. `--kind bar`, `line` or
   `pie`. To change one, remove it and add it again.
 - `add-link`: the address is used as given. A route of the backend needs all of it.
+- No code is needed for these: a page of some records (`add-screen --where`), a button that changes a record
+  (`add-action`; 400 unless `--when` holds), the page of one record with its related lists (`add-record-page`), and two
+  addresses with the filters of the lists, `GET /invoice/export/` (CSV) and `GET /invoice/summary/` (count, sum, average,
+  share per group). Add the last two only when asked for: tables have a CSV button, `add-chart` draws groups.
 - Pages follow the model: attributes added, renamed or removed are columns too. A removed attribute or class takes its
   cards, charts and page along. A renamed class renames the page titled after it and its route, not with `--keep-pages`.
 - `besser info model.py` lists each page's route, table, cards and charts.
@@ -119,7 +128,6 @@ Routes, middleware, startup hooks and rules go in `<backend>/extensions.py`, a f
 on the guide's example:
 ```python
 from fastapi import Depends, HTTPException
-from sqlalchemy import event
 
 from database import get_db
 from pydantic_classes import CustomerCreate
@@ -141,19 +149,20 @@ def setup(app):  # after the generated routes; before_routers(app): routes that 
         return {"ok": "@" in (customer.email or "")}
 
 
-@event.listens_for(Invoice, "before_insert", propagate=True)
-@event.listens_for(Invoice, "before_update", propagate=True)
-def check_invoice(mapper, connection, invoice):
-    if Status(invoice.status) is Status.PAID and not invoice.total:
+def check_Invoice(invoice, db):  # run by its name
+    if invoice.status is Status.PAID and not invoice.total:
         raise HTTPException(422, "an invoice of 0 cannot be paid")
 ```
 - An association end is a relationship of its name, a to-one end also a column `<end>_id`. An enumeration attribute
-  read from the database is a Python `Enum` (`invoice.status.name == "PAID"`); in a listener it can still be the text of
-  the request, so convert it as above.
+  read from the database is a Python `Enum` (`invoice.status.name == "PAID"`).
 - A rule: `besser model add-constraint Invoice "self.total >= 0"` if it answers "enforces it" (422, and the sample
-  values of the generated tests respect it), else a listener as above (`propagate=True`: subclasses too). A
-  many-to-many link runs none.
-- A `--derived` attribute gets its value in such a listener: `invoice.tax = invoice.total * 0.2`.
+  values of the generated tests respect it), else a function as above. For a class `X` of the model, on every route and
+  for its subclasses: `check_X(x, db)` before a new or changed one is stored, `before_delete_X` (409 keeps it),
+  `after_change_X` after a create, change or delete: what it sets is stored too. None commits. They run once
+  `besser apply` has built the backend with the first of them.
+- The value of a `--derived` attribute is a rule too: `besser model add-constraint Invoice "self.tax = self.total * 0.2"`
+  computes it on every change, also of linked objects (`self.lines.amount->sum()`) and for old records. What OCL cannot
+  say, `after_change_Invoice` sets.
 - Other code lives outside the generated folders. A model `.py` file only builds the model; a GUI model goes in the same
   file as its domain model.
 """
@@ -237,14 +246,13 @@ then run `besser apply`:
 
 # What each topic is for, as the guide lists it. The guide of an agent project names "agent" itself.
 TOPICS = {
-    "model": "inheritance, unique, read-only and computed attributes, association classes, methods, constraints, changes "
-             "in place, renames",
-    "pages": "tables, columns, menu, cards, charts, links, titles",
-    "ui": "hand-written pages, columns and buttons, the API client, more components",
-    "code": "a route, a rule and a computed value to copy",
+    "model": "inheritance, unique, read-only, computed, association classes, methods, renames",
+    "pages": "columns, menu, cards, charts, links, buttons, record pages, exports",
+    "ui": "hand-written UI, the API client, components",
+    "code": "a route and a rule to copy",
     "api": "request bodies and answers",
     "tests": "the `client` fixture",
-    "run": "start it (`besser run`), keep the rows after a rename (`besser migrate`)",
+    "run": "start it, keep the rows after a rename (`besser migrate`)",
     "settings": "options of `besser.toml`, what a build makes",
     "agent": "every change to a conversational agent",
 }

@@ -121,7 +121,8 @@ lines already there, so GitHub folds their diffs in commits and pull requests.
      - The base of the three-way merge.
    * - ``.besser_attribution.json``
      - For each line of each file, a short hash and who wrote it: the
-       generator, the AI, a person, or unknown.
+       generator, the AI, a person, or unknown; and which files nobody touched
+       since a generator wrote them (``untouched``).
      - Telling edited files from untouched ones when there is no usable base,
        and the :ref:`Agent Trace <spec-driven-agent-trace>` record.
    * - ``.besser_recipe.json``

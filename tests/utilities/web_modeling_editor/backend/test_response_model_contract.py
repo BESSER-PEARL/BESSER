@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
+import subprocess
+import sys
 import typing
 
 import pytest
@@ -192,3 +195,17 @@ def test_a_renamed_element_is_sent_as_from_and_to():
     sent = ModelChangeResponse.model_validate(change.to_dict()).model_dump(mode="json", by_alias=True)
 
     assert sent == change.to_dict() and sent["renamed"] == [{"from": "author", "to": "Author"}]
+
+
+@pytest.mark.parametrize("loaded_first", ["List[Union[str, int]]", "List[Union[int, str]]"])
+def test_the_schema_of_an_option_default_does_not_depend_on_what_was_imported_before(loaded_first):
+    """The editor commits the schema, so its order has to be the same whatever another module annotated first."""
+    script = (
+        f"from typing import List, Union\nfirst = {loaded_first}\n"
+        "import json\n"
+        "from besser.utilities.web_modeling_editor.backend.models.responses import GeneratorOptionInfo\n"
+        "print(json.dumps(GeneratorOptionInfo.model_json_schema()['properties']['default']['anyOf']))"
+    )
+    run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+    of_a_list = next(kind for kind in json.loads(run.stdout.splitlines()[-1]) if kind["type"] == "array")
+    assert of_a_list["items"]["anyOf"] == [{"type": "string"}, {"type": "integer"}]

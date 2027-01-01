@@ -418,6 +418,10 @@ def test_a_check_of_a_backend_leaves_your_database_alone(generated, capsys, tmp_
     assert run_json(capsys, str(tmp_path / "api"), "--check", "--port", str(free_port()))["exit_code"] == 0
     assert files_of(tmp_path / "api") == before
 
+    write(tmp_path / "api" / "extensions.py", "def check_Book(book, db):\n    pass\n")  # the first function of its kind
+    warnings = run_json(capsys, str(tmp_path / "api"), "--check", "--port", str(free_port()))["warnings"]
+    assert any("do not run until you generate it again" in warning for warning in warnings)
+
     write(tmp_path / "api" / "extensions.py", """\
         def before_routers(app):
             @app.get("/book/", tags=["Book"])

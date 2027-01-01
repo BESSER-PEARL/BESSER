@@ -73,6 +73,7 @@ RULES = [
     ("Order", "self.status <> Status::CLOSED", "o(status=m.Status.OPEN)", "o(status=m.Status.CLOSED)"),
     ("Order", "self.status = 'OPEN'", "o(status=m.Status.OPEN)", "o(status=m.Status.CLOSED)"),
     ("Order", "Set{Status::OPEN, Status::PAID}->includes(self.status)", "o(status=m.Status.PAID)", "o(status=m.Status.CLOSED)"),
+    ("Order", "self.status = Status::PAID implies self.shipped <> null", "o(status=m.Status.OPEN)", "o(status=m.Status.PAID)"),
     ("Order", "self.placed >= '2026-01-02'", "o(placed=d(2))", "o(placed=d(1))"),
     ("Order", "self.placed <= Date::today().addDays(1)", "o(placed=d(2))", "o(placed=date(9000, 1, 1))"),
     ("Order", "self.shipped <= self.placed.addDays(3)", "o(placed=d(2), shipped=d(5))", "o(placed=d(2), shipped=d(6))"),
@@ -179,6 +180,18 @@ def test_a_request_that_breaks_a_rule_is_refused_and_told_which(tmp_path):
     assert (answers["closed"][0], answers["early"][0], answers["empty line"][0]) == (422, 422, 422)
     assert "breaks the rule r0: context Order inv r0: self.status = 'OPEN'" in str(answers["closed"][1])
     assert "breaks the rule r1: Every line needs a quantity" in str(answers["empty line"][1])
+
+
+def test_a_rule_with_an_enumeration_and_null_is_refused_on_every_route(tmp_path):
+    rule = "self.status = Status::PAID implies self.shipped <> null"
+    answers = _run(_model([("Order", rule, "", "")]), tmp_path, """
+        opened, paid = {"status": "OPEN"}, {"status": "PAID"}
+        sent = [client.post("/order/", json=opened), client.post("/order/", json={**paid, "shipped": "2026-01-31"}),
+                client.post("/order/", json=paid), client.put("/order/1/", json=paid),
+                client.post("/order/bulk/", json=[opened, paid]), client.put("/order/1/", json={**paid, "shipped": None})]
+        print(json.dumps([[answer.status_code for answer in sent], sent[3].json()["detail"]]))
+    """)
+    assert answers == [[200, 200, 422, 422, 422, 422], f"Order 1 breaks the rule r0: context Order inv r0: {rule}"]
 
 
 def test_the_helpers_are_written_only_for_the_rules_that_need_them(tmp_path):

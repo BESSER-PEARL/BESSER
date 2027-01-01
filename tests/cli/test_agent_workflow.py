@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from besser.cli.agent_files import guide_text
+from besser.cli.operations import OPERATIONS
 from besser.generators.regeneration import RECORD_FILENAME
 
 needs_pygit2 = pytest.mark.skipif(importlib.util.find_spec("pygit2") is None,
@@ -322,7 +323,7 @@ def test_the_guide_has_pages_only_in_a_project_that_builds_a_gui(besser, tmp_pat
     # main_api.py", and a small model wrote it in the project folder, where nothing loads it.
     assert guide == _project_guide(guide_text(gui=True, own_ui=True), "web_app/backend")
     assert "`web_app/backend/extensions.py`" in guide and "`web_app/frontend/src/extensions.tsx`" in guide
-    assert "add-menu" in guide and "add-menu" not in guide_text(pages=False)
+    assert "add-page" in guide and "add-page" not in guide_text(pages=False)
     assert guide in (tmp_path / "AGENTS.md").read_text()
     # No line sends the agent to a generated page.
     assert "src/pages" not in guide + besser("guide", "ui").stdout + besser("guide", "pages").stdout
@@ -937,3 +938,112 @@ def test_every_new_web_app_has_a_name_of_its_own_in_docker(besser_process, tmp_p
         (web_app / "docker-compose.yml").write_text(compose, encoding="utf-8")
         (tmp_path / "a" / "shop" / "besser.toml").unlink()
         assert docker_name("a/shop") == kept
+
+
+# ── errors that give the right form, reports that say a thing once ──────────
+
+
+@pytest.mark.parametrize("words, form", [
+    (("model", "remove-screen", "Book"), "'remove-page SCREEN'"),
+    (("model", "remove-class", "Book"), "'remove PATH'"),
+    (("model", "delete", "Book"), "'remove PATH'"),
+    (("model", "add-enum", "Genre", "NOVEL"), "'set-enum NAME LITERAL...'"),
+    (("model", "add-field", "Book", "x:str"), "'add-attribute CLASS ATTRIBUTE...'"),
+    (("model", "set-rows", "Book", "20"), "'add-screen CLASS --rows N'"),
+    (("model", "add-rule", "Book", "x"), "did you mean 'add-constraint CLASS EXPRESSION'?"),
+    (("model", "add-entity", "Book"), "did you mean 'add-class NAME [ATTRIBUTE...]'?"),
+    (("model", "add-filter", "Book"), "did you mean 'add-screen CLASS --where CONDITION'"),
+    (("model", "add-csv", "Book"), "did you mean 'add-export CLASS [COLUMN...]'?"),
+    (("model", "add-status-button", "Book"), "did you mean 'add-action CLASS NAME ATTRIBUTE=VALUE...'"),
+    (("model", "add-detail-page", "Book"), "did you mean 'add-record-page CLASS'"),
+    (("model", "ad-atributes", "Book"), "did you mean 'add-attribute CLASS ATTRIBUTE...'?"),
+    (("model", "addclass", "Book"), "did you mean 'add-class NAME [ATTRIBUTE...]'?"),
+    (("model", "add-group-by", "Book"), "'add-summary CLASS --by ATTRIBUTE'"),
+    (("model", "add-user", "Book"), "'besser guide model'"),  # not add-state, which is spelt like it
+    (("model", "list-classes"), "'besser guide model'"),
+    (("add-rule", "Book", "x"), "did you mean 'besser model add-constraint CLASS EXPRESSION'?"),
+    (("model", "frob"), "'besser guide model'"),
+    (("model",), "besser model add-attribute Customer"),
+    (("add-field", "Book", "x:str"), "'besser model add-attribute CLASS ATTRIBUTE...'"),
+    (("valdate",), "'besser validate'"),
+    (("frobnicate",), "choose from new, init"),
+    (("model", "add-attribute", "Book"), "write: besser model add-attribute CLASS ATTRIBUTE..."),
+    (("model", "add-card", "/home"), "write: besser model add-card SCREEN TITLE sum:CLASS.ATTRIBUTE|count:CLASS"),
+    (("model", "set-reply"), "write: besser model set-reply STATE"),
+    (("generate", "backend"), "write: besser generate -o DIR generator model"),
+])
+def test_a_wrong_or_short_command_is_answered_with_the_right_form(words, form, besser):
+    """Before: a wrong operation got the names of all 53, a missing argument only its name."""
+    run = besser(*words, output=None)
+    assert run.returncode == 2 and form in run.stderr and len(run.stderr) < 400, run.stderr
+
+
+def test_every_operation_has_a_short_form(besser):
+    """An operation called without its arguments answers with them, in under 400 characters."""
+    for operation in OPERATIONS:
+        run = besser("model", operation, output=None)
+        if "are required" in run.stderr:
+            assert f"write: besser model {operation} " in run.stderr and len(run.stderr) < 400, run.stderr
+
+
+def test_a_wrong_line_of_a_batch_names_its_line_and_the_right_form(besser, model):
+    run = besser("model", "-f", model, "batch", "-", stdin="add-class Shop name:str\nremove-class Book\n", output=None)
+    assert run.returncode == 2 and "line 2: 'remove-class' is not an operation: did you mean 'remove PATH'?" in run.stderr
+    assert len(run.stderr) < 400
+
+
+@pytest.mark.parametrize("rule, form", [
+    ("self.kind = CAT", "'Kind::CAT'"),
+    ("self.kind = cat", "'Kind::CAT'"),
+    ("self.kind = Kinds.CAT", "'Kind::CAT'"),
+    ("self.kind.name = 'CAT'", "Kind::"),
+    ("self.born <> None", "'null'"),
+    ("self.kind = none", "'Kind::none'"),
+    ("self.born <> NULL", "'null'"),
+    ("self.born is not null", "self.due <> null"),
+    ("self.born.isDefined()", "'self.born <> null'"),
+    ("self.born != null", "'<>'"),
+])
+def test_a_rule_on_an_enumeration_or_null_is_answered_with_the_right_form(rule, form, besser, tmp_path):
+    """Before: several were added as rules that no backend enforces, and '<> None' as one that it does enforce."""
+    assert besser("init").returncode == 0
+    besser("model", "set-enum", "Kind", "CAT", "DOG", "none")
+    besser("model", "add-class", "Pet", "name:str", "born:date?", "kind:Kind=DOG")
+    before = (tmp_path / "model.py").read_bytes()
+
+    run = besser("model", "add-constraint", "Pet", rule, output=None)
+
+    assert run.returncode != 0 and form in run.stderr and len(run.stderr) < 400, run.stderr
+    assert (tmp_path / "model.py").read_bytes() == before
+    right = besser("model", "add-constraint", "Pet", "self.kind = Kind::CAT implies self.born <> null")
+    assert right.returncode == 0 and "enforces it" in right.stdout
+
+
+def test_info_says_the_routes_of_every_class_once(besser, model):
+    """Before: each class with a route more than the others listed all of them. Without a besser.toml, all exist."""
+    brief, whole = (besser("info", model, output=mode).stdout for mode in (None, "full"))
+    assert "Library routes: as X, with GET /library/{library_id}/books/" in brief
+    assert "Library routes: POST|GET /library/, " in whole and whole.startswith(brief.split("    Library routes")[0])
+    assert besser("info", model, "-v", output=None).stdout == whole
+    assert len(brief) < len(whole)
+
+
+def test_info_names_the_routes_that_a_class_lacks(besser):
+    assert besser("init").returncode == 0
+    besser("model", "add-class", "Person", "name:str", "--abstract")
+    assert "Person routes: as X, without POST /person/\n" in besser("info", output=None).stdout
+
+
+def test_plan_gives_each_reason_once_and_all_with_verbose(besser):
+    assert besser("init").returncode == 0
+    planned = besser("plan", "--json").json["outputs"][0]
+    brief, whole = (besser("plan", output=mode).stdout for mode in (None, "full"))
+    assert besser("plan", "-v", output=None).stdout == whole
+    for reason in {item["reason"] for part in ("routes", "packages") for item in planned[part]}:
+        assert brief.count(f"    {reason}: ") == 1 < whole.count(reason) + 1
+    for item in [*planned["files"], *planned["packages"]]:
+        assert item.get("path", item.get("name")) in brief
+    assert "GET|POST /book/" in brief and len(brief) < len(whole) / 2
+
+    assert besser("build").returncode == 0
+    assert f"unchanged: {len(planned['files'])} ('besser plan -v' lists them)" in besser("plan", output=None).stdout

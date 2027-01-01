@@ -18,6 +18,7 @@ from besser.generators.backend.api_contract import (
     class_routes, keys_text, method_response, relationship_routes, response_keys,
 )
 from besser.generators.backend.api_generator import clean_method_name, is_class_level
+from besser.generators.backend.list_queries import ListQuery, list_queries
 from besser.generators.backend.route_choice import RouteChoice
 from besser.generators.rest_api.rest_api_generator import BACKEND_HTTP_METHODS
 from besser.generators.structural_utils import (
@@ -55,6 +56,12 @@ def _runs_on_class(method: Method) -> bool:
     return method.implementation_type.name == "CODE" and is_class_level(method.code)
 
 
+def _ordinary_methods(cls: Class, queries: list[ListQuery]) -> list[Method]:
+    """The methods with a route of their own: all but those that declare the addresses ``queries``."""
+    declared = {query.name for query in queries}
+    return sorted((method for method in cls.methods if method.name not in declared), key=lambda method: method.name)
+
+
 def class_endpoints(cls: Class, model: DomainModel,
                     http_methods: Collection[str] | None = None, choice: RouteChoice | None = None) -> list[str]:
     """The method and path of each create, read, update, delete, bulk, count, paginated, search,
@@ -78,8 +85,10 @@ def class_endpoints(cls: Class, model: DomainModel,
         routes = [f"{method} {asked}" for method, asked in (route.split(" ", 1) for route in routes) if choice.serves(
             {"group": "crud", "op": extra.get(asked[len(path):].strip("/")), "method": method, "path": asked})]
     routes = [route for route in routes if choice or route.partition(" ")[0] in http_methods]
+    queries = list_queries(cls)
+    routes += [f"GET {query.path}" for query in queries if "GET" in http_methods]
     routes += [f"{route['method']} {route['path']}" for route in relationship_routes(cls, model, http_methods, choice)]
-    for method in sorted(cls.methods, key=lambda method: method.name) if "POST" in http_methods else ():
+    for method in _ordinary_methods(cls, queries) if "POST" in http_methods else ():
         target = path if _runs_on_class(method) else item
         routes.append(f"POST {target}methods/{clean_method_name(method.name)}/")
     return routes
@@ -106,7 +115,11 @@ def class_answers(cls: Class, model: DomainModel, http_methods: Collection[str] 
 
     def add(route: str, response: dict, end: str | None = None) -> None:
         keys = response_keys(response, record_ids)
-        if keys is None:
+        if response["kind"] == "csv":
+            answer = f"CSV of {', '.join(response['columns'])}"
+        elif response["kind"] == "objects":
+            answer = f"[{keys_text([(key['name'], key['type']) for key in response['keys']])}, ...]"
+        elif keys is None:
             answer = "[object, ...]" if response["kind"] == "records" else "the object itself"
         else:
             answer = keys_text([(f"<end>{key[len(end):]}" if end and key in (end, f"{end}_count") else key, shown(value))
@@ -122,7 +135,7 @@ def class_answers(cls: Class, model: DomainModel, http_methods: Collection[str] 
         else:
             end = None
         add(f"{route['method']} {path}", route["response"], end)
-    for method in cls.methods if "POST" in (choice.core_methods if choice else http_methods or BACKEND_HTTP_METHODS) else ():
+    for method in _ordinary_methods(cls, list_queries(cls)) if "POST" in (choice.core_methods if choice else http_methods or BACKEND_HTTP_METHODS) else ():
         kind = method.implementation_type.name
         if kind == "NEURAL_NETWORK" or (kind in ("CODE", "BAL") and method.code):
             class_level = _runs_on_class(method)

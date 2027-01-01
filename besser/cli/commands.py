@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable, Iterator,
 
 from besser.BUML.metamodel.bpmn import BPMNModel
 from besser.BUML.metamodel.deployment import DeploymentModel, Provider, PublicCluster
-from besser.BUML.metamodel.gui import GUIModel, Link
+from besser.BUML.metamodel.gui import GUIModel, Link, MetricCard, Table
 from besser.BUML.metamodel.quantum import QuantumCircuit
 from besser.BUML.metamodel.state_machine.agent import Agent
 from besser.BUML.metamodel.structural import Class, DomainModel, NamedElement
@@ -81,6 +81,7 @@ from besser.cli.output import (
     failure,
     format_traceback,
     plural,
+    prints_terse,
     stdout_to_stderr,
 )
 from besser.cli.model_edit import EditError, Edited, Operation, _plural, _snake, pick_model
@@ -88,9 +89,10 @@ from besser.cli.ocl_check import OclOutcome, OclUnavailable, check_ocl, load_che
 from besser.cli.element_edit import ELEMENT_KINDS, lost_elements, lost_values
 from besser.cli.operations import ADDS_MODEL, EDITORS, OPERATIONS, kinds_of, model_kind_of, run_operation
 from besser.cli.processes import ANSI, run_bounded, shell_quoted
-from besser.cli.starters import DEFAULT_KIND, STARTERS, starter_source
+from besser.cli.starters import DEFAULT_KIND, EMPTY, STARTERS, starter_source
 from besser.cli.summary import (
     OVERVIEW_OVER,
+    by_reason,
     class_lines,
     class_pages,
     describe_class,
@@ -161,6 +163,28 @@ def _alone(command: str, path: str | Path, data: dict[str, Any]) -> Iterator[Non
         raise _Stopped(failure(command, str(exc), EXIT_FAILED, data)) from exc
 
 
+# An address the browser opens another page for: cut at "?" or "#", decoded ("%20"), another host ("//", "\\"), another
+# folder ("..") or a pattern ("*"); one without "/" in front is read from the page it is opened on. Case does not matter.
+_LOST_ROUTE = re.compile(r"^(?!/)|^//|\?[^/]|[#*\\]|%[0-9a-fA-F]{2}|/\.\.?(/|$)")
+
+
+def _page_problems(model: GUIModel) -> list[str]:
+    """What the pages of ``model`` would show broken, though they generate."""
+    problems = []
+    for screen in sorted((screen for module in model.modules for screen in module.screens), key=lambda s: s.name):
+        if _LOST_ROUTE.search(screen.route_path):
+            problems.append(f"screen {screen.name}: the browser does not find its page at route_path "
+                            f"'{screen.route_path}': write /name or /group/name (letters, digits, - and _)")
+        for element in view_elements(screen):
+            if isinstance(element, MetricCard) and element.metric_title == "Metric Title":
+                problems.append(f"screen {screen.name}: card {element.name} shows the placeholder 'Metric Title': "
+                                "give it a metric_title")
+            elif isinstance(element, Table) and not element.columns:
+                problems.append(f"screen {screen.name}: table {element.name} has no columns, so it shows the API's "
+                                "field names: give it a FieldColumn for each attribute to show")
+    return problems
+
+
 def _validate_model(loaded: LoadedModel) -> dict[str, Any]:
     """The outcome of ``validate()`` on one model, in the JSON output's shape."""
     report = {"name": loaded.name, "kind": loaded.kind, "type": type(loaded.model).__name__,
@@ -182,6 +206,8 @@ def _validate_model(loaded: LoadedModel) -> dict[str, Any]:
         ocl_errors, ocl_warnings = parse_problems(loaded.model)
         report["errors"].extend(ocl_errors)
         report["warnings"].extend(ocl_warnings)
+    if loaded.kind == "gui":
+        report["warnings"].extend(_page_problems(loaded.model))
     return report
 
 
@@ -337,6 +363,26 @@ def _ocl_note(constraints: int, evaluations: int, unevaluated: int) -> str:
     return note
 
 
+def _load_problem(path: str, exc: Exception) -> str:
+    """What is said of a model file that does not load: for a B-UML script, in one line with what writes one that does."""
+    script = ShownPath(path)
+    if not isinstance(exc, ModelLoadError) or exc.__cause__ is None or script.suffix.lower() != ".py":
+        return str(exc)
+    try:
+        text = script.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return str(exc)
+    if not _BUML_IMPORT.search(text):  # not a model
+        return str(exc)
+    again = ""
+    if script.name == _INIT_MODEL and "DomainModel(" in text:
+        folder = "" if script.parent.as_posix() == "." else f" {shell_quoted(script.parent.as_posix())}"
+        kind = " --kind gui" if "GUIModel(" in text else ""
+        again = f", or move it away and run 'besser init{folder}{kind} --empty'"
+    return (f"{' '.join(str(exc).split())}: repair that{again}; then change it with 'besser model', not by hand: it "
+            "writes only a model that loads")
+
+
 def _load_error_text(path: str, message: str) -> str:
     """A file that does not load, as the report lists it among the files checked."""
     return f"{path}: does not load: {message.removeprefix(f'{ShownPath(path)}: ').removeprefix(f'{path}: ')}"
@@ -405,10 +451,10 @@ def validate(model_paths: Sequence[str], strict: bool = False, exec_py: bool = F
         except ModelLoadError as exc:
             load_error = exc
         if load_error is not None:
-            checks.append(_FileCheck(file=model_file.path, exit_code=EXIT_USAGE, errors=[str(load_error)],
-                                     load_error=str(load_error),
-                                     diagnostics=[_diagnostic("error", model_file.path, str(load_error))]))
-            lines.append(_load_error_text(model_file.path, str(load_error)))
+            problem = _load_problem(model_file.path, load_error)
+            checks.append(_FileCheck(file=model_file.path, exit_code=EXIT_USAGE, errors=[problem], load_error=problem,
+                                     diagnostics=[_diagnostic("error", model_file.path, problem)]))
+            lines.append(_load_error_text(model_file.path, problem))
             traceback += format_traceback(load_error)
             continue
         check, outcome = _check_file(model_file.path, loaded, strict, checker, exec_py)
@@ -924,15 +970,18 @@ def _builds(kind: str, held: set[str]) -> bool:
     return held.issuperset(get_generator(generator).models) if generator else kind in held
 
 
-def init(folder: str = ".", kind: str | None = None) -> Result:
+def init(folder: str = ".", kind: str | None = None, empty: bool = False) -> Result:
     """Set ``folder`` up as a BESSER project: a starter model, a ``besser.toml`` that builds it, and the
     agent guide and ignore rules. A model or configuration file that exists is kept, and the
     configuration written for a model that exists is one that reads it. A kind no generator
-    reads gets no ``besser.toml``, and so no guide."""
+    reads gets no ``besser.toml``, and so no guide. ``empty``: the model written has nothing in it."""
     root = Path(folder)
     data: dict[str, Any] = {"folder": folder, "kind": kind or DEFAULT_KIND}
     if kind is not None and kind not in STARTERS:
         return failure("init", f"unknown kind '{kind}'; kinds: {', '.join(STARTERS)}", data=data)
+    if empty and data["kind"] not in EMPTY:
+        return failure("init", f"--empty is for --kind {' and '.join(EMPTY)}: the {kind} model starts from its example",
+                       data=data)
     if root.exists() and not root.is_dir():
         return failure("init", f"{root.as_posix()} is a file: init takes the project's folder (default: the current "
                                f"one), and keeps a {_INIT_MODEL} that is there", data=data)
@@ -963,7 +1012,7 @@ def init(folder: str = ".", kind: str | None = None) -> Result:
         missing = _missing_test_packages()
         generator = _init_generator(kind)
         output_dir = _free_dir(root, generator) if generator else None
-        planned = {_INIT_MODEL: starter_source(kind, _INIT_MODEL),
+        planned = {_INIT_MODEL: EMPTY[kind] if empty and kind in EMPTY else starter_source(kind, _INIT_MODEL),
                    CONFIG_FILENAME: _init_config(kind, root, output_dir, not missing),
                    **STARTERS[kind].files}
         for name, text in planned.items():
@@ -1004,6 +1053,9 @@ def init(folder: str = ".", kind: str | None = None) -> Result:
                   f"then uncomment 'test' in {CONFIG_FILENAME}")
     if no_pages:
         brief += f"; {_INIT_MODEL} has no page yet: add them with 'besser model add-screen CLASS', then 'besser apply'"
+        text = f"{brief}."
+    elif empty and (root / _INIT_MODEL).as_posix() in files:
+        brief += f"; {_INIT_MODEL} is empty: fill it with 'besser model batch' (see AGENTS.md), then 'besser apply'"
         text = f"{brief}."
     elif (root / CONFIG_FILENAME).is_file():
         text = f"{brief}.\nNext: edit {_INIT_MODEL}, then run 'besser apply' (validate, build, test)."
@@ -1543,7 +1595,7 @@ def _generator_input(
         models, notes = _models_for(spec, loaded, use)
         sign_in = _saved_sign_in(spec, loaded, models, options, data["output_dir"]) if spec.id in _SIGN_IN else []
     except (GeneratorInputError, ModelLoadError) as exc:
-        raise _Stopped(failure(command, str(exc), data=data, cause=exc)) from exc
+        raise _Stopped(failure(command, _load_problem(model_path, exc), data=data, cause=exc)) from exc
     data["used"] = {kind: model.name for kind, model in models.items()}
 
     reports = [_validate_model(model) for model in models.values()]
@@ -1804,7 +1856,7 @@ def _generate_dry_run(spec: GeneratorSpec, model_path: str, output_dir: str, opt
     """
     warnings, notes = given.warnings, given.notes
     try:
-        with _choices_said(given), _generator_said(warnings) as said:
+        with _choices_said(given), _logged_once(), _generator_said(warnings) as said:
             plan, data["recorded"] = _with_record(spec, output_dir, warnings, lambda record: preview_generator(
                 spec.id, given.models, output_dir, given.options, record=record))
     except regeneration.RegenerationError as exc:
@@ -1857,7 +1909,8 @@ def generate(generator_id: str, model_path: str, output_dir: str, options: Optio
     created = _created_by_run(output_dir)
     had_record = Path(output_dir, regeneration.RECORD_FILENAME).exists()
     try:
-        with _alone("generate", output_dir, data), _choices_said(given), _generator_said(warnings) as said:
+        with _alone("generate", output_dir, data), _choices_said(given), _logged_once(), \
+                _generator_said(warnings) as said:
             written, data["recorded"] = _with_record(spec, output_dir, warnings, lambda record: run_generator(
                 spec.id, given.models, output_dir, given.options, record=record))
             if data["recorded"]:
@@ -1908,6 +1961,25 @@ def _choices_said(given: _GeneratorInput) -> Iterator[None]:
             logger.removeHandler(handler)
             logger.propagate = propagate
     given.warnings.extend([*given.sign_in, *dict.fromkeys(said)])
+
+
+@contextlib.contextmanager
+def _logged_once() -> Iterator[None]:
+    """Print a line that a generator logs again, as for each page with the same menu, only the first time."""
+    said: set[str] = set()
+
+    def is_new(record: logging.LogRecord) -> bool:
+        line = record.getMessage()
+        return line not in said and not said.add(line)
+
+    printer = logging.lastResort
+    if printer is not None:
+        printer.addFilter(is_new)
+    try:
+        yield
+    finally:
+        if printer is not None:
+            printer.removeFilter(is_new)
 
 
 @contextlib.contextmanager
@@ -2013,7 +2085,7 @@ def regenerate(generator_id: str, model_path: str, output_dir: str, options: Opt
 
     try:
         with _alone("regenerate", output_dir, data), stdout_to_stderr(), _without_regeneration_log(), \
-                _choices_said(given):
+                _choices_said(given), _logged_once():
             kept = kept_options(spec.id, output_dir, given.options)
             if kept:
                 # The commands that a refusal names have them too.
@@ -2828,7 +2900,9 @@ def _plan_lines(planned: Mapping[str, Any]) -> list[str]:
         "package": [(package["name"], package["reason"]) for package in planned["packages"]],
     }
     for noun, rows in tables.items():
-        if rows:
+        if rows and prints_terse():
+            lines.extend([f"  {plural(len(rows), noun)}:", *(f"    {line}" for line in by_reason(noun, rows))])
+        elif rows:
             widths = [max(map(len, column)) for column in zip(*rows)]
             lines.append(f"  {plural(len(rows), noun)}:")
             lines.extend("    " + "  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip()

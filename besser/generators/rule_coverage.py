@@ -17,7 +17,7 @@ def unchecked_rules(model: DomainModel, generator: str) -> dict[str, str]:
         generator (str): One of :data:`CHECKING_GENERATORS`.
     """
     # Imported here: the generators import much of the package.
-    from besser.generators.backend.ocl_invariants import collect_invariants
+    from besser.generators.backend.ocl_invariants import collect_computed, collect_invariants
     from besser.generators.django.django_generator import _rules_of
     from besser.generators.pydantic_classes.ocl_utils import build_constraints_map, skip_rules_on_server_owned_attributes
     from besser.generators.sql_alchemy import SQLAlchemyGenerator
@@ -32,6 +32,7 @@ def unchecked_rules(model: DomainModel, generator: str) -> dict[str, str]:
         skip_rules_on_server_owned_attributes(rules, model)
         entries = [entry for found in rules.values() for entry in found if entry.get("skipped")]
         checked = {invariant["name"] for invariant in collect_invariants(model)}
+        checked |= {rule["name"] for rule in collect_computed(model)}
         checked |= {rule.name for rule, _ in SQLAlchemyGenerator(model).get_unique_invariants()}
     # A rule the editor could not read is not in the model: it is reported where it was read.
     known = {rule.name for rule in model.constraints}

@@ -23,6 +23,7 @@ from besser.BUML.metamodel.structural import AssociationClass, Class, DomainMode
 from besser.generators.backend.api_generator import (
     clean_method_name, get_pk_names, is_class_level, method_route_code, sent_parameters,
 )
+from besser.generators.backend.list_queries import list_queries, list_query
 from besser.generators.backend.nn_methods import collect_nn_modules
 from besser.generators.backend.route_choice import RouteChoice
 from besser.generators.python_names import (
@@ -442,6 +443,9 @@ class _ContractBuilder:
             if any(attribute.type.name in _SEARCH_TYPES for attribute in filters):
                 add("search", "GET", f"{base}search/", {"kind": "records", "entity": name},
                     query=filter_query)
+            for declared in list_queries(cls):
+                add(clean_method_name(declared.name), "GET", declared.path, declared.response(self.model, cls),
+                    query=filter_query, group="query")
             add("get", "GET", record_path, flat if is_link else wrapped, path_params=key_params, query=kind)
         if "POST" in self.http_methods and not cls.is_abstract:
             add("create", "POST", base, write_response, request=body)
@@ -535,6 +539,8 @@ class _ContractBuilder:
         name, lower = cls.name, cls.name.lower()
         routes = []
         for method in sorted(getattr(cls, "methods", None) or (), key=lambda m: m.name):
+            if list_query(cls, method):
+                continue
             method_name = clean_method_name(method.name)
             code = self._method_code(cls, method)
             class_level = bool(code) and is_class_level(code)
@@ -822,6 +828,7 @@ def _response_text(response: dict, entities: dict) -> str:
     return {"info": '`{"name": str, "version": str, "status": str}`',
             "health": '`{"status": str, "timestamp": str, "database": str}`',
             "statistics": '`{"<class>_count": int, ..., "total_entities": int}`',
+            "csv": f"a CSV file: {', '.join(response.get('columns', ()))}",
             "nothing": "nothing (204)", "redirect": "a redirect of the browser",
             "objects": "a JSON array, each "
                        f"`{keys_text([(key['name'], key['type']) for key in response.get('keys', ())])}`"}[kind]

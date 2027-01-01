@@ -42,6 +42,7 @@ _PACKAGE_REASONS = {
     **dict.fromkeys(("leaflet", "leaflet.heat"), "the GUI model: a page has a map"),
 }
 _ROUTE_REASONS = {"crud": "every class: create, read, update, delete and search", "method": "the model: a method",
+                  "query": "the model: a method declares an address of the list",
                   "system": "always: the state of the API", "auth": "accounts: people sign in"}
 
 

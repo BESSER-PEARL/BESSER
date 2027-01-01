@@ -746,6 +746,9 @@ def test_a_constraint_says_whether_a_generated_backend_enforces_it(besser, model
     # Before: "added constraint ..." only, and a run wrote a test to see whether its rule gave 422.
     enforced = besser("model", "-f", model, "add-constraint", "Book", "self.pages >= 0", output=None)
     assert enforced.stdout.endswith("on Book; a generated backend enforces it (422 on create and update)\n")
+    besser("model", "-f", model, "add-attribute", "Book", "sheets:int?", "--derived", output=None)
+    computed = besser("model", "-f", model, "add-constraint", "Book", "self.sheets = self.pages / 2", output=None)
+    assert computed.stdout.endswith("a generated backend computes the attribute from it, on every change of what it reads\n")
     other = besser("model", "-f", model, "add-constraint", "Book", "Book.allInstances()->size() < 10", output=None)
     assert other.stdout.endswith("a generated backend does not enforce this one: write the rule in extensions.py\n")
 

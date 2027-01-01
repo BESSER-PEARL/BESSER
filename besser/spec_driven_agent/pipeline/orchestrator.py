@@ -5452,7 +5452,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """
         if self._scaffold_family() != "fastapi" or self.domain_model is None:
             return []
-        from besser.generators.backend.ocl_invariants import collect_invariants
+        from besser.generators.backend.ocl_invariants import collect_computed, collect_invariants
         from besser.generators.pydantic_classes.ocl_utils import parse_ocl_constraint
         from besser.generators.python_names import router_modules
         from besser.generators.sql_alchemy import SQLAlchemyGenerator
@@ -5462,7 +5462,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         checked_at_commit = set()
         commits = self._generator_used in self._COMMIT_CHECKING_GENERATORS
         if commits:
-            checked_at_commit = ({inv["name"] for inv in collect_invariants(self.domain_model)}
+            checked_at_commit = ({rule["name"] for rule in (*collect_invariants(self.domain_model),
+                                                            *collect_computed(self.domain_model))}
                                  | {constraint.name for constraint, _ in
                                     SQLAlchemyGenerator(self.domain_model).get_unique_invariants()})
         modules = router_modules(self.domain_model)

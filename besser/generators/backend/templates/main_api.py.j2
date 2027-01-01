@@ -1,4 +1,10 @@
+{% if nearest_function %}
+import difflib
+{% endif %}
 import importlib.util
+{% if nearest_function %}
+import inspect
+{% endif %}
 import os
 import time as time_module
 import logging
@@ -227,11 +233,39 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 #   (or anywhere on PYTHONPATH). No generation writes or overwrites it. It may define
 #     before_routers(app)   routes added here win over the generated ones with the same path
 #     setup(app)            routers, middleware and startup hooks, added after the generated ones
+{% if nearest_function %}
+#   and for a class X of the model, run whichever route writes the record; a parent's also for its subclasses:
+#     check_X(x, db)          before a new or changed X is stored: raise HTTPException(422, "...") to refuse it
+#     before_delete_X(x, db)  before an X is deleted: raise HTTPException(409, "...") to keep it
+#     after_change_X(x, db)   after an X was created, changed or deleted: what it sets on records is stored too
+#   None of them commits: the request does.
+{% endif %}
 #
 ############################################
 extensions = importlib.import_module("extensions") if importlib.util.find_spec("extensions") else None
 if hasattr(extensions, "before_routers"):
     extensions.before_routers(app)
+{% if nearest_function %}
+
+
+{{ nearest_function }}
+
+for _name, _function in vars(extensions).items() if extensions else ():
+    _near = nearest_function(_name, {{ classes | map(attribute="name") | list }}) if inspect.isfunction(_function) else None
+    if _near is None:
+        continue
+    try:
+        inspect.signature(_function).bind("record", "db")
+        _fits = not inspect.iscoroutinefunction(_function)
+    except TypeError:
+        _fits = False
+    if _near == _name and _fits:
+        database_module.FUNCTIONS[_name] = _function
+    elif _near == _name:
+        logger.warning("extensions.py: %s is not run by its name: write it as def %s(record, db)", _name, _name)
+    elif _fits:
+        logger.warning("extensions.py: %s is not run by its name. Is it meant to be %s?", _name, _near)
+{% endif %}
 
 ############################################
 #
@@ -346,6 +380,10 @@ configure_mappers()
 {{ class.name }}.__declare_first__()
 {% endfor %}
 {% endif %}
+{% endif %}
+{% if computed %}
+
+database_module.fill_computed_values()
 {% endif %}
 
 # What the database holds from an earlier version of the model, and the app does not show.

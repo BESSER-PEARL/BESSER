@@ -120,6 +120,12 @@ ENFORCED_BY_UNIQUE_COLUMN_TEMPLATE = (
     "OCL: {expression}"
 )
 
+#: Emitted instead of :data:`SKIP_COMMENT_TEMPLATE` for a rule that says what a derived attribute is.
+COMPUTED_AT_COMMIT_TEMPLATE = (
+    "OCL constraint '{name}' computes a derived attribute when a change is committed (database.py).\n"
+    "OCL: {expression}"
+)
+
 #: Reason text for a constraint that reached this module but could not be
 #: translated (as opposed to one rejected upstream by the OCL converter,
 #: which carries its own reason -- see ``get_rejected_constraints_for_class``).

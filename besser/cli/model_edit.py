@@ -1585,16 +1585,17 @@ def add_constraint(editor: ModelEditor, class_name: str, expression: str, name: 
     said = {"schema": "; a generated backend enforces it (422 on create and update)",
             "commit": "; a generated backend enforces it when a change is committed",
             "column": "; a generated backend enforces it with a unique column (409 on a duplicate)",
+            "computed": "; a generated backend computes the attribute from it, on every change of what it reads",
             "no": "; a generated backend does not enforce this one: write the rule in extensions.py"}.get(enforced, "")
     return Edited(editor.finish(), f"added constraint {name} on {class_name}{said}", check)
 
 
 def _backend_enforces(model: DomainModel, cls: Class, name: str, expression: str) -> str | None:
     """Where the backend generators check the invariant, by their own rules: ``"schema"`` (the request
-    schemas), ``"commit"`` (database.py, when a change is committed), ``"column"`` (a unique column) or
-    ``"no"``; None when that cannot be told."""
+    schemas), ``"commit"`` (database.py, when a change is committed), ``"column"`` (a unique column),
+    ``"computed"`` (it says what a derived attribute is) or ``"no"``; None when that cannot be told."""
     try:
-        from besser.generators.backend.ocl_invariants import translate_invariant
+        from besser.generators.backend.ocl_invariants import collect_computed, translate_invariant
         from besser.generators.pydantic_classes.ocl_utils import parse_ocl_constraint, rule_attributes
         from besser.generators.sql_alchemy import SQLAlchemyGenerator
         from besser.generators.structural_utils import is_server_owned_attribute
@@ -1603,6 +1604,8 @@ def _backend_enforces(model: DomainModel, cls: Class, name: str, expression: str
                             generalizations=model.generalizations, constraints={constraint})
         if SQLAlchemyGenerator(alone).get_unique_invariants():
             return "column"
+        if collect_computed(alone):
+            return "computed"
         parsed = parse_ocl_constraint(constraint, model)
         if not parsed:
             return "no"

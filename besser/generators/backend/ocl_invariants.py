@@ -17,6 +17,9 @@ when every item needs an order). Enforced at commit, it would refuse creating th
 
 An operation other than ``=`` and ``<>`` that meets an empty value leaves the rule undefined, and it
 is not applied to that record; ``=`` and ``<>`` compare an empty value as ``null``.
+
+A rule ``self.x = <value>`` on a derived attribute ``x`` is no check: it says what the value is.
+:func:`collect_computed` translates the value, and ``database.py`` stores it.
 """
 
 import ast
@@ -30,12 +33,13 @@ from besser.BUML.metamodel.ocl.ocl import (
     IfExp, InfixOperator, IntegerLiteralExpression, LoopExp, OperationCallExpression,
     PropertyCallExpression, RealLiteralExpression, StringLiteralExpression, VariableExp,
 )
-from besser.BUML.metamodel.structural import Class, DomainModel, Enumeration, Property
+from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
 from besser.BUML.notations.ocl.api import blank_comments, parse_ocl
 from besser.BUML.notations.ocl.visitor import linked_ends
 from besser.generators.pydantic_classes.ocl_utils import parse_ocl_constraint, rule_attributes, unescape_ocl_string
 from besser.generators.pydantic_classes.rule_messages import own_description
-from besser.generators.structural_utils import is_shadowed_by_association_end
+from besser.generators.python_names import link_rows_names
+from besser.generators.structural_utils import end_hidden_by_attribute, is_many_valued, is_shadowed_by_association_end
 from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
 
 logger = logging.getLogger(__name__)
@@ -95,11 +99,14 @@ _MORE_HELPERS = {
 }
 _BUILTINS = {"len", "all", "any", "sum", "sorted", "range", "list", "round", "abs", "min", "max"}
 _ALLOWED_METHODS = {"upper", "lower", "find", "startswith", "endswith", "count"}
+#: The links that a value over ``closure`` reads: as many as there are.
+_ANY_STEPS = 1_000_000
 _RESERVED = {"obj", "item"} | _BASIC_HELPERS | _MORE_HELPERS | _BUILTINS
 
 
 def needs_more_helpers(invariants: List[Dict[str, str]]) -> bool:
-    """Whether a check of :func:`collect_invariants` calls a helper beyond the basic ones."""
+    """Whether a check of :func:`collect_invariants` or a value of :func:`collect_computed` calls a helper beyond the
+    basic ones."""
     return any(isinstance(node, ast.Name) and node.id in _MORE_HELPERS
                for invariant in invariants for node in ast.walk(ast.parse(invariant["python"], mode="eval")))
 
@@ -117,8 +124,9 @@ def collect_invariants(model: DomainModel) -> List[Dict[str, str]]:
     of the parent class change it too, with a schema that does not know the rule.
     """
     invariants = []
+    computed = {rule["name"] for rule in collect_computed(model)}
     for constraint in sorted(model.constraints, key=lambda c: c.name or ""):
-        if constraint.language != "OCL" or not isinstance(constraint.context, Class):
+        if constraint.name in computed or constraint.language != "OCL" or not isinstance(constraint.context, Class):
             continue
         if not _INVARIANT_HEADER.match(blank_comments(constraint.expression or "")):
             continue
@@ -135,6 +143,76 @@ def collect_invariants(model: DomainModel) -> List[Dict[str, str]]:
                 "python": python,
             })
     return invariants
+
+
+def collect_computed(model: DomainModel, warn: bool = False) -> List[Dict[str, object]]:
+    """The derived attributes that a rule ``self.x = <value>`` of ``model`` defines, ordered by the name of the rule.
+
+    Each is ``{"class_name", "name", "expression", "attribute", "python", "convert", "reads", "ways_back", "steps"}``:
+    ``python`` is the value over ``obj``, a record of ``class_name``; ``convert`` the Python that makes it fit the column,
+    or None; ``reads`` the members it reads, as (class, member); ``ways_back`` the links that lead from a record it
+    reads back to ``obj``, in ``steps`` steps at most. With ``warn``, a rule of that form that cannot be computed is
+    logged with the reason; it is treated as any other rule.
+    """
+    computed, defined = [], {}
+    for constraint in sorted(model.constraints, key=lambda c: c.name or ""):
+        attribute = _defined_attribute(constraint)
+        if attribute is None:
+            continue
+        try:
+            if attribute in defined:
+                raise _Unsupported(f"the rule {defined[attribute]} computes it already")
+            rule = _computed(constraint, attribute, model)
+        except _Unsupported as reason:
+            if warn:
+                logger.warning("The rule %s does not compute %s.%s: %s", constraint.name, constraint.context.name,
+                               attribute.name, reason)
+            continue
+        defined[attribute] = constraint.name
+        computed.append(rule)
+    return computed
+
+
+def _defined_attribute(constraint) -> Optional[Property]:
+    """The derived attribute ``x`` of a rule that starts with ``self.x =``, or None for any other rule."""
+    if constraint.language != "OCL" or not isinstance(constraint.context, Class):
+        return None
+    body = re.match(r"\s*context\s+\w+\s+inv\b[^:]*:\s*(?:self\s*\.\s*)?(\w+)\s*=",
+                    blank_comments(constraint.expression or ""))
+    return next((attribute for attribute in constraint.context.all_attributes()
+                 if body and attribute.name == body[1] and attribute.is_derived), None)
+
+
+def _computed(constraint, attribute: Property, model: DomainModel) -> Dict[str, object]:
+    """The entry of ``constraint`` in :func:`collect_computed`; :class:`_Unsupported` says why there is none."""
+    if attribute.is_id or is_many_valued(attribute) or is_shadowed_by_association_end(attribute):
+        raise _Unsupported("an identifier, a list or a name that a link has too is not computed")
+    tree = _parse(constraint, model)
+    operands = [a for a in getattr(tree, "arguments", None) or () if not isinstance(a, InfixOperator)]
+    if str(getattr(tree, "operation", "")) != "=" or len(operands) != 2:
+        raise _Unsupported(f"write its value in brackets, self.{attribute.name} = (...)")
+    names = orm_attribute_names(model)
+    translator = _Translator(constraint.context, names, model)
+    python, kind, _ = translator.expr(operands[1])
+    wanted = "enum" if isinstance(attribute.type, Enumeration) else _PRIMITIVE_KINDS.get(attribute.type.name)
+    if kind != wanted:
+        raise _Unsupported(f"the value is a {kind} and the attribute a {wanted or attribute.type.name}")
+    name = names.get(attribute.name, attribute.name)
+    if f"_nav(obj, {name!r})" in python:
+        raise _Unsupported("its value reads itself")
+    if translator.one_way:
+        raise _Unsupported(f"an attribute has the name of the link back from {min(translator.one_way)}")
+    if "_now(" in python:
+        raise _Unsupported("it reads the clock, and a stored value does not change with it")
+    _check_safe(python)
+    convert = {"int": "round"}.get(attribute.type.name)
+    if wanted == "enum":
+        convert = f"_models.{attribute.type.name}.__getitem__"
+    elif attribute.precision:
+        convert = f"lambda value: round(value, {attribute.scale})"
+    return {"class_name": constraint.context.name, "name": constraint.name, "attribute": name,
+            "expression": " ".join(constraint.expression.split()), "python": python, "convert": convert,
+            "reads": sorted(translator.reads), "ways_back": sorted(translator.ways_back), "steps": translator.steps}
 
 
 def _reads_inherited(context: Class, parsed) -> bool:
@@ -217,6 +295,9 @@ class _Translator:
         self.implicit = [("obj", context)]  # what a bare name navigates from, innermost last
         self.ops = set()
         self.part_ends = set()
+        # For a computed value: what it reads, the links back to ``self``, and how many links away it reads at most.
+        self.reads, self.ways_back, self.steps = set(), set(), 0
+        self.one_way = set()  # the ends it reads that no link leads back over
 
     def expr(self, node) -> _Step:
         if node is None:
@@ -277,20 +358,40 @@ class _Translator:
             # Each record there needs one of ``self``'s class, so none exists before the first ``self``.
             if base == "obj" and opposite.multiplicity.min >= 1:
                 self.part_ends.add(end.name)
+            self._note_link(owner, end, opposite)
             kind = "objs" if end.multiplicity.max > 1 else "obj"
             return f"_nav({base}, {end.name!r})", kind, end.type
         end = next((e for e in linked_ends(owner) if e.name == prop.name), None)
         if end is not None:
+            self._note_link(owner, end, None)
             return f"_nav({base}, {end.name!r})", "obj", end.type
         attribute = next((a for a in owner.all_attributes() if a.name == prop.name), None)
         if attribute is None:
             raise _Unsupported(f"{prop.name} is not a feature of {owner.name}")
+        self.reads.add((owner.name, self.orm_names.get(attribute.name, attribute.name)))
         code = f"_nav({base}, {self.orm_names.get(attribute.name, attribute.name)!r})"
         if isinstance(attribute.type, Enumeration):
             code, kind = f"_literal({code})", "enum"
         else:
             kind = _PRIMITIVE_KINDS.get(attribute.type.name, "other")
         return (code, "vals", kind) if attribute.multiplicity.max > 1 else (code, kind, None)
+
+    def _note_link(self, owner: Class, end: Property, opposite: Optional[Property]) -> None:
+        """Note the way back over ``end`` of ``owner``; ``opposite`` is None from an association class to an object
+        it links."""
+        self.steps += 1
+        self.reads.add((owner.name, end.name))
+        if opposite is None:
+            self.ways_back.add((end.type.name, link_rows_names(self.model)[owner.name, end.name]))
+            return
+        link = next((cls for cls in self.model.get_classes()
+                     if isinstance(cls, AssociationClass) and cls.association is end.owner), None)
+        if link is not None:  # a written row of the link changes what the end holds
+            self.ways_back.add((link.name, opposite.name))
+            self.reads.add((link.name, end.name))
+        if end_hidden_by_attribute(opposite, end.type):
+            self.one_way.add(end.name)
+        self.ways_back.add((end.type.name, opposite.name))
 
     def _value(self, node, *kinds: str) -> str:
         """The code of a value of one of ``kinds``, which is there: an empty one leaves the rule undefined."""
@@ -403,6 +504,7 @@ class _Translator:
         if kind == "null" or kind == "other":
             raise _Unsupported(f"{name} of a {kind}")
         if name == "closure":
+            self.steps = _ANY_STEPS
             return f"_closure({items}, lambda {item}: {code})", several, element
         if name == "isUnique":
             return f"_different([{code} {each}])", "bool", None
@@ -562,6 +664,7 @@ class _Translator:
             raise _Unsupported("isUnique key")
         if any(a.name == name and not is_shadowed_by_association_end(a) for a in element.all_attributes()):
             name = self.orm_names.get(name, name)
+        self.reads.add((element.name, name))
         return f"_is_unique({items}, {name!r})", "bool", None
 
 

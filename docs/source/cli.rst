@@ -923,7 +923,7 @@ name one of each).
        digits is refused. With ``--derived`` the server computes them:
        the generated API never takes them from a client (a rule such as
        ``add-constraint Invoice "self.tax = self.total * 0.2"`` computes
-       them, see :ref:`backend-computed-attributes`, or your code sets
+       them, see :ref:`computed values <backend-computed-attributes>`, or your code sets
        them), and ``besser info``
        marks them ``(derived)``. With ``--read-only`` only the server sets
        them (a booking's status, an owner id): they are left out of request

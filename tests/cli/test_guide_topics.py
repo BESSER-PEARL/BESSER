@@ -103,7 +103,7 @@ def test_the_code_of_the_topics_runs_on_the_example_of_the_guide(besser, write, 
             assert client.post("/invoice/", json={"number": "1"}).status_code == 422
             assert client.post("/invoice/", json={"number": "1", "customer": 99}).status_code == 404
             customer = client.post("/customer/", json={"name": "Ada"}).json()
-            assert set(customer) == {"customer", "invoices_ids"}
+            assert set(customer) == {"customer", "invoices", "invoices_ids"}
             body = {"number": "1", "total": 10, "due": "2024-01-31", "customer": customer["customer"]["id"]}
             invoice = client.post("/invoice/", json=body).json()["invoice"]
             assert invoice["tax"] == 2 and invoice["customer_id"] == body["customer"] and invoice["status"] == "OPEN"

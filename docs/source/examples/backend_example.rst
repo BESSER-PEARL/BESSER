@@ -37,7 +37,7 @@ The last one answers with the stored book and the ids of its authors:
 
 .. code-block:: json
 
-   {"book": {"title": "Dune", "pages": 412, "locatedIn_id": 1, "release": "1965-08-01", "id": 1}, "author_ids": [1]}
+   {"book": {"title": "Dune", "pages": 412, "locatedIn_id": 1, "release": "1965-08-01", "id": 1}, "writtenBy": [1], "author_ids": [1]}
 
 The rules of the model hold. A book without an author (``"writtenBy": []``) is refused with *At least 1 Author(s) required*, and
 the library cannot be deleted while a book is in it: *Cannot delete Library 1: Book 1 requires at least 1 locatedIn*.

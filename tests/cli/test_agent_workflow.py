@@ -322,7 +322,7 @@ def test_the_guide_has_pages_only_in_a_project_that_builds_a_gui(besser, tmp_pat
     # main_api.py", and a small model wrote it in the project folder, where nothing loads it.
     assert guide == _project_guide(guide_text(gui=True, own_ui=True), "web_app/backend")
     assert "`web_app/backend/extensions.py`" in guide and "`web_app/frontend/src/extensions.tsx`" in guide
-    assert "add-menu" in guide and "add-menu" not in guide_text(pages=False)
+    assert "add-page" in guide and "add-page" not in guide_text(pages=False)
     assert guide in (tmp_path / "AGENTS.md").read_text()
     # No line sends the agent to a generated page.
     assert "src/pages" not in guide + besser("guide", "ui").stdout + besser("guide", "pages").stdout

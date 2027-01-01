@@ -40,7 +40,7 @@ from besser.cli.model_edit import Operation
 from besser.cli.element_edit import ELEMENT_OPERATIONS
 from besser.cli.operations import OPERATIONS
 from besser.cli.processes import shell_quoted
-from besser.cli.starters import DEFAULT_KIND, STARTERS
+from besser.cli.starters import DEFAULT_KIND, EMPTY, STARTERS
 from besser.cli.output import (
     EXIT_FAILED,
     EXIT_OK,
@@ -104,6 +104,7 @@ BESSER_OUTPUT=terse prints the summary on a terminal too.
 start a project ('init' writes model.py, besser.toml and the rules for a coding agent, AGENTS.md):
   besser init                                  a REST API and its database, from a class diagram
   besser init --kind gui                       ... with web pages (React)
+  besser init --kind gui --empty               ... with nothing in the model, for 'besser model' to fill
   besser init --kind agent                     a chatbot (besser new --list: every kind of model)
   besser convert shop.puml -o model.py         first, when you have a diagram: 'init' keeps this model.py
 
@@ -150,7 +151,7 @@ a class diagram and its pages (besser new model.py --kind gui):
   besser model add-screen Loan --title Lending  # a page with a table of the class, in the GUI model
   besser model add-class Tag label:str --screen # a class and its page
   besser model add-menu                         # a menu with a link to every page, on every page
-  besser model add-column Loan book.title --label Book             # a column of a related object
+  besser model add-column Loan book.pages             # one more column of a related object
   besser model order-columns Loan number book.title                # these columns first in its tables
   besser model add-page Overview --route /home --main              # a page for cards and charts
   besser model add-card Overview "Paid" sum:Loan.fee --where "paid == true"
@@ -227,6 +228,10 @@ _MODEL_PATH_HELP = ("Class, Enumeration, association, association.end, constrain
 _ELEMENT_HELP = ("its name (its id in a knowledge graph); FROM:TO for an edge, CLASS or CLASS.2 for one without a name, "
                  "CLASS.NAME or OWNER.NAME when several have it")
 
+# What comes with a page or an association unless it is left out.
+_NO_MENU_HELP = "as the second page, bring no menu that links the pages"
+_NO_RELATED_HELP = "no table column that shows the linked record (by default, one for each end that leads to one)"
+
 # Operation -> its arguments, named as the function of besser.cli.model_edit or agent_edit takes them.
 _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
     "add-class": [
@@ -240,6 +245,8 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("--rows",), {"metavar": "N", "type": int, "help": "rows its table shows a page (asks for the screen)"}),
         (("--no-button",), {"action": "store_true", "help": "no button on the main page opens the screen (asks for the "
                                                             "screen)"}),
+        (("--no-menu",), {"action": "store_true", "help": _NO_MENU_HELP}),
+        (("--no-related",), {"action": "store_true", "help": _NO_RELATED_HELP}),
         (("--unique",), {"nargs": "+", "metavar": "NAME", "help": "the attribute no two objects have the same value "
                                                                   "of; several: not the same values of all"}),
     ],
@@ -262,6 +269,7 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("first",), {"metavar": "END", "help": "role:Class[multiplicity], e.g. loans:Loan[*]"}),
         (("second",), {"metavar": "END", "help": "role:Class[multiplicity], e.g. book:Book[1]"}),
         (("--composite",), {"action": "store_true", "help": "the first end is the whole, the second its parts"}),
+        (("--no-related",), {"action": "store_true", "help": _NO_RELATED_HELP}),
     ],
     "add-association-class": [
         (("name",), {"help": "the class name; its association takes it in lower case"}),
@@ -287,11 +295,14 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("--no-button",), {"action": "store_true",
                             "help": "add no button on the main page that opens it (where a menu links the pages, "
                                     "there is none anyway)"}),
+        (("--no-menu",), {"action": "store_true", "help": _NO_MENU_HELP}),
+        (("--no-related",), {"action": "store_true", "help": _NO_RELATED_HELP}),
     ],
     "add-page": [
         (("title",), {"help": "the page's title, also its heading"}),
         (("--route",), {"metavar": "/PATH", "help": "the page's address (default: the title's words, in lower case)"}),
         (("--main",), {"action": "store_true", "help": "make it the main page, the one the application opens on"}),
+        (("--no-menu",), {"action": "store_true", "help": _NO_MENU_HELP}),
     ],
     "add-menu": [],
     "add-column": [
@@ -660,6 +671,8 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("folder", nargs="?", default=".", help="the project folder (default: the current one)")
     init.add_argument("--kind", choices=list(STARTERS),
                       help=f"the kind of model to start from (default: {DEFAULT_KIND}, or what an existing model.py holds)")
+    init.add_argument("--empty", action="store_true",
+                      help=f"a model with nothing in it, for 'besser model' to fill (kinds: {', '.join(EMPTY)})")
 
     guide = add_command(
         "guide", "print the rules for a coding agent",
@@ -974,7 +987,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Optional[
         return commands.new(args.path, kind=args.kind, force=args.force, list_kinds=args.list_kinds,
                             agent_files=args.agent_files)
     if args.command == "init":
-        return commands.init(args.folder, kind=args.kind)
+        return commands.init(args.folder, kind=args.kind, empty=args.empty)
     if args.command == "guide":
         return commands.guide(args.topic)
     if args.command == "apply":

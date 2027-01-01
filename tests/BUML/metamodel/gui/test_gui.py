@@ -148,3 +148,13 @@ def test_location_map_inherits_map():
     lm = LocationMap(name="CityMap", center_latitude=51.5, center_longitude=-0.1, zoom=11)
     assert isinstance(lm, Map)
     assert lm.zoom == 11
+
+
+def test_a_metric_card_given_only_a_title_shows_it():
+    """Before: it showed "Metric Title"."""
+    from besser.BUML.metamodel.gui.dashboard import MetricCard
+
+    assert MetricCard("total", title="Total value").metric_title == "Total value"
+    assert MetricCard("total", metric_title="Value", title="Box").metric_title == "Value"
+    assert MetricCard("total", metric_title="", title="Box").metric_title == ""  # no title shown
+    assert MetricCard("total").metric_title == "Metric Title"

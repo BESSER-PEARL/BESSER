@@ -56,13 +56,20 @@ from besser.spec_driven_agent.planning.specification import (
 )
 from besser.spec_driven_agent.planning.target import ENTITY_CRUD_KIND
 from besser.spec_driven_agent.providers.tool_input import coerce_to_schema
-from besser.spec_driven_agent.state.agent_trace import matching_lines
+from besser.spec_driven_agent.state.agent_trace import (
+    AttributionState,
+    AttributionStateError,
+    matching_lines,
+    read_text_lines,
+)
 from besser.spec_driven_agent.state.built_results import find_built_results
 from besser.spec_driven_agent.state.generator_output import GeneratorOutputError, load_generator_output
+from besser.spec_driven_agent.state.record_seal import is_trusted
 from besser.spec_driven_agent.validation.write_diagnostics import (
     python_structural_diagnostics, workspace_uses_sqlite,
 )
 from besser.llm import extract_json
+from besser.utilities.provenance import ATTRIBUTION_FILENAME
 from besser.utilities.workspace_fs import walk_plain
 
 logger = logging.getLogger(__name__)
@@ -1317,27 +1324,45 @@ def _generator_baselines(output_dir: str, files: dict[str, str]) -> dict[str, st
 _MAX_SHARE_DIFF_LINES = 1_500
 # Where a file whose share is not computed ranks among the edited ones.
 _UNKNOWN_SHARE = 0.5
+# An edited file's share is never 0, which stands for untouched: a removed check adds no line.
+_LEAST_SHARE = 0.0001
 
 
 @lru_cache(maxsize=256)
 def _written_share(current: str, generated: str) -> float | None:
-    """The share of ``current``'s lines that are not in ``generated`` (0 when untouched);
-    None (edited, share unknown) for a file over ``_MAX_SHARE_DIFF_LINES``. Cached: the
-    judge's cache key asks for every file's share on each validation."""
+    """The share of ``current``'s lines that are not in ``generated``: 0 only for an untouched file,
+    ``_LEAST_SHARE`` for one that only lost lines; None (edited, share unknown) for a file over
+    ``_MAX_SHARE_DIFF_LINES``. Cached: the judge's cache key asks for every file's share on each validation."""
     if current == generated:
         return 0.0
     lines, old = current.splitlines(), generated.splitlines()
     if max(len(lines), len(old)) > _MAX_SHARE_DIFF_LINES:
         return None
     kept = sum(size for _, _, size in matching_lines(old, lines))
-    return round((len(lines) - kept) / len(lines), 4) if lines else 0.0
+    return max(_LEAST_SHARE, round((len(lines) - kept) / len(lines), 4)) if lines else _LEAST_SHARE
+
+
+def _untouched_files(output_dir: str, files: dict[str, str]) -> list[str]:
+    """The judged files the run's line attribution knows as exactly what a generator wrote; none from
+    an attribution that came with the app unchecked, as for the stored output above."""
+    try:
+        state = AttributionState.load(output_dir)
+    except AttributionStateError as exc:
+        logger.warning("Requirements ledger: the line attribution is not used, so every file counts as "
+                       "possibly edited: %s", exc)
+        return []
+    if state is None or not is_trusted(output_dir, ATTRIBUTION_FILENAME):
+        return []
+    return [rel for rel in files if rel in state.untouched
+            and state.is_untouched(rel, read_text_lines(output_dir, rel) or [])]
 
 
 def _written_shares(output_dir: str, files: dict[str, str],
                     baselines: dict[str, str] | None = None) -> dict[str, float | None]:
-    """For each judged file the stored generator output holds, the share of its lines
-    the agent wrote (0 for untouched); empty when there is no store."""
-    shares: dict[str, float | None] = {}
+    """For each judged file known to be generator output, the share of its lines the agent
+    wrote: 0 for a file the line attribution says nobody touched, else by comparison with the
+    stored generator output. Empty when neither record knows a file."""
+    shares: dict[str, float | None] = dict.fromkeys(_untouched_files(output_dir, files), 0.0)
     for rel, generated in (_generator_baselines(output_dir, files) if baselines is None else baselines).items():
         try:
             current = Path(files[rel]).read_bytes().decode("utf-8", "replace")
@@ -1388,6 +1413,73 @@ def _changed_regions(compacted: str, generated: str, rel: str = "") -> str:
         else:
             skipped += 1
     return "\n".join(parts)
+
+
+_SCRIPT_SUFFIXES = (".js", ".jsx", ".ts", ".tsx")
+# What a generated script tells about the app: where its links and routes go.
+_SCRIPT_CONTRACT_RE = re.compile(r"""\b(?:href|to|path)=["'{]""")
+_CONTRACT_MARK = "[contract]\n"
+_CONTRACT_NOTE = (
+    "Files marked [contract] were written by a BESSER generator and nobody has edited them: of Python they show the "
+    "declarations, checks, calls, raises and returns, of scripts the links and routes. The lines shown are the file's "
+    "own and can be cited. What a contract leaves out is not missing from the app: when a verdict depends on it, "
+    "answer unverified and name the file in inspection_paths, and it is shown whole.\n")
+
+
+def _contract(content: str, rel: str) -> str | None:
+    """The lines of an untouched generated file that say what it offers and does; None for a file shown
+    whole: a page, whose content is the screen the user asked for, and a language with no contract here."""
+    if rel.endswith(_SCRIPT_SUFFIXES) and "/pages/" not in f"/{rel}":
+        return "\n".join(line for line in content.splitlines() if _SCRIPT_CONTRACT_RE.search(line))
+    return _python_contract(content) if rel.endswith(".py") else None
+
+
+# A first line that says nothing about the app: a log call, a bare result, a check that something is there
+# (the raise it leads to says what), the opening of a longer expression.
+_SAYS_NOTHING_RE = re.compile(r"(?:logger|logging|log)\.|print\(|return(?: \w+)?$|"
+                              r"if (?:not )?\w+(?: is (?:not )?None)?:$|.*[(\[{]$")
+
+
+def _python_contract(content: str) -> str | None:
+    """Python without imports and docstrings, each function as its header and the statements that act:
+    calls, raises with the check that leads to them, returns. None when it does not parse."""
+    try:
+        tree = ast.parse(content)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    lines = content.splitlines()
+    kept: set[int] = set()
+
+    def keep(first: int, last: int) -> None:
+        kept.update(range(first, last + 1))
+
+    def says_nothing(node: ast.stmt) -> bool:
+        return bool(_SAYS_NOTHING_RE.match(lines[node.lineno - 1].strip()))
+
+    def visit(body: list[ast.stmt], in_function: bool) -> None:
+        for node in body:
+            blocks = [value for name in (*_BLOCK_FIELDS, "cases") if isinstance(value := getattr(node, name, None), list)]
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                keep(_statement_start(node), max(node.lineno, node.body[0].lineno - 1))
+                visit(node.body, in_function or not isinstance(node, ast.ClassDef))
+            elif blocks:
+                if isinstance(node, ast.If) and any(isinstance(child, ast.Raise) for child in node.body) \
+                        and not says_nothing(node):
+                    keep(node.lineno, max(node.lineno, node.body[0].lineno - 1))
+                for block in blocks:
+                    visit([inner for child in block for inner in
+                           (child.body if isinstance(child, (ast.ExceptHandler, ast.match_case)) else [child])],
+                          in_function)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)) or (
+                    isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)):
+                continue
+            elif not in_function or (isinstance(node, ast.Raise) and says_nothing(node)):
+                keep(node.lineno, node.end_lineno)
+            elif isinstance(node, (ast.Raise, ast.Return, ast.Expr)) and not says_nothing(node):
+                keep(node.lineno, node.lineno)
+
+    visit(tree.body, False)
+    return "\n".join(line for number, line in enumerate(lines, 1) if number in kept)
 
 
 def _source_files(output_dir: str, *, structural: bool = False) -> dict[str, str]:
@@ -1606,10 +1698,27 @@ def build_app_digest_and_gaps(output_dir: str, *, focus_paths: list[str] | None 
     return digest, gaps
 
 
+def _by_folder(paths: list[str]) -> str:
+    """A long listing without its repeated folders: ``folder/: a.py, b.py``, or the path of a folder's only file."""
+    folders: dict[str, list[str]] = {}
+    for rel in paths:
+        folders.setdefault(posixpath.dirname(rel), []).append(posixpath.basename(rel))
+    return "\n".join(f"{folder or '.'}/: {', '.join(names)}" if len(names) > 1 else posixpath.join(folder, names[0])
+                     for folder, names in folders.items())
+
+
 def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None = None, stylesheets: bool = False,
-                             max_chars: int | None = None) -> tuple[str, frozenset[str], frozenset[str]]:
+                             max_chars: int | None = None, recheck_paths: list[str] | None = None,
+                             ) -> tuple[str, frozenset[str], frozenset[str]]:
     """:func:`build_app_digest_and_gaps`, and the files the digest shows (a focused one
-    always shows the schema files too). ``max_chars`` lowers ``_DIGEST_MAX_TOTAL_CHARS``."""
+    always shows the schema files too). ``max_chars`` lowers ``_DIGEST_MAX_TOTAL_CHARS``.
+
+    The whole-app digest shows the schemas and every file somebody wrote or changed whole, and an
+    untouched generated file as its contract (:func:`_contract`), which is a gap. ``recheck_paths``
+    (not None: this run judged the app before) are the files the open verdicts name. An untouched
+    generated file that is not among them is left out of the whole-app digest, a gap as well, unless it
+    declares routes; a focused digest shows it as its contract.
+    """
     # A focused digest can show what the whole-app one never does (structural_files).
     files = _source_files(output_dir, structural=bool(focus_paths))
     baselines = _generator_baselines(output_dir, files)
@@ -1648,6 +1757,20 @@ def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None =
         if not content:  # an empty __init__.py: nothing to show
             continue
         contents.append((rel, content))
+    contracts: set[str] = set()
+    not_rechecked: list[str] = []
+    named = (None if recheck_paths is None or (focus_paths and not focused)
+             else set(resolved_focus_paths(files, recheck_paths)))
+    if not focused or named is not None:
+        for index, (rel, content) in reversed(list(enumerate(contents))):
+            if shares.get(rel) != 0 or _digest_priority(rel)[0] == 0 or (focused and rel in named):
+                continue
+            if not focused and named is not None and rel not in named and not _ROUTING_RE.search(content):
+                not_rechecked.append(rel)
+                del contents[index]
+            elif (contract := _contract(content, rel)) is not None:
+                contracts.add(rel)
+                contents[index] = (rel, _CONTRACT_MARK + contract)
     # Only when the whole app does not fit: shown whole, generated code a requirement
     # relies on (a CRUD route) stays citable.
     whole = sum(len(rel) + min(len(content), _DIGEST_MAX_FILE_CHARS) + 7 for rel, content in contents)
@@ -1667,7 +1790,8 @@ def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None =
             chunk += (f"\n[DIGEST TRUNCATED: {rel}; showing {cap} of {len(content)} code characters. "
                       "Do not infer absence from omitted code.]\n")
         entries.append(((0 if rel in focused else 1, *_digest_priority(rel, shares)), rel, chunk, truncated))
-    entries.sort(key=lambda e: e[0])
+    # Contracts last: they never take the place of code somebody wrote.
+    entries.sort(key=lambda e: (e[1] in contracts, e[0]))
     reserved: set[str] = set()
     total = 0
     if not focused:  # pages and components first, then the rest of the non-Python source
@@ -1677,7 +1801,7 @@ def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None =
                 reserved.add(rel)
                 total += len(chunk) + 2
     kept: list[tuple[str, str]] = []
-    omitted = unreadable + omitted_by_focus + styles_left_out
+    omitted = unreadable + styles_left_out
     truncated_paths = []
     over_budget = []
     shown: list[str] = []
@@ -1695,14 +1819,17 @@ def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None =
     # The written shares above pick what fits. Shown cited files first, then by
     # kind and path, which no edit changes, so a repeated judge call can reuse
     # the cached prompt up to the first file that changed.
-    parts = [chunk for _, chunk in sorted(
-        kept, key=lambda item: (item[0] not in focused, *_digest_priority(item[0])))]
+    kept.sort(key=lambda item: (item[0] not in focused, *_digest_priority(item[0])))
+    only_named = [rel for rel, chunk in kept if rel in contracts and chunk.endswith(f"\n{_CONTRACT_MARK}")]
+    parts = [chunk for rel, chunk in kept if rel not in only_named]
     built = find_built_results(output_dir).finished
     footer = (
         "\n\n## Digest coverage (not application source)\n"
         f"Files shown: {len(parts)}; truncated excerpts: {len(truncated_paths)}; "
-        f"omitted/unreadable files: {len(omitted)}.\n"
+        f"omitted/unreadable files: {len(omitted) + len(omitted_by_focus) + len(not_rechecked)}.\n"
         "Omitted or truncated code is unknown, not evidence of absent behavior.\n"
+        + (_CONTRACT_NOTE if contracts else "")
+        + ("Contracts with nothing to show, by folder:\n" + _by_folder(only_named) + "\n" if only_named else "")
         # No source shows that they exist.
         + ("Built files delivered with the application: " + ", ".join(built) + "\n" if built else "")
         + ("This is a focused excerpt: only the cited files and the schema files are shown; "
@@ -1712,16 +1839,21 @@ def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None =
            "removed, are marked where they were): "
            + ", ".join(sorted(regions & set(truncated_paths))) + "\n" if regions & set(truncated_paths) else "")
         + ("Omitted files: " + ", ".join(omitted) + "\n" if omitted else "")
+        + ("Also omitted, by folder:\n" + _by_folder(omitted_by_focus) + "\n" if omitted_by_focus else "")
+        + ("Also omitted, generated files nobody changed that no open verdict names, by folder (an earlier check of "
+           "this app was shown them; name one in inspection_paths to see it):\n" + _by_folder(sorted(not_rechecked))
+           + "\n" if not_rechecked else "")
     )
     if len(footer) > footer_budget:
         footer = footer[:max(0, footer_budget - 42)] + "\n[Coverage path listing also truncated.]\n"
     return "\n\n".join(parts) + footer[:footer_budget], frozenset(
-        over_budget + truncated_paths + styles_left_out + skipped), frozenset(shown)
+        [*over_budget, *truncated_paths, *styles_left_out, *skipped, *contracts, *not_rechecked]), frozenset(shown)
 
 
 def judge_digest_details(output_dir: str, requirements: list[dict], llm_client, *, original_spec: str | None = None,
                          previous_verdicts: list[dict] | None = None, focus_paths: list[str] | None = None,
-                         stylesheets: bool = False) -> tuple[str | None, frozenset[str], frozenset[str]]:
+                         stylesheets: bool = False, recheck_paths: list[str] | None = None,
+                         ) -> tuple[str | None, frozenset[str], frozenset[str]]:
     """:func:`build_app_digest_details`, sized so the judge's request fits the served window.
 
     The window is the smaller of the primary and planning models' known windows. The request
@@ -1733,7 +1865,7 @@ def judge_digest_details(output_dir: str, requirements: list[dict], llm_client, 
     """
     def build(max_chars=None):
         return build_app_digest_details(output_dir, focus_paths=focus_paths, stylesheets=stylesheets,
-                                        max_chars=max_chars)
+                                        max_chars=max_chars, recheck_paths=recheck_paths)
 
     windows = [window for window in (served_window(getattr(llm_client, "model", None)),
                                      served_window(getattr(llm_client, "planning_model", None))) if window]

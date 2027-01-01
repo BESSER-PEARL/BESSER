@@ -20,6 +20,7 @@ Phase 3 (validation & fix):
 
 import contextlib
 import contextvars
+import copy
 import functools
 import hashlib
 import json
@@ -748,6 +749,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._requirement_evidence_retries: set[str] = set()
         # Cache keys a no-edit fix attempt's observations were already re-judged on (phase3_repair).
         self._requirement_attempt_rejudges: set[str] = set()
+        # What a focused re-judge was asked (code, requirements, verdicts in doubt) -> what it answered.
+        self._requirement_rejudge_answers: dict[str, list[dict]] = {}
         self._requirement_extraction_attempts = 0
         self._requirement_judge_failures: set[str] = set()  # cache keys whose judgment returned nothing
         self._action_endpoints = None
@@ -5753,16 +5756,18 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         requirements = self._requirements_to_judge()
         if not requirements:
             return []
-        digest, digest_gaps, _shown = _requirements_ledger.judge_digest_details(
-            # Sized for the first model, which gets the step when the code is too long for the second.
-            self.output_dir, requirements, self._step_client("judge_digest"),
-            original_spec=self._judge_scope_authority(),
-            stylesheets=_requirements_ledger.shows_stylesheets(requirements))
         cache_key = self._requirement_cache_key(requirements)
         imports = self._import_index(cache_key)
         scope = self._requirement_scope(requirements)
         if self._previous_verdicts and not self._requirement_verdicts_scope:
             self._seed_previous_verdicts(requirements)  # first pass, also after a resume
+        kept = self._requirements_still_verified(scope, imports)
+        digest, digest_gaps, _shown = _requirements_ledger.judge_digest_details(
+            # Sized for the first model, which gets the step when the code is too long for the second.
+            self.output_dir, requirements, self._step_client("judge_digest"),
+            original_spec=self._judge_scope_authority(),
+            stylesheets=_requirements_ledger.shows_stylesheets(requirements),
+            recheck_paths=self._recheck_paths(requirements, kept, scope))
         verdicts = self._requirement_judgments.get(cache_key)
         checked = None  # the check of a fresh judgment, reused below when nothing was kept
         # A judge outage is an unknown no code edit settles: a warning that
@@ -5788,7 +5793,6 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                                "not asked again this run", len(self._requirement_judge_failures))
                 return [f"{judge_failed} It failed on {len(self._requirement_judge_failures)} "
                         "revisions and is not asked again this run."]
-            kept = self._requirements_still_verified(scope, imports)
             to_judge = [item for item in requirements if item["id"] not in kept]
             if to_judge:
                 self._report_round_step(
@@ -5965,8 +5969,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     {rid: own[rid] for rid in focus}, judged_files, _REJUDGE_CALLS_PER_ROUND)):
                 if index and not self._verification_call_allowed():
                     break
+                own_paths = _requirements_ledger.focus_paths_in_turn([own[rid] for rid in batch])
                 focus_paths = list(dict.fromkeys([
-                    *_requirements_ledger.focus_paths_in_turn([own[rid] for rid in batch]),
+                    *own_paths,
                     *_requirements_ledger.focus_paths_in_turn([focus[rid] for rid in batch])]))
                 shown_files = _requirements_ledger.resolved_focus_paths(judged_files, focus_paths)
                 to_rejudge = [item for item in requirements if item["id"] in batch]
@@ -5975,22 +5980,34 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 focused_digest, gaps, shown = _requirements_ledger.judge_digest_details(
                     self.output_dir, to_rejudge, self._step_client("judge_digest"),
                     original_spec=self._judge_scope_authority(),
-                    previous_verdicts=previous, focus_paths=focus_paths)
-                self._report_round_step(
-                    f"checking {counted(len(to_rejudge), 'requirement')} again with the relevant files shown")
-                with self._traced_llm_call("requirements_rejudge") as call:
-                    repair = _requirements_ledger.judge_coverage(
-                        to_rejudge, focused_digest, self._step_client("requirements_rejudge"),
-                        original_spec=self._judge_scope_authority(),
-                        previous_verdicts=previous, can_call=self._verification_call_allowed,
-                        element_names=self._model_element_names(),
-                    )
-                    call.update(_judge_outcome(to_rejudge, repair), round=round_number)
-                    repair = [_requirements_ledger.with_claimed_expected(item, checked[item["id"]])
-                              for item in repair or []]
+                    previous_verdicts=previous, focus_paths=focus_paths, recheck_paths=own_paths)
+                # The same question about the same code: another edit changed nothing this call would show.
+                question = hashlib.sha256(json.dumps([focused_digest, self._judge_scope_authority(), observed, to_rejudge, [
+                    [item["status"], item.get("evidence"), item.get(_requirements_ledger.COUNTEREXAMPLE)]
+                    for item in previous]], sort_keys=True).encode("utf-8")).hexdigest()
+                answered = self._requirement_rejudge_answers.get(question)
+                if answered is not None:
+                    logger.info("Requirements ledger: %d requirement(s) judged again on unchanged code; "
+                                "the earlier answer stands", len(to_rejudge))
+                    repair = copy.deepcopy(answered)
                     repaired = _requirements_ledger.verify_evidence(repair, self.output_dir, imports)
-                    if repair:
-                        call.update(_citation_outcome(repair, repaired))
+                else:
+                    self._report_round_step(
+                        f"checking {counted(len(to_rejudge), 'requirement')} again with the relevant files shown")
+                    with self._traced_llm_call("requirements_rejudge") as call:
+                        repair = _requirements_ledger.judge_coverage(
+                            to_rejudge, focused_digest, self._step_client("requirements_rejudge"),
+                            original_spec=self._judge_scope_authority(),
+                            previous_verdicts=previous, can_call=self._verification_call_allowed,
+                            element_names=self._model_element_names(),
+                        )
+                        call.update(_judge_outcome(to_rejudge, repair), round=round_number)
+                        repair = [_requirements_ledger.with_claimed_expected(item, checked[item["id"]])
+                                  for item in repair or []]
+                        repaired = _requirements_ledger.verify_evidence(repair, self.output_dir, imports)
+                        if repair:
+                            self._requirement_rejudge_answers[question] = copy.deepcopy(repair)
+                            call.update(_citation_outcome(repair, repaired))
                 valid_ids = {item["id"] for item in repaired if item["status"] == "implemented"}
                 where = f"Judged again with {', '.join(shown_files)} shown" if shown_files else "Judged again on the whole app"
                 for item, verified in zip(repair, repaired):
@@ -6080,6 +6097,20 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         kept = {item["id"]: item for item in _requirements_ledger.verify_evidence(previous, self.output_dir, imports)
                 if item["status"] == "implemented"}
         return {**self._carried_previous_verdicts(), **kept}
+
+    def _recheck_paths(self, requirements: list[dict], kept: dict[int, dict], scope: str) -> list[str] | None:
+        """The files the open verdicts of this run's last judgment name; None when a requirement to
+        judge has no such verdict, so the judge needs the whole app (also after a resume)."""
+        if not self._requirement_judgments or scope != self._requirement_verdicts_scope:
+            return None
+        verdicts = {item["id"]: item for item in self._requirement_verdicts
+                    if not item.get(_requirements_ledger.NO_VERDICT)}
+        to_judge = [item["id"] for item in requirements if item["id"] not in kept]
+        if any(rid not in verdicts for rid in to_judge):
+            return None
+        return _requirements_ledger.focus_paths_in_turn([
+            [*verdicts[rid].get("inspection_paths", []), *_requirements_ledger.cited_paths(verdicts[rid].get("evidence"))]
+            for rid in to_judge])
 
     def _carried_previous_verdicts(self) -> dict[int, dict]:
         """A modify run's unmet verdicts of the previous run whose named files, and the files

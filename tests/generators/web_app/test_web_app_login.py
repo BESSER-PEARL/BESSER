@@ -45,7 +45,7 @@ def test_the_component_brings_accounts_and_its_providers(generate, providers, va
     assert (folder / "backend" / "accounts.py").is_file()
     assert "<AccountGate>" in (folder / "frontend" / "src" / "index.tsx").read_text(encoding="utf-8")
     assert (folder / "backend" / "sign_in_providers.py").is_file() is bool(providers)
-    assert _environment(folder)[1:] == variables
+    assert _environment(folder)[1:] == ["SETUP_CODE"] + variables
 
     readme = (folder / "README.md").read_text(encoding="utf-8")
     assert "## Accounts" in readme and "whoever is signed out sees only the page to sign in on" in readme
@@ -59,7 +59,7 @@ def test_the_component_brings_accounts_and_its_providers(generate, providers, va
 
 def test_two_components_bring_the_providers_of_both(generate):
     folder = generate("app", LoginComponent("one", ["microsoft"]), LoginComponent("two", ["google"], password=False))
-    assert _environment(folder)[1:] == COMMON + GOOGLE + MICROSOFT
+    assert _environment(folder)[1:] == ["SETUP_CODE"] + COMMON + GOOGLE + MICROSOFT
 
 
 @pytest.mark.parametrize("accounts", [False, True])
@@ -68,7 +68,7 @@ def test_without_the_component_nothing_of_it_is_there(generate, accounts):
     names = _tree(folder)
     assert not {name for name in names if "SignInPanel" in name or "providers" in name or "signIn" in name}
     assert (os.path.join("backend", "accounts.py") in names) is accounts
-    assert len(_environment(folder)) == 1
+    assert _environment(folder)[1:] == (["SETUP_CODE"] if accounts else [])
     assert "sign in on" not in (folder / "README.md").read_text(encoding="utf-8").lower()
 
 

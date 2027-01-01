@@ -163,6 +163,20 @@ def test_a_state_written_by_an_older_version_vouches_for_no_file(app):
     assert _untouched(app) == set()
 
 
+def test_the_routes_of_a_project_from_an_older_version_stay_in_a_full_digest(app, monkeypatch):
+    """Its pages and scripts count as possibly written; they must not push out the routes' contracts."""
+    state = json.loads((app / ATTRIBUTION_FILENAME).read_text(encoding="utf-8"))
+    del state["untouched"]
+    (app / ATTRIBUTION_FILENAME).write_text(json.dumps(state), encoding="utf-8")
+    monkeypatch.setattr(ledger, "_DIGEST_MAX_TOTAL_CHARS", 90_000)
+
+    digest, gaps, _ = _details(app)
+
+    assert len(digest) > 75_000 and any(rel.startswith(SRC) for rel in gaps)  # not everything fits
+    for rel in (ROUTER, BACKEND + "routers/guest.py", MAIN):
+        assert _shown(digest, rel).startswith("[contract]\n"), rel
+
+
 def test_a_state_that_came_with_the_app_from_outside_stays_untrusted(app):
     record_seal.start_seal(str(app), [ATTRIBUTION_FILENAME])  # no earlier run vouches for these bytes
     agent_trace.seed_attribution(str(app))

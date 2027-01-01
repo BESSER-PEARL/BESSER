@@ -161,8 +161,8 @@ JUDGED_KINDS = frozenset({
 
 # What the judge reads: the schemas and the ORM first (validators, unique
 # columns), then the backend code the model wrote or changed (where rules are
-# enforced), then the pages, and last the contracts of generator output
-# nobody changed (``_contract``). A mid-sized app compacts to ~150k chars (~38k tokens); a router with nested
+# enforced), then generator output nobody changed, as contracts
+# (``_contract``), then the pages. A mid-sized app compacts to ~150k chars (~38k tokens); a router with nested
 # creation is ~20k on its own, so the per-file cap must hold one.
 _DIGEST_MAX_TOTAL_CHARS = 200_000
 _DIGEST_MAX_FILE_CHARS = 24_000
@@ -1790,8 +1790,7 @@ def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None =
             chunk += (f"\n[DIGEST TRUNCATED: {rel}; showing {cap} of {len(content)} code characters. "
                       "Do not infer absence from omitted code.]\n")
         entries.append(((0 if rel in focused else 1, *_digest_priority(rel, shares)), rel, chunk, truncated))
-    # Contracts last: they never take the place of code somebody wrote.
-    entries.sort(key=lambda e: (e[1] in contracts, e[0]))
+    entries.sort(key=lambda e: e[0])
     reserved: set[str] = set()
     total = 0
     if not focused:  # pages and components first, then the rest of the non-Python source

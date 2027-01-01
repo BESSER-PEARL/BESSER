@@ -47,6 +47,7 @@ from besser.BUML.metamodel.structural import UNLIMITED_MAX_MULTIPLICITY, Associa
 from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse_bal
 from besser.generators.default_literals import register_default_literals
 from besser.generators.action_language.RESTGenerator import bal_to_rest
+from besser.generators.backend.list_queries import list_queries, without_list_queries
 from besser.generators.backend.nn_methods import collect_nn_modules, nn_method_code
 from besser.generators.backend.ocl_invariants import collect_computed, collect_invariants, needs_more_helpers
 from besser.generators.python_names import (
@@ -515,6 +516,8 @@ def generate_modular_api(
     """
     given_model = model
     model, renamed = python_safe_model(with_own_members_in_links(model))
+    queries = {cls.name: list_queries(cls, warn=True) for cls in model.get_classes()} if "GET" in http_methods else {}
+    model = without_list_queries(model)
     classes = model.classes_sorted_by_inheritance()
     class_names = [cls.name for cls in classes]
     fkeys: Dict[str, List[str]] = get_foreign_keys(model)
@@ -663,6 +666,7 @@ def generate_modular_api(
                 "deleted_classes": deleted_classes if "DELETE" in http_methods or "_delete_conflict(" in (
                     had(f"routers/{modules[cls.name]}.py") or "") else (),
                 "list_search": list_search,
+                "queries": queries.get(cls.name),
                 "fkeys": fkeys,
                 "deferred_fks": deferred_fks,
                 "model": model,
@@ -696,7 +700,8 @@ def generate_modular_api(
 
     # bal_stdlib.py: the BESSER Action Language standard library and the other helpers that the routers share.
     write("bal_stdlib.py", _with_helpers_in_use(
-        names.resolve(env.get_template("bal_stdlib.py.j2").render(deletes_parts=deletes_parts)), routers,
+        names.resolve(env.get_template("bal_stdlib.py.j2").render(
+            deletes_parts=deletes_parts, declares_addresses=any(queries.values()))), routers,
         had("bal_stdlib.py") or ""))
 
     # main_api.py: slim app setup + router includes (keeps its historical

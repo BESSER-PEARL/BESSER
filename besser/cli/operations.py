@@ -19,6 +19,9 @@ from besser.cli.element_edit import names_element as names_model_element
 from besser.cli.loading import LoadedModel, LoadedModels
 from besser.cli.model_edit import DOMAIN_OPERATIONS, EditError, Edited, ModelEditor, Operation, new_gui_code
 from besser.cli.model_edit import resolve as resolve_in_domain
+from besser.cli.request_edit import REQUEST_OPERATIONS
+
+_DOMAIN_OPERATIONS = {**DOMAIN_OPERATIONS, **REQUEST_OPERATIONS}
 
 
 def _names_in_domain(model: DomainModel, path: str) -> bool:
@@ -43,7 +46,7 @@ class KindEditor(NamedTuple):
 
 # Model kind -> its editor. The order is the one a message lists the kinds in.
 EDITORS: dict[str, KindEditor] = {
-    "domain": KindEditor(ModelEditor, {name: run for name, (_, run) in DOMAIN_OPERATIONS.items()}, _names_in_domain),
+    "domain": KindEditor(ModelEditor, {name: run for name, (_, run) in _DOMAIN_OPERATIONS.items()}, _names_in_domain),
     "agent": KindEditor(
         agent_edit.AgentEditor,
         {**{name: run for name, (_, run) in agent_edit.AGENT_OPERATIONS.items()}, **agent_edit.SHARED_OPERATIONS},
@@ -59,7 +62,7 @@ EDITORS: dict[str, KindEditor] = {
 }
 # Operation name -> its summary with the arguments it takes, for help and batch lines.
 OPERATIONS: dict[str, str] = {name: summary for name, (summary, _) in {
-    **DOMAIN_OPERATIONS, **agent_edit.AGENT_OPERATIONS, **state_machine_edit.STATE_MACHINE_OPERATIONS,
+    **_DOMAIN_OPERATIONS, **agent_edit.AGENT_OPERATIONS, **state_machine_edit.STATE_MACHINE_OPERATIONS,
     **ELEMENT_OPERATIONS}.items()}
 # The operations on a file without the model they are about: they add it.
 ADDS_MODEL = ("add-agent", "add-state-machine")

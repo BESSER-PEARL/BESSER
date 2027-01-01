@@ -1140,6 +1140,9 @@ class GuiSerializationMixin:
         for route in entity["methods"]:
             if route["op"] == method_name:
                 return route["path"], route["class_level"]
+        if any(route["op"] == method_name for route in entity.get("queries", ())):
+            logger.warning("A button runs %s.%s, which is an address that answers a list and not a method: remove the "
+                           "button", class_name, method_name)
         # A class outside the domain model has no route: addressed as an instance method
         lower = class_name.lower()
         return f"/{lower}/{{{lower}_id}}/methods/{method_name}/", False

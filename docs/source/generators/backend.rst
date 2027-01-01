@@ -127,6 +127,31 @@ and what an existing app keeps:
         print(route["method"], route["path"], "-", route["reason"])
     print(plan["kept"])
 
+.. _backend-list-addresses:
+
+A list as CSV or as a summary
+-----------------------------
+
+A method of a class can declare an address of its list instead of code to run. ``besser model add-export`` and ``add-summary``
+(:doc:`../cli`) write it, and so can you, in the code of the method:
+
+.. code-block:: python
+
+   def export(self):
+       """GET export/ as csv"""
+       return {"number": self.number, "customer": self.customer.name}
+
+   def summary(self):
+       """GET summary/ as summary"""
+       return {"status": self.status, "total": self.total}
+
+``GET /invoice/export/`` then answers a CSV file with these columns, and ``GET /invoice/summary/`` a JSON array with the
+``count``, ``sum``, ``average`` and ``share`` (from 0 to 1) of each status; without a second column it counts only. An address that
+starts with ``/`` is used as it is. Both take the filters of the list, ask for the same sign-in, and are in ``API.md`` and
+``api_contract.json``; the typed client has no function for them. A password or another stored secret is never a column. A
+method that reads more than its own attributes and those of one related record stays an ordinary method, and a warning says
+why. A spreadsheet runs a CSV cell that starts with ``=`` as a formula: the file has the values as they are stored.
+
 The files
 ---------
 

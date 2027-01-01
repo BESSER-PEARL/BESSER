@@ -159,6 +159,11 @@ a class diagram and its pages (besser new model.py --kind gui):
   besser model add-page Overview --route /home --main              # a page for cards and charts
   besser model add-card Overview "Paid" sum:Loan.fee --where "paid == true"
   besser model add-chart Overview "Loans by payment" count:Loan --by paid
+  besser model add-screen Loan --title Unpaid --where "paid == false"
+  besser model add-action Loan settle paid=true --when "paid == false"   # a button that changes a record
+  besser model add-record-page Author           # the page of one record, with its related lists
+  besser model add-export Loan number fee       # GET /loan/export/ answers CSV
+  besser model add-summary Loan --by paid --of fee   # count, sum, average and share of each group
   besser model remove-card Overview "Paid"      # also remove-chart, remove-link; remove-page Overview
   besser model set-title Overview "Library overview"               # a page's title; its name and route stay
   besser model set-main Books                   # the page the app opens on
@@ -295,6 +300,8 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("--title",), {"help": "the screen's title (default: the plural of the class name)"}),
         (("--route",), {"metavar": "/PATH", "help": "the page's address (default: the title's words, in lower case)"}),
         (("--rows",), {"metavar": "N", "type": int, "help": "rows the table shows a page (default: 5)"}),
+        (("--where",), {"metavar": "CONDITION", "help": "a page of its own for the objects where attribute == value (also "
+                                                        "!= > >= < <=, today for a date), several joined by 'and'"}),
         (("--no-button",), {"action": "store_true",
                             "help": "add no button on the main page that opens it (where a menu links the pages, "
                                     "there is none anyway)"}),
@@ -344,6 +351,31 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("--kind",), {"choices": ["bar", "line", "pie"], "default": "bar", "help": "the chart (default: bar)"}),
         (("--where",), {"metavar": "CONDITION", "help": "only the objects where attribute == value (also != > >= < "
                                                         "<=), several joined by 'and'"}),
+    ],
+    "add-export": [
+        (("class_name",), {"metavar": "CLASS", "help": "the class whose list it is"}),
+        (("columns",), {"nargs": "*", "metavar": "COLUMN", "help": "an attribute, end.attribute of the one record it is "
+                                                                   "linked to, or heading=either (default: all)"}),
+        (("--route",), {"metavar": "/PATH", "help": "its address in the API (default: /<class>/export/)"}),
+    ],
+    "add-summary": [
+        (("class_name",), {"metavar": "CLASS", "help": "the class whose list it is"}),
+        (("--by",), {"required": True, "metavar": "ATTRIBUTE", "help": "one row for each value of it, or of end.attribute"}),
+        (("--of",), {"metavar": "ATTRIBUTE", "help": "the number to sum and average (default: records are counted)"}),
+        (("--route",), {"metavar": "/PATH", "help": "its address in the API (default: /<class>/summary/)"}),
+    ],
+    "add-action": [
+        (("class_name",), {"metavar": "CLASS", "help": "the class"}),
+        (("name",), {"help": "what the button does, as one word: confirm, mark_paid"}),
+        (("changes",), {"nargs": "+", "metavar": "ATTRIBUTE=VALUE", "help": "what it sets; today or now for a date"}),
+        (("--when",), {"metavar": "CONDITION", "help": "refuse it unless attribute == value (also != > >= < <=), several "
+                                                       "joined by 'and'"}),
+        (("--no-button",), {"action": "store_true", "help": "no button on the pages of the class"}),
+    ],
+    "add-record-page": [
+        (("class_name",), {"metavar": "CLASS", "help": "the class; a click on a row of its table opens the page"}),
+        (("--title",), {"help": "the page's title (default: the class name)"}),
+        (("--route",), {"metavar": "/PATH", "help": "the page's address, before the id (default: the title's words)"}),
     ],
     "remove-card": [
         (("screen",), {"help": "the screen: its name, title or route"}),

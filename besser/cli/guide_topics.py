@@ -72,12 +72,17 @@ add-column Invoice customer.email --label Email
 add-page "Sales overview" --route /sales --main
 add-card /sales "Open" sum:Invoice.total --where "status == OPEN and total > 0"
 add-chart /sales "Payments" sum:Payment.amount --by day --kind line
-add-link /invoices "Export" http://localhost:8000/invoice/export/
+add-link /invoices "API" http://localhost:8000/docs
+add-screen Invoice --title "Late invoices" --where "status == OPEN and due < today"
+add-action Invoice pay status=PAID --when "status == OPEN"
+add-record-page Customer
+add-export Invoice number total customer.name
+add-summary Invoice --by status --of total
 set-title /sales "Sales"
 set-main /overview
 remove-card /sales "Open"
 remove-chart /sales "Payments"
-remove-link /invoices "Export"
+remove-link /invoices "API"
 remove-page /sales
 rename Product Article --keep-pages
 ```
@@ -89,6 +94,10 @@ rename Product Article --keep-pages
 - Cards and charts: `count:Invoice`, or `sum avg min max median` of an attribute, and `--where`. `--kind bar`, `line` or
   `pie`. To change one, remove it and add it again.
 - `add-link`: the address is used as given. A route of the backend needs all of it.
+- No code is needed for these: a page of some records (`add-screen --where`), a button that changes a record
+  (`add-action`; 400 unless `--when` holds), the page of one record with its related lists (`add-record-page`), and two
+  addresses with the filters of the lists, `GET /invoice/export/` (CSV) and `GET /invoice/summary/` (count, sum, average,
+  share per group). Add the last two only when asked for: tables have a CSV button, `add-chart` draws groups.
 - Pages follow the model: attributes added, renamed or removed are columns too. A removed attribute or class takes its
   cards, charts and page along. A renamed class renames the page titled after it and its route, not with `--keep-pages`.
 - `besser info model.py` lists each page's route, table, cards and charts.

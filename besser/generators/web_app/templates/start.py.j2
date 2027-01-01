@@ -315,7 +315,11 @@ def run(parts, pause):
 
     say("Starting the app ...")
 {% if accounts %}
-    setup_code = os.environ.get("SETUP_CODE") or "%s-%s" % (secrets.token_hex(3), secrets.token_hex(3))
+    setup_code = os.environ.get("SETUP_CODE", "")
+    if len(re.sub(r"[\s-]", "", setup_code)) < 8:  # as in backend/accounts.py, which would not use it either
+        if setup_code:
+            say("SETUP_CODE has fewer than 8 letters and digits and is not used.")
+        setup_code = "%s-%s" % (secrets.token_hex(3), secrets.token_hex(3))
 {% endif %}
     backend.run([VENV_PYTHON, "main_api.py"], PORT=str(BACKEND_PORT), PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8"{% if accounts %},
                 SETUP_CODE=setup_code{% endif %})

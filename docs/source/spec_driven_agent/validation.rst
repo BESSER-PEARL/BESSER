@@ -1600,10 +1600,10 @@ says to act only on the blockers listed, names the files deleted since that prom
 and carries the files new or changed since, the blockers, the excerpts and whatever
 that prompt lacks (the inspection handoff, for example). If the cache has expired
 before the repair (slow checks after the loop, for example), the repair stores that
-longer prompt again and costs more than with one of its own: 16,605 instead of 1,299
-characters of system prompt in a small scripted app (sizes only, nothing was paid). Where the cache cannot help (a resumed repair,
-another model or tool list than Phase 2's, a model whose cached input costs no less)
-or that prompt takes over half of a known context window, the parts that are fixed for the
+longer prompt again and costs more than with one of its own: about 16,000
+instead of 1,000 characters of system prompt in a small scripted app (sizes only,
+nothing was paid). Where the cache cannot help (a resumed repair, another model or
+tool list than Phase 2's, a model whose cached input costs no less) or that prompt takes over half of a known context window, the parts that are fixed for the
 run (the original specification, the inspection handoff, the domain model and the
 requirements ledger) form a shorter system prompt of the repair's own, identical in
 every round, and the message lists all current files. The action handlers and the relationship

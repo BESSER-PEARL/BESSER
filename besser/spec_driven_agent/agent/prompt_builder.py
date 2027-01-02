@@ -1265,27 +1265,51 @@ def _norm_path(*parts: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"/{2,}", "/", path)).strip()[:200]
 
 
-def _counted_routes(output_dir: str, found: list[tuple[str, str, str, str, str, str, str]]) -> tuple[str, bool]:
+def _counted_routes(output_dir: str, found: list[tuple[str, str, str, str, str]]) -> tuple[str, bool]:
     """Routes counted per served path, with the files that hold them and the mount those files do not show,
-    and whether each is served at its listed path.
+    and whether the listed paths can stand as they are.
 
-    ``found``: (file, router name, method, listed path, include prefix, router prefix, decorator path) each.
-    The mount is the whole ``include_router`` chain (``include_prefixes``), else the include prefix.
+    ``found``: (file, router name, method, listed path, decorator path) each. A mount is stated only when
+    ``include_prefixes`` read its whole chain up to the app. Any other group says that its mount is unknown and
+    where routers are mounted; its paths are the router's own.
     """
     root = Path(output_dir).resolve()
     parsed, _ = source_files(root)
     bindings = {path: router_bindings(tree) for path, tree in parsed.items()}
     served = include_prefixes(parsed, bindings, [])
+    sites, names_an_app = [], False
+    for path, tree in parsed.items():
+        lines = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            # mount() with a call as its app is StaticFiles() and the like.
+            mounts_app = node.func.attr == "mount" and not any(
+                isinstance(arg, ast.Call) for arg in [*node.args, *(keyword.value for keyword in node.keywords)])
+            names_an_app = names_an_app or mounts_app
+            if mounts_app or node.func.attr == "include_router":
+                lines.append(node.lineno)
+        if lines:
+            last = f"-{max(lines)}" if max(lines) > min(lines) else ""
+            sites.append(f"{path.relative_to(root).as_posix()}:{min(lines)}{last}")
+    more = f" and {len(sites) - 5} more files" if len(sites) > 5 else ""
+    unknown = ", mount unknown, paths are local to the router" + (
+        f": read include_router/mount at {', '.join(sites[:5])}{more}" if sites else "")
+    # Two apps at the root beside a mount(): one of them may be the mounted one, in a form not read.
+    roots = [key for key, mounts in served.items()
+             if mounts == [""] and bindings.get(key[0], {}).get(key[1], ("",))[0] == "FastAPI"]
+    unread_app = names_an_app and len(roots) > 1
     as_listed = True
     by_source: dict[tuple[str, str], set[tuple[str, str]]] = {}  # (file, mount note) -> its (method, served path)s
-    for file, name, method, full, include_prefix, router_prefix, raw in found:
-        own_prefix = bindings.get(root / file, {}).get(name, ("", router_prefix))[1] or ""
-        for resolved in served.get((root / file, name), [include_prefix]):
-            mount = include_prefix if resolved is None else resolved
-            note = (f", mounted at {_norm_path(mount)}" if mount
-                    else ", mount not found: read its include_router call" if resolved is None else "")
-            path = _norm_path(mount, own_prefix, raw)
-            as_listed = as_listed and path == full and (bool(mount) or resolved is not None)
+    for file, name, method, full, raw in found:
+        key = (root / file, name)
+        own_prefix = bindings.get(key[0], {}).get(name, ("", None))[1]
+        for mount in served.get(key, [None]):
+            known = mount is not None and own_prefix is not None and not unread_app
+            note = unknown if not known else f", mounted at {_norm_path(mount)}" if mount else ""
+            path = _norm_path(mount if known else "", own_prefix or "", raw)
+            # Without a mounting call and a FastAPI router (Flask, say) there is no mount to warn of.
+            as_listed = as_listed and path == full and (known or (not sites and key not in served))
             by_source.setdefault((file, note), set()).add((method, path))
     counts: Counter[tuple[str, str]] = Counter()
     files: dict[tuple[str, str], set[str]] = {}
@@ -1366,7 +1390,7 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
 
     # (method, path) -> collected, deduped
     methods_by_path: dict[str, set[str]] = {}
-    found: list[tuple[str, str, str, str, str, str, str]] = []  # _counted_routes' rows
+    found: list[tuple[str, str, str, str, str]] = []  # _counted_routes' rows
     for module, content, rel_path in router_files:
         rp = _APIROUTER_PREFIX_RE.search(content)
         router_prefix = rp.group(1) if rp else ""
@@ -1376,7 +1400,7 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
             raw = m.group("path")
             full = _norm_path(include_prefix, router_prefix, raw)
             methods_by_path.setdefault(full, set()).add(method)
-            found.append((rel_path, m.group("var"), method, full, include_prefix, router_prefix, raw))
+            found.append((rel_path, m.group("var"), method, full, raw))
 
     if not methods_by_path:
         return ""

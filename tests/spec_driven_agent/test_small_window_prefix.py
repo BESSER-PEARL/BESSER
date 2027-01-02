@@ -283,18 +283,74 @@ def test_a_mount_in_another_file_is_in_the_prompt(tmp_path, style, names):
     assert any("prefix='/rooms'" in text for text in shown) == ("parent" in style)
 
 
+UNKNOWN_MOUNT = "mount unknown, paths are local to the router: read include_router/mount at "
+
+
 def test_a_mount_that_cannot_be_read_is_said(tmp_path):
     _mounted_project(tmp_path, "in the app's file")
     main = tmp_path / "app" / "main.py"
     main.write_text(main.read_text().replace("prefix='/api/v1/rooms'", "prefix=settings.ROOMS"), encoding="utf-8")
     recapped = build_endpoint_manifest(str(tmp_path), recap=True, generated=False)
-    assert "app/api/routes/rooms.py, mount not found: read its include_router call" in recapped
+    assert f"  /: 13 routes in app/api/routes/rooms.py, {UNKNOWN_MOUNT}app/main.py:9-14\n" in recapped
     assert "  /api/v1/keys: 13 routes in app/api/routes/keys.py, mounted at /api/v1/keys\n" in recapped
     # Said for a single router too, where the exact list would be shorter but without the mount.
     _mounted_project(tmp_path / "one", "through a parent router", ROOMS[:1])
     (tmp_path / "one" / "app" / "main.py").unlink()
     recapped = build_endpoint_manifest(str(tmp_path / "one"), recap=True, generated=False)
-    assert "  /rooms: 13 routes in app/api/routes/rooms.py, mount not found: read its include_router call" in recapped
+    assert f"  /rooms: 13 routes in app/api/routes/rooms.py, {UNKNOWN_MOUNT}app/api/v1.py:4\n" in recapped
+
+
+@pytest.mark.parametrize("names", [ROOMS, ROOMS[:1]], ids=["six routers", "one router"])
+@pytest.mark.parametrize("outer", ["'/api/v1'", "settings.API_V1_STR"])
+def test_a_readable_inner_prefix_is_not_stated_as_the_whole_mount(tmp_path, outer, names):
+    """The app serves /api/v1/rooms/; the chain is not read past ``api_router``."""
+    _mounted_project(tmp_path, "in the app's file", names)
+    main = tmp_path / "app" / "main.py"
+    inner = main.read_text().replace("/api/v1/", "/").replace("import FastAPI", "import APIRouter")
+    (tmp_path / "app" / "api" / "main.py").write_text(
+        inner.replace("app = FastAPI()", "api_router = APIRouter()").replace("app.include", "api_router.include"),
+        encoding="utf-8")
+    main.write_text("from fastapi import FastAPI\nfrom app.api.main import api_router\napp = FastAPI()\n"
+                    f"app.include_router(api_router, prefix={outer})\n", encoding="utf-8")
+    recapped = build_endpoint_manifest(str(tmp_path), recap=True, generated=False)
+    files = ", ".join(sorted(f"app/api/routes/{name}.py" for name in names))
+    calls = "app/api/main.py:9-14" if len(names) > 1 else "app/api/main.py:4"
+    assert f"  /: {13 * len(names)} routes in {files}, {UNKNOWN_MOUNT}app/main.py:4, {calls}\n" in recapped
+    assert "mounted at" not in recapped and "/rooms" not in recapped.replace("routes/rooms.py", "")
+
+
+def test_routers_that_share_a_file_name_say_where_they_are_mounted(tmp_path):
+    for name in ROOMS:
+        (tmp_path / "app" / name).mkdir(parents=True)
+        (tmp_path / "app" / name / "router.py").write_text(
+            "router = APIRouter()\n" + "".join(f"@router.get('/step{n}')\ndef step{n}(): ...\n" for n in range(13)),
+            encoding="utf-8")
+    (tmp_path / "app" / "main.py").write_text(
+        "".join(f"from app.{name}.router import router as {name}\n" for name in ROOMS) + "app = FastAPI()\n"
+        + "".join(f"app.include_router({name}, prefix='/{name}')\n" for name in ROOMS), encoding="utf-8")
+    recapped = build_endpoint_manifest(str(tmp_path), recap=True, generated=False)
+    assert recapped.count(f"router.py, {UNKNOWN_MOUNT}app/main.py:8-13\n") == 13 and "mounted at" not in recapped
+
+
+@pytest.mark.parametrize("unread", ["own prefix", "mounted app"])
+def test_no_mount_is_stated_when_another_part_of_the_path_is_unread(tmp_path, unread):
+    _mounted_project(tmp_path, "in the app's file")
+    if unread == "own prefix":
+        rooms = tmp_path / "app" / "api" / "routes" / "rooms.py"
+        rooms.write_text(rooms.read_text().replace("APIRouter()", "APIRouter(prefix=settings.ROOMS)"), encoding="utf-8")
+    else:
+        (tmp_path / "server.py").write_text("from fastapi import FastAPI\nfrom app.main import app as api\n"
+                                            "server = FastAPI()\nserver.mount('/shop', api)\n", encoding="utf-8")
+    recapped = build_endpoint_manifest(str(tmp_path), recap=True, generated=False)
+    assert "/api/v1/rooms" not in recapped and UNKNOWN_MOUNT in recapped
+    assert ("server.py:4" in recapped and "mounted at" not in recapped) == (unread == "mounted app")
+
+
+def test_a_small_backend_without_routers_keeps_its_exact_list(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from flask import Flask\napp = Flask(__name__)\n@app.get('/orders/open')\ndef orders(): ...\n", encoding="utf-8")
+    recapped = build_endpoint_manifest(str(tmp_path), recap=True, generated=False)
+    assert " /orders/open" in recapped and "mount unknown" not in recapped
 
 
 def test_nothing_sends_the_agent_to_exact_routes_the_prompt_does_not_hold(tmp_path):

@@ -17,8 +17,8 @@ telemetry and incidents) on ``BackendSettings`` in
 :ref:`the backend's environment variables <web-editor-backend-env>`). Values
 the agent keeps in module constants (the context budgets, history eviction, the output-token
 ceilings, the SDK timeout, the rolling cache) are read when the module is
-imported; a malformed number there fails the import with an error naming the
-variable. The others are read at each use; a shell-session number that is not
+imported; a malformed number there, or an unknown ``BESSER_LLM_EFFORT``, fails
+the import with an error naming the variable. The others are read at each use; a shell-session number that is not
 an integer logs a warning and uses its default. A backend number that does not
 parse, or is not positive, falls back to its default, and a backend flag is on
 only for ``1``, ``true``, ``yes`` or ``on`` (any other value, empty included,
@@ -111,6 +111,14 @@ config endpoint reports ``free_tier.available``. See :doc:`models`.
   does not serve the cheap sibling. Read at each call. Without it, the model
   catalog's ``"planning": true`` model of the provider is used, else the
   built-in one (see :doc:`models`).
+- ``BESSER_LLM_EFFORT`` (unset) -- How much effort the run's own model puts into
+  its replies: ``low``, ``medium``, ``high``, ``xhigh`` or ``max``. Less effort
+  means fewer output tokens, and possibly weaker code or more repairs. Unset,
+  nothing is sent and each model works at its own default. One value holds for
+  the whole run; calls on the planning model and on a second model keep their
+  default. :ref:`This table <spec-driven-effort>` lists which model takes which
+  value. Any other value stops the backend or the command at the start, with an error that
+  names the allowed ones.
 - ``BESSER_LLM_ALLOW_CUSTOM_BASE_URL`` (**off**) -- Permit a request to carry
   its own OpenAI-compatible ``base_url``. Having the server open a
   user-supplied URL is an SSRF surface, so this is meant for local or

@@ -582,6 +582,8 @@ def _run_agent(args: argparse.Namespace, spec: str, client: Any, second: Any, mo
         seconds=round(seconds, 1))
     if second is not None:
         warnings.extend(second.notices)
+    if client.effort_notice:
+        warnings.append(client.effort_notice)
     warnings.extend(_model_warnings(args, getattr(orchestrator, "saved_recipe", None)))
 
     summary = (f"{plural(len(files), 'file')} {'changed' if args.modify else 'written'} in {args.output}, "

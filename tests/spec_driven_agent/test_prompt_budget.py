@@ -62,9 +62,13 @@ BASELINE_SECTIONS = {
 }
 BASELINE_TOOLS = {
     "generate_python_classes": 195, "generate_java_classes": 170, "generate_rdf": 156, "generate_supabase": 358,
-    "list_files": 493, "read_file": 734, "write_file": 780, "modify_file": 1403, "replace_file_lines": 998,
-    "search_in_files": 1282, "delete_file": 347, "read_model": 458, "test_api": 3422, "validate_app": 795, "task_list": 985,
+    "list_files": 493, "read_file": 734, "write_file": 895, "modify_file": 1518, "replace_file_lines": 1113,
+    "search_in_files": 1282, "delete_file": 462, "read_model": 458, "test_api": 3422, "validate_app": 1016, "task_list": 985,
 }
+# +681 tools_chars across all fixtures (January 2027): needed_for always declared on the write tools, so a
+# repair reads the whole prefix from the provider's cache, and validate_app(done=...), which saves a call.
+for _baseline in BASELINES.values():
+    _baseline["tools_chars"] += 681
 
 
 @pytest.fixture(scope="module")

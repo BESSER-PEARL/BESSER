@@ -563,9 +563,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         simple_llm: SecondModel | None = None,
     ):
         self.client = llm_client
+        llm_client.effort = AgentSettings().llm_effort
+        llm_client.on_effort_notice = self._report_notice
         self.simple_llm = simple_llm
         if simple_llm is not None:
-            simple_llm.on_notice = self._report_second_model
+            simple_llm.on_notice = self._report_notice
             simple_llm.client.usage.count_into(llm_client.usage, simple_llm.provider)
         self.plan_architecture = plan_architecture
         self._project_architecture = architecture
@@ -2635,6 +2637,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._report_checklist()
 
         system, prefix_tokens = self._phase2_system_prompt(instructions, scoped_issues, gap_tasks, messages[:1])
+        # A repair starts from the same prompt and tools, which the provider has cached.
+        self._main_loop_prefix = (getattr(self.client, "model", None), system, self.tools)
         _cost_warning_fired = False
         start_turn = self._resume_from_turn if resumed else 0
         # Clear resume state so a subsequent run() on the same instance
@@ -7255,8 +7259,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._step = StepClient(self.client, self.simple_llm, purpose)
         return self._step
 
-    def _report_second_model(self, message: str) -> None:
-        """Tell the user that the first model did a step of the second one."""
+    def _report_notice(self, message: str) -> None:
+        """Tell the user that the first model did a step of the second one, or cannot take the effort."""
         self._emit_progress(0, "__second_model__", message)
 
     def _notify_model_switch(self) -> None:

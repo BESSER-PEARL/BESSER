@@ -6,12 +6,15 @@ stops the start, with a message that says what differs and what to do, and the d
 """
 import contextlib
 import filecmp
+import hashlib
 import itertools
+import json
 import logging
 import os
 import re
 import shutil
 import sqlite3
+import traceback
 from pathlib import Path
 
 import sqlalchemy as sa
@@ -38,6 +41,19 @@ OWN_TABLES = "besser_"
 # A view that names the columns with several values, which reads no table. The database has them as a text, and nothing
 # else tells them from an attribute with one text. 'besser migrate' reads it too.
 LISTS = "besser_lists"
+# The renames that 'besser model rename' made, oldest first: a class ("Book", "Volume"), or an attribute or a link
+# ("Volume.title", "name").
+RENAMES = [
+{% for old, new in renames %}
+    ({{ old }}, {{ new }}),
+{% endfor %}
+]
+# A file of your own for records that need more than that, such as a field that becomes two. Its update(connection) runs
+# once for each content of the file: when the database differs from the model, after the copy and before the comparison.
+# One that is there when the database is made is of an earlier change, and does not run.
+OWN_FILE = Path(__file__).with_name("old_records.py")
+# A view that notes which renames and which content of OWN_FILE the database has had.
+STEPS = "besser_steps"
 # What to do about records that only a person can place.
 KEEP_BOTH = ("To keep the old links, give the old one back and add the new one under another name, start the app, enter "
              "the links in the new one, and remove the old one later. To go on without them, start the app once with "
@@ -69,6 +85,8 @@ def fit_database(engine, base):
             raise SystemExit(
                 f"The {name} could not be read, and the app did not start: {_reason(exc)}\nIf another program uses the "
                 "database, stop it and start the app again.") from exc
+    if OWN_FILE.is_file():
+        logger.warning("%s does not run: it is for SQLite and PostgreSQL.", OWN_FILE.name)
     differs = _differences_in_words(engine, base, (
         "Existing tables are never altered in this kind of database: run the SQL that 'besser migrate --dry-run' "
         "prints, or drop those tables to have them created again (their data is lost), or alter them to match "
@@ -132,34 +150,58 @@ def _fit(engine, opened, file, base):
         with opened.connect() as connection:
             if not file:  # wait for a process that changes the database before reading what it may need to change
                 connection.execute(sa.select(sa.func.pg_advisory_xact_lock_shared(LOCK_NUMBER)))
-            comparison = Comparison(connection, base)
-        _refuse(comparison, name, engine)
-        if not comparison.changes and not comparison.marks and comparison.lists == comparison.lists_now:
+            comparison, steps = Comparison(connection, base), Steps(connection, base)
+        if not steps.waiting:
+            _refuse(comparison, name, engine)
+        if not (comparison.changes or comparison.problems or comparison.marks or steps.renames_differ
+                or comparison.lists != comparison.lists_now):
             _tell(comparison)
+            steps.tell_unused(name)
             return None
 
-    copy = None
+    copy, done, fits, differs = None, [], False, comparison and (comparison.changes or comparison.problems)
     try:
         with opened.connect() as connection:
+            connection.detach()  # closed at the end: after a commit in OWN_FILE, the pool would keep the transaction open
             _lock(connection)
             if not _has_tables(connection):
                 base.metadata.create_all(connection)
                 _note_lists(connection, _lists_of(base))
+                Steps(connection, base).note(has_code=True)
                 connection.commit()
                 return None
-            comparison = Comparison(connection, base)  # again: another process may have made the changes meanwhile
-            _refuse(comparison, name, engine)
+            # Again: another process may have made the changes meanwhile.
+            comparison, steps = Comparison(connection, base), Steps(connection, base)
+            fits = not comparison.changes and not comparison.problems
+            # Two names that changed places fit the model, and their values do not.
+            differs = not fits or steps.renames
+            if not steps.waiting:
+                _refuse(comparison, name, engine)
+            if differs and file:
+                copy, is_new = _copy(file)
+                new_copy = copy if is_new else None
+            if differs and steps.waiting:
+                broken = comparison.broken_references()[0]
+                done = steps.take(runs_code=steps.has_new_code and not fits)
+                comparison = Comparison(connection, base)
+                _refuse(comparison, name, engine, done)
+                if comparison.broken_references()[0] > broken:
+                    raise CannotChange(f"after {OWN_FILE.name}, records refer to missing ones")
             if comparison.changes:
-                if file:
-                    copy, is_new = _copy(file)
-                    new_copy = copy if is_new else None
                 comparison.apply(opened)
             comparison.mark_tables()
+            steps.note(has_code=not fits)
             connection.commit()
+            if new_copy and not done and not comparison.changes:
+                new_copy.unlink(missing_ok=True)
+    except SystemExit:
+        if new_copy:
+            new_copy.unlink(missing_ok=True)
+        raise
     except (SQLAlchemyError, sqlite3.Error, OSError, CannotChange) as exc:
         if new_copy:
             new_copy.unlink(missing_ok=True)
-        if comparison and not comparison.changes:  # the app works without the marks, in a file that it may only read
+        if comparison and not differs:  # the app works without the marks, in a file that it may only read
             logger.info("The %s could not note what the model does not have any more: %s", name, _reason(exc))
             _tell(comparison)
             return None
@@ -171,9 +213,11 @@ def _fit(engine, opened, file, base):
             "the app again." + ("\nThe previous version of the app still works with this database." if comparison else "")
         ) from exc
     _tell(comparison)
-    if comparison.changes:
+    if fits:
+        steps.tell_unused(name)
+    if done or comparison.changes:
         logger.warning("The %s was changed for this version of the app, and its records are kept: %s.%s", name,
-                       "; ".join(comparison.changes), f" As it was before: {copy}" if copy else "")
+                       "; ".join([*done, *comparison.changes]), f" As it was before: {copy}" if copy else "")
     return None
 
 
@@ -201,7 +245,8 @@ def _tell(comparison):
         logger.warning(warning)
 
 
-def _refuse(comparison, name, engine):
+def _refuse(comparison, name, engine, done=()):
+    """``done``: what was done before the comparison, and is taken back."""
     if not comparison.problems:
         return
     correct = "Correct the model and generate the app again"
@@ -216,8 +261,12 @@ def _refuse(comparison, name, engine):
         f"The {name} was created from an earlier version of the model, and its records do not fit this one. Nothing "
         "was changed, and the app did not start:",
         *(f"  - {problem}" for problem in comparison.problems),
+        *([f"The names are those after these steps, which were taken back: {'; '.join(done)}."] if done else []),
         f"{correct}, or change the database: pip install \"besser[migrate]\", then in {folder} run {migrate}."
         if comparison.migrate_helps else f"{correct}.",
+        f"Code of your own can fill or convert the old records first: update(connection) in {OWN_FILE.name}, beside "
+        "database_update.py." + (" It runs once for each content, and then all of it: replace what was for an earlier change."
+                                 if OWN_FILE.is_file() else ""),
         f"The previous version of the app still works with this database. To start with an empty one, {empty}."]))
 
 
@@ -244,18 +293,22 @@ def _differences_in_words(engine, base, remedy):
 
 def _hidden_records(connection, base):
     """What makes a start without Alembic hide records or mix them, in words: a table that would be made empty, and a
-    table or link with values that the model does not have, or has to another class. Those that an earlier
-    update left over are known."""
+    table, link or renamed attribute with values that the model does not have, or has to another class. Those that an
+    earlier update left over are known."""
     inspector = sa.inspect(connection)
     tables = {table.name: table for table in base.metadata.tables.values()}
     existing, marked = set(inspector.get_table_names()), _marked_tables(inspector)
     hidden = [f"it has no table {name}" for name in sorted(set(tables) - existing)]
     hidden += [f"its table {name} has records and is not in the model" for name in sorted(existing - set(tables) - marked)
                if not name.startswith(OWN_TABLES) and _any(connection, name)]
+    renamed = {old.partition(".")[2] for old, _ in Steps(connection, base).renames}
     for name in sorted(existing & set(tables)):
         columns = {column["name"]: column for column in inspector.get_columns(name)}
         now = {column.name: {(key.column.table.name, key.column.name) for key in column.foreign_keys}
                for column in tables[name].columns}
+        hidden += [f"the attribute {column} of its table {name} has values and another name in the model"
+                   for column in sorted(renamed & set(columns) - set(now))
+                   if not _is_marked(columns[column]) and _any(connection, name, sa.column(column).is_not(None))]
         links = sorted({(column, key["referred_table"], referred) for key in inspector.get_foreign_keys(name)
                         for column, referred in zip(key["constrained_columns"], key["referred_columns"])})
         for column, target, referred in links:
@@ -281,6 +334,13 @@ def _marked_tables(inspector):
     return {name for (_, name), comment in inspector.get_multi_table_comment().items() if comment["text"] == LEFT_OVER}
 
 
+def _mark_in_sqlite(connection, table, is_left_over):
+    view = connection.dialect.identifier_preparer.quote(f"{table}: {LEFT_OVER}")
+    connection.exec_driver_sql(f"DROP VIEW IF EXISTS {view}")
+    if is_left_over:
+        connection.exec_driver_sql(f"CREATE VIEW {view} AS SELECT NULL")
+
+
 def _lists_of(base):
     """The (table, column) of each attribute with several values: those of the type _Several of sql_alchemy.py."""
     return {(table.name, column.name) for table in base.metadata.tables.values() for column in table.columns
@@ -299,6 +359,179 @@ def _note_lists(connection, lists):
     if lists:
         rows = ", ".join(f"('{table}', '{column}')" for table, column in sorted(lists))
         connection.exec_driver_sql(f"CREATE VIEW {LISTS} (table_name, column_name) AS VALUES {rows}")
+
+
+class Steps:
+    """The renames and the code of OWN_FILE that the database has not had yet."""
+
+    def __init__(self, connection, base):
+        self.connection, self.base = connection, base
+        self.noted = {"renames": [], "code": None}
+        if STEPS in sa.inspect(connection).get_view_names():
+            self.noted = json.loads(connection.exec_driver_sql(f"SELECT done FROM {STEPS}").scalar_one())
+        self.code = OWN_FILE.read_bytes() if OWN_FILE.is_file() else None
+        mark = self.noted["code"] if self.code is None else hashlib.sha256(
+            self.code.replace(b"\r\n", b"\n")).hexdigest()
+        self.now = {"renames": [list(rename) for rename in RENAMES], "code": mark}
+        self.has_new_code = mark != self.noted["code"]
+        self.renames_differ = self.now["renames"] != self.noted["renames"]
+        self.waiting = self.renames_differ or self.has_new_code
+        known = next((number for number, (old, now) in enumerate(itertools.zip_longest(
+            self.noted["renames"], self.now["renames"])) if old != now), len(RENAMES))
+        self.renames = self.now["renames"][known:]  # those after the ones that the database has had
+
+    def note(self, has_code):
+        """``has_code``: whether the database has had the code. One that did not run yet can be for the next change."""
+        had = self.now if has_code else {**self.now, "code": self.noted["code"]}
+        if had != self.noted:
+            self.connection.exec_driver_sql(f"DROP VIEW IF EXISTS {STEPS}")
+            self.connection.exec_driver_sql(f"CREATE VIEW {STEPS} AS SELECT '{json.dumps(had)}' AS done")
+
+    def tell_unused(self, name):
+        if self.has_new_code:
+            logger.warning("%s did not run, as the %s fits the model already. It runs when the model has changed: remove "
+                           "it if it is for an earlier change.", OWN_FILE.name, name)
+
+    def take(self, runs_code):
+        """Make the renames, then run the code if ``runs_code``, in the transaction of the connection: what was done, in words."""
+        is_sqlite = self.connection.dialect.name == "sqlite"
+        if is_sqlite:  # a renamed table or column takes the links to it along
+            self.connection.exec_driver_sql("PRAGMA legacy_alter_table = OFF")
+        done = self._rename()
+        if runs_code:
+            self._run_code()
+            done.append(f"ran {OWN_FILE.name}")
+        if is_sqlite:
+            self.connection.exec_driver_sql("PRAGMA legacy_alter_table = ON")
+        return done
+
+    def _run_code(self):
+        def refuse(_):
+            raise CannotChange("update(connection) must not commit or roll back, the app does that")
+
+        names = {"__name__": OWN_FILE.stem, "__file__": str(OWN_FILE)}
+        for ending in ("commit", "rollback"):
+            sa.event.listen(self.connection, ending, refuse)
+        try:
+            exec(compile(self.code, str(OWN_FILE), "exec"), names)
+            if "update" not in names:
+                raise CannotChange("it has no function update(connection)")
+            names["update"](self.connection)
+        except Exception as exc:
+            lines = [frame.lineno for frame in traceback.extract_tb(exc.__traceback__) if frame.filename == str(OWN_FILE)]
+            where = f" in line {lines[-1]}" if lines else ""
+            again = (". It ran because its content changed: if it is for an earlier change of the model, remove the file"
+                     if self.noted["code"] else "")
+            raise CannotChange(f"{OWN_FILE.name} failed{where}: {type(exc).__name__}: {_reason(exc)}{again}") from exc
+        finally:
+            for ending in ("commit", "rollback"):
+                sa.event.remove(self.connection, ending, refuse)
+
+    def _rename(self):
+        """A rename that the database has nothing for, such as of an attribute that was added since the last start or that
+        'besser migrate' renamed, changes nothing."""
+        classes, members, done = [], [], []
+        for old, new in self.renames:
+            owner, _, member = old.partition(".")
+            (members if member else classes).append((len(classes), owner, member, new))
+        for _, old, _, new in classes:
+            if old.lower() != new.lower() and self._rename_table(old.lower(), new.lower(), done):
+                done.append(f"renamed {old} to {new}")
+        for number, owner, member, new in members:
+            for _, old, _, later in classes[number:]:  # the tables have the names of now
+                # Without the class, when another one got its name: it was removed.
+                owner = later if owner == old else None if owner == later else owner
+            if owner is None:
+                continue
+            tables = sorted(set(_tables_of(self.base, owner))) or [owner.lower()]
+            if any([self._rename_member(table, member, new, done) for table in tables]):
+                done.append(f"renamed {owner}.{member} to {new}")
+        return done
+
+    def _rename_table(self, old, new, done):
+        inspector = sa.inspect(self.connection)
+        tables, marked = inspector.get_table_names(), _marked_tables(inspector)
+        if old not in tables:
+            return False
+        if new in tables:
+            aside = self._name_aside(old, new, tables, self.base.metadata.tables, new in marked)
+            self._rename_table(new, aside, done)
+            done.append(f"kept the table {new} of before as {aside}")
+        self._alter(old, "RENAME TO {}", new)
+        if old in marked and self.connection.dialect.name == "sqlite":  # PostgreSQL's comment goes along
+            _mark_in_sqlite(self.connection, old, False)
+            _mark_in_sqlite(self.connection, new, True)
+        for table in sa.inspect(self.connection).get_table_names():
+            if CLASS_OF_RECORD in {column["name"] for column in sa.inspect(self.connection).get_columns(table)}:
+                holder = sa.column(CLASS_OF_RECORD, sa.String)
+                self.connection.execute(sa.table(table, holder).update().where(holder == old).values({holder: new}))
+        self._follow(old, new)
+        return True
+
+    def _rename_member(self, table, member, new, done):
+        """A link is stored in the column <name>_id, one between many and many in <name>. An attribute that became a link
+        can have left its column."""
+        inspector = sa.inspect(self.connection)
+        columns = {column["name"]: column for column in inspector.get_columns(table)} if inspector.has_table(table) else {}
+        found = sorted((name for name in (member, f"{member}_id") if name in columns),
+                       key=lambda name: _is_marked(columns[name]))
+        if not found:
+            return False
+        old, new = found[0], new + found[0].removeprefix(member)
+        # Names that differ only in case are the same one in SQLite.
+        same = str.lower if self.connection.dialect.name == "sqlite" else str
+        taken = next((name for name in columns if name != old and same(name) == same(new)), None)
+        if taken:
+            in_model = self.base.metadata.tables[table].columns if table in self.base.metadata.tables else ()
+            aside = self._name_aside(old, taken, columns, {column.name for column in in_model}, _is_marked(columns[taken]),
+                                     f"{table}.")
+            self._rename_column(table, taken, aside)
+            done.append(f"kept the values of {table}.{taken} of before as {aside}")
+        self._rename_column(table, old, new)
+        return True
+
+    def _rename_column(self, table, old, new):
+        self._alter(table, "RENAME COLUMN {} TO {}", old, new)
+        self._follow(table, table, old, new)
+
+    def _name_aside(self, old, new, names, in_model, is_left_over, owner=""):
+        """A free name for the table or column of a removed class or attribute, whose name ``old`` gets. The model has both
+        when one was added as ``old`` since, and then the rename can have been made already."""
+        if not is_left_over and old in in_model and new in in_model:
+            raise CannotChange(
+                f"{owner}{old} was renamed to {new}, and the database and the model have both. If the database has had this "
+                f"rename, as by 'besser migrate', take it out of the renames in the model file. Else start the app once "
+                f"without the new {owner}{old}, then add it")
+        taken = {name.lower() for name in (*names, *in_model)}
+        return next(name for number in itertools.count()
+                    if (name := f"{new}_old{number or ''}").lower() not in taken)
+
+    def _alter(self, table, change, *names):
+        quote = self.connection.dialect.identifier_preparer.quote
+        self.connection.exec_driver_sql(f"ALTER TABLE {quote(table)} {change.format(*map(quote, names))}")
+
+    def _follow(self, old, table, old_column=None, column=None):
+        """What is named after the table ``old``, or a column of it: the indexes of its links, and the note of the
+        attributes with several values."""
+        for index in sa.inspect(self.connection).get_indexes(table):
+            on = index["column_names"]
+            if len(on) == 1 and index["name"] == f"ix_{old}_{old_column if on == [column] else on[0]}":
+                holder = sa.Table(table, sa.MetaData(), sa.Column(on[0]))
+                sa.Index(index["name"], holder.c[on[0]]).drop(self.connection)
+                sa.Index(f"ix_{table}_{on[0]}", holder.c[on[0]], unique=index["unique"]).create(self.connection)
+        lists = _noted_lists(self.connection)
+        now = {(table, column if name == old_column else name) if holder == old else (holder, name)
+               for holder, name in lists}
+        if now != lists:
+            _note_lists(self.connection, now)
+
+
+def _tables_of(base, name):
+    """The tables of the class ``name`` and of those that specialize it."""
+    for class_ in base.__subclasses__():
+        if "__tablename__" in vars(class_) and name in {parent.__name__ for parent in class_.__mro__}:
+            yield class_.__tablename__
+        yield from _tables_of(class_, name)
 
 
 def _has_tables(bind):
@@ -953,7 +1186,7 @@ class Comparison:
 
     def apply(self, engine):
         """Make the changes in the transaction of the connection."""
-        broken, unusable = self._broken_references()
+        broken, unusable = self.broken_references()
         self._add_literals(engine)
         self._drop_emptied_tables()
         if not self.sqlite:
@@ -982,7 +1215,7 @@ class Comparison:
         else:
             self._alter_tables()
         again = Comparison(self.connection, self.base)
-        broken_now, unusable_now = self._broken_references()
+        broken_now, unusable_now = self.broken_references()
         if again.changes or again.problems or broken_now > broken or unusable_now - unusable:
             raise CannotChange("its tables would still differ from the model: "
                                + "; ".join([*again.changes, *again.problems] or ["records refer to missing ones"]))
@@ -991,14 +1224,11 @@ class Comparison:
         """Note which tables the model does not have any more, so that a later new one is not taken for their new name,
         and which columns hold several values.
         One that cannot be marked, such as a table of another owner, holds nothing up."""
-        quote = self.connection.dialect.identifier_preparer.quote
         for name, is_left_over in self.marks.items():
             try:
                 with self.connection.begin_nested():
                     if self.sqlite:
-                        view = quote(f"{name}: {LEFT_OVER}")
-                        self.connection.exec_driver_sql(
-                            f"CREATE VIEW {view} AS SELECT NULL" if is_left_over else f"DROP VIEW {view}")
+                        _mark_in_sqlite(self.connection, name, is_left_over)
                     elif is_left_over:
                         self.op.create_table_comment(name, LEFT_OVER)
                     else:
@@ -1012,7 +1242,7 @@ class Comparison:
             except SQLAlchemyError as exc:
                 logger.info("The attributes with several values could not be noted: %s", _reason(exc))
 
-    def _broken_references(self):
+    def broken_references(self):
         """How many records of an SQLite file refer to a missing one, and the tables with a link to a column that is not
         unique. Version 9.0 made those for a class with an identifier below another; SQLite refuses to check them, and
         every record in them."""
@@ -1031,11 +1261,19 @@ class Comparison:
         """PostgreSQL uses a new literal only once it is committed. It harms nothing if the rest then fails."""
         if self.new_literals:
             with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+                connection.detach()  # the app's own connections do not get the limit
+                # When OWN_FILE changed the type, this waits for its own process: without a limit, for ever.
+                connection.exec_driver_sql(f"SET lock_timeout = '{WAIT_SECONDS}s'")
                 for type_, literal in self.new_literals:
                     quoted = connection.dialect.identifier_preparer.quote(type_.name)
                     value = literal.replace("'", "''")
-                    connection.exec_driver_sql(f"ALTER TYPE {quoted} ADD VALUE IF NOT EXISTS '{value}'".replace(
-                        "%", "%%"))
+                    try:
+                        connection.exec_driver_sql(f"ALTER TYPE {quoted} ADD VALUE IF NOT EXISTS '{value}'".replace(
+                            "%", "%%"))
+                    except SQLAlchemyError as exc:
+                        raise CannotChange(
+                            f"{type_.name} did not get the value {literal}: {_reason(exc)}. If {OWN_FILE.name} changes "
+                            "this type, start the app once without the new value in the model, then add it") from exc
 
     def _drop_emptied_tables(self):
         """A table that the model does not have any more loses its link to a column that is gone; it named no record.

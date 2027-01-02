@@ -28,6 +28,14 @@ def generate(build_app, tmp_path):
     return run
 
 
+def test_own_content_on_the_page_is_for_whoever_is_signed_in(generate):
+    page = (generate({**PAGES, "Welcome": [login()]}) / "pages" / "Welcome.tsx").read_text(encoding="utf-8")
+    for place in (" top", ""):
+        assert f'''      <SignedInOnly>
+        <PageExtras page="Welcome"{place} />
+      </SignedInOnly>''' in page
+
+
 def _constants(src):
     gate = (src / "accounts" / "AccountGate.tsx").read_text(encoding="utf-8")
     return {name: json.loads(value) for name, value in re.findall(r"^(?:export )?const ([A-Z_]+)\b[^=]* = (.*);$", gate, re.M)}

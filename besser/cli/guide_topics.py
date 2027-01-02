@@ -52,7 +52,8 @@ remove Quote
   date's is a day, never `now`. `--no-derived` and `--no-read-only` undo the two marks.
 - `rename` takes a class, attribute, literal, association end or the model itself (`Library` in a new project). Run it
   once: again, it fails, as the old name is gone. A class is removed with its associations.
-- `rename` and `remove` print each line of your own code that still uses the name: change those.
+- `rename` and `remove` print each line of your own code that still uses the name: change those, but not an
+  `old_records.py` that has run.
 - Edit `model.py` by hand only where a command says so.
 """
 
@@ -90,7 +91,8 @@ rename Product Article --keep-pages
 - The second page brings a menu that links every page (`--no-menu`: a button on the main page opens it); new pages join
   it. `add-menu` adds it to pages without one.
 - A table shows the class's attributes, its parents', and the record each to-one end leads to (`--no-related`: not).
-  `add-column` adds another attribute of that record. `order-columns`: these columns first.
+  `add-column` adds another attribute of that record; its `--label` renames a column that is there. `order-columns`:
+  these columns first.
 - Cards and charts: `count:Invoice`, or `sum avg min max median` of an attribute, and `--where`. `--kind bar`, `line` or
   `pie`. To change one, remove it and add it again.
 - `add-link`: the address is used as given. A route of the backend needs all of it.
@@ -108,9 +110,46 @@ _UI = """\
 
 What the page commands cannot make goes in `<frontend>/src/extensions.tsx`, which is yours; never edit a generated
 page. Type each export `Extensions["routes"]`... (`import type { Extensions } from "./extensions.runtime"`):
-- `routes` `[{path, element}]`, `menuLinks` `[{label, to}]`, `pageSections` `{Invoices: <X />}` by page.
+- `routes` `[{path, element}]`, `menuLinks` `[{label, to}]`.
+- By page: `pageTops` `{Invoices: <X />}` goes under the menu, above the page's content; `pageSections` at its end.
+  The key is the screen's name in `besser info`, or the page's where it says `(page X)`.
 - By class: `columns` `{Invoice: [{label, render}]}`, `tableLinks` `{Invoice: [{label, href}]}`, `rowActions`
   `{Invoice: [{label, onClick}]}`.
+
+A whole page of your own, with the menu and the look of the generated ones, and each record with those it is linked to:
+```tsx
+import { useEffect, useState } from "react";
+import { invoiceApi } from "./api/generated/client";
+import type { InvoiceDetailed } from "./api/generated/types";
+import { Navigation } from "./components/Navigation"; // there once the app has a menu
+import type { Extensions } from "./extensions.runtime";
+
+const OpenInvoices = () => {
+  const [invoices, setInvoices] = useState<InvoiceDetailed[]>([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    invoiceApi.listDetailed().then(setInvoices, (reason) => setError(reason.message));
+  }, []);
+  return (
+    <div>
+      <Navigation current="/open" />
+      <div className="max-w-5xl mx-auto px-6 py-6">
+        <h1 className="text-2xl font-bold text-slate-900 mb-4">Open invoices</h1>
+        {error && <p role="alert">{error}</p>}
+        <ul>
+          {invoices.filter((invoice) => invoice.status === "OPEN").map((invoice) => (
+            <li key={invoice.id}>{invoice.number}: {invoice.customer?.name}</li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+};
+
+export const routes: Extensions["routes"] = [{ path: "/open", element: <OpenInvoices /> }];
+export const menuLinks: Extensions["menuLinks"] = [{ label: "Open invoices", to: "/open" }];
+```
+A plain table needs no code: `add-screen` makes it, with 5 rows a page unless `--rows 10` says otherwise.
 
 Call the API with `./api/generated/client`: per class `await invoiceApi.list()`, `.get(id)`, `.create(body)`,
 `.update(id, body)`, `.delete(id)`; a route of yours `await apiRequest<R>("POST", "/invoice/3/pay/", { body })`; a
@@ -160,6 +199,8 @@ def check_Invoice(invoice, db):  # run by its name
   for its subclasses: `check_X(x, db)` before a new or changed one is stored, `before_delete_X` (409 keeps it),
   `after_change_X` after a create, change or delete: what it sets is stored too. None commits. They run once
   `besser apply` has built the backend with the first of them.
+- A rule on a change: `check_X(x, db, before)`. `before` has the attributes and to-one ends of `x` as they were before
+  the request (`before.status`, `before.customer`), no to-many ends, and is `None` for a new `x`.
 - The value of a `--derived` attribute is a rule too: `besser model add-constraint Invoice "self.tax = self.total * 0.2"`
   computes it on every change, also of linked objects (`self.lines.amount->sum()`) and for old records. What OCL cannot
   say, `after_change_Invoice` sets.
@@ -181,13 +222,13 @@ class holds the link (one-to-many, 1:1). An unknown id is 404.
 An object is `{attributes, "id", "<end>_id" per to-one end}`. `GET /x/` answers a list of them.
 """
 _UNIFORM = """\
-`GET /x/{x_id}/`, `POST` and `PUT` answer `{"x": object}` plus the ids per to-many end: `"<end>_ids"`, or
-`"<other class>_ids"` (lower case) for most many-to-many (`besser info model.py --class X`: the exact keys).
+`GET /x/{x_id}/`, `POST` and `PUT` answer `{"x": object}` plus the ids per to-many end, under the end's
+name as in the body (`"products": [1, 2]`) and as `"<end>_ids"` or `"<other class>_ids"`.
 """
 _NOT_UNIFORM = """\
-`GET /x/{x_id}/` answers `{"x": object}` plus the ids per to-many end: `"<end>_ids"`, or `"<other class>_ids"` (lower
-case) for most many-to-many (`besser info model.py --class X`: the exact keys). `POST` and `PUT` answer the same if
-`X` has a to-many end, else the bare object: read it as `body.get("x", body)`.
+`GET /x/{x_id}/` answers `{"x": object}` plus the ids per to-many end, under the end's name as in the body
+(`"products": [1, 2]`) and as `"<end>_ids"` or `"<other class>_ids"`. `POST` and `PUT` answer the same if `X` has a
+to-many end, else the bare object: read it as `body.get("x", body)`.
 """
 _API_END = "An association class answers the bare object.\n"
 
@@ -222,12 +263,23 @@ _RUN = """\
 ## Running it, and its database
 
 - `besser run` starts it (a `web_app` with Docker; without Docker each part by its folder, as `besser run <backend>`).
-  `besser run --check` tries it on an empty database and stops it.
-- After a model change the backend updates its database (`<backend>/data/*.db`) at the next start and keeps the rows, or
-  stops and says why. That is so after a rename, which it cannot tell from a removal.
-- Then, after `besser apply` and with the application stopped: `besser migrate --rename Customer=Client`, `--dry-run`
-  first. It keeps a copy of the file. When values would be lost its error is the command to run: ask the user before
-  a `--drop`.
+  `besser run --check` tries it on an empty database and stops it, without Docker one part after the other.
+- After a model change the backend updates its database (`<backend>/data/*.db`) at the next start and keeps the rows, also
+  after `besser model rename`, or stops and says why.
+- What needs code, such as one field split into two, goes in `<backend>/old_records.py`, a file no build overwrites. It
+  runs once per content, after a copy and in one transaction: once it has run, edit it only to replace the content for
+  the next change, or remove it. The old column stays:
+```python
+from sqlalchemy import text
+def update(connection):
+    connection.execute(text("ALTER TABLE customer ADD COLUMN city VARCHAR"))  # the table of Customer, a new attribute
+    for id, address in connection.execute(text("SELECT id, address FROM customer")).all():
+        connection.execute(text("UPDATE customer SET city = :city WHERE id = :id"),
+                           {"id": id, "city": address.split(",")[-1].strip()})
+```
+- A new required field that old records lack: keep it required and fill the old records in `old_records.py`.
+- After a rename by hand, with the application stopped: `besser migrate --rename Customer=Client`, `--dry-run` first. When
+  values would be lost its error is the command to run: ask the user before a `--drop`.
 """
 
 _SETTINGS = """\
@@ -252,7 +304,7 @@ TOPICS = {
     "code": "a route and a rule to copy",
     "api": "request bodies and answers",
     "tests": "the `client` fixture",
-    "run": "start it, keep the rows after a rename (`besser migrate`)",
+    "run": "start it, old rows (`old_records.py`, `besser migrate`)",
     "settings": "options of `besser.toml`, what a build makes",
     "agent": "every change to a conversational agent",
 }

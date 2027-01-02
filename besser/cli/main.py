@@ -309,7 +309,10 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("--no-related",), {"action": "store_true", "help": _NO_RELATED_HELP}),
     ],
     "add-page": [
-        (("title",), {"help": "the page's title, also its heading"}),
+        # Optional for argparse only, as --title gives it too: add_page asks for one of them.
+        (("title",), {"nargs": "?", "help": "the page's title, also its heading"}),
+        (("--title",), {"dest": "heading", "metavar": "TITLE",
+                        "help": "the same as an option; with both, TITLE is the page's name and this its heading"}),
         (("--route",), {"metavar": "/PATH", "help": "the page's address (default: the title's words, in lower case)"}),
         (("--main",), {"action": "store_true", "help": "make it the main page, the one the application opens on"}),
         (("--no-menu",), {"action": "store_true", "help": _NO_MENU_HELP}),
@@ -1053,8 +1056,10 @@ _TEXT_ARGUMENTS = ("title", "label", "text")
 
 def _take_options(operation: Optional[str], args: argparse.Namespace, unknown: List[str]) -> List[str]:
     """Give an operation on elements the OPTION=VALUE words written after an option (``--in Staff priority=2``),
-    and a reply its text (``--fallback "Sorry?"``), which argparse leaves over (the text up to Python 3.11);
-    returns the words that stay unknown."""
+    and a reply its text (``--fallback "Sorry?"``) or a page its title, which argparse leaves over (the latter two up
+    to Python 3.11); returns the words that stay unknown."""
+    if operation == "add-page" and args.title is None and unknown and not unknown[0].startswith("-"):
+        args.title, *unknown = unknown
     if (operation in ("add-reply", "set-reply") and args.text is None and len(unknown) == 1
             and not unknown[0].startswith("-")):
         args.text = unknown[0]
@@ -1083,7 +1088,8 @@ def _unrecognized(operation: Optional[str], args: argparse.Namespace, unknown: L
                         f"{option} {shell_quoted(' '.join(text))}")
     names = [argument[0] for argument, _ in arguments if not argument[0].startswith("-")]
     text = next((name for name in names if name in _TEXT_ARGUMENTS), None)
-    if text is None or any("nargs" in options for argument, options in arguments if argument[0] in names):
+    if text is None or any("nargs" in options for argument, options in arguments
+                           if argument[0] in names and argument[0] != "title"):
         return message
     # The arguments in the order given: those before the title, the title's words, those after it.
     given = [str(getattr(args, name)) for name in names] + unknown

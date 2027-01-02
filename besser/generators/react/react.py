@@ -129,6 +129,9 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         own = {rel for rel in users if earlier.recorded and rel not in earlier.recorded}
         self._own_component_names = {os.path.basename(rel).partition(".")[0] for rel in own}
         self._own_menu_pages = {rel for rel in users if "<MenuExtras" in earlier.recorded.get(rel, "")}
+        self._pages_edited_without_top = {rel: text for rel, text in users.items()
+                                          if "<PageExtras" in (page := earlier.recorded.get(rel, "")) and " top />" not in page}
+        self._uses_page_tops = "pageTops" in users.get(self.frontend_extension_file, "")
         self._texts = {}
         self._api_context = api_client_context(self.model, self.list_search, self.uniform_responses, self.route_choice)
         context = self._build_generation_context()

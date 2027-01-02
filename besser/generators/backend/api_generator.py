@@ -284,10 +284,11 @@ def _module_names(read: Callable[[str], Optional[str]], file: str = "extensions.
     return {name: bound._replace(is_given_away=True) if name in listeners else bound for name, bound in found.items()}
 
 
-def _takes_record_and_session(function: ast.AST) -> bool:
-    """Whether the app can call ``function`` as ``function(record, db)``."""
-    given = len(function.args.posonlyargs + function.args.args)
-    return (not isinstance(function, ast.AsyncFunctionDef) and given - len(function.args.defaults) <= 2
+def _takes_record_and_session(function: ast.AST, kind: str = "") -> bool:
+    """Whether the app can call ``function`` as ``function(record, db)``, or a check as ``check_X(x, db, before)``."""
+    names = [arg.arg for arg in function.args.posonlyargs + function.args.args]
+    given, most = len(names), 3 if kind == "check" and len(names) > 2 and _SESSION_NAME.search(names[1]) else 2
+    return (not isinstance(function, ast.AsyncFunctionDef) and given - len(function.args.defaults) <= most
             and (given >= 2 or function.args.vararg is not None) and None not in function.args.kw_defaults)
 
 
@@ -307,7 +308,8 @@ def _has_record_functions(read: Callable[[str], Optional[str]], class_names: Lis
             continue
         if rule and rule[2] in class_names:
             found = True
-        elif name in own and _takes_record_and_session(bound.value) and (near := nearest_function(name, class_names)):
+        elif (name in own and (near := nearest_function(name, class_names))
+              and _takes_record_and_session(bound.value, _RULE_NAME.fullmatch(near)[1])):
             logger.warning("extensions.py: %s is not run by its name. Is it meant to be %s?", name, near)
             nearly.add(name)
     for file, _, name in _rules_without_class(read, class_names):
@@ -317,6 +319,7 @@ def _has_record_functions(read: Callable[[str], Optional[str]], class_names: Lis
 
 
 _RULE_NAME = re.compile(r"(check|before_delete|after_change)_(\w+)")
+_SESSION_NAME = re.compile("db|session|^_")
 
 
 def _rules_without_class(read: Callable[[str], Optional[str]], class_names: Collection[str]) -> List[Tuple[str, int, str]]:
@@ -330,12 +333,13 @@ def _is_rule(kind: str, class_name: str, function: Optional[ast.AST]) -> bool:
     """Whether ``function``, None when it is not known, is written as a rule. ``check_password(password, hashed)`` and
     ``check_vat(number, db)`` are helpers: for a class with a small letter the function has to take the session, and
     after ``check_`` a record too: a parameter named after the class, or one whose attributes it reads."""
-    if function is not None and not getattr(function, "decorator_list", ()) and not _takes_record_and_session(function):
+    if function is not None and not getattr(function, "decorator_list", ()) and not _takes_record_and_session(
+            function, kind):
         return False
     if not class_name[0].islower():
         return True
     names = [arg.arg for arg in function.args.posonlyargs + function.args.args] if function is not None else []
-    if len(names) < 2 or not re.search("db|session|^_", names[1]):
+    if len(names) < 2 or not _SESSION_NAME.search(names[1]):
         return False
     if kind != "check":
         return True
@@ -745,9 +749,11 @@ def generate_modular_api(
         name=model.name, invariants=invariants, computed=computed, functions=functions,
         more_ocl_helpers=needs_more_helpers(invariants + computed),
         link_limits=_link_limits(model, renamed, assoc_by_association)))
-    # database_update.py: brings a database of an earlier model to this one when the app starts.
+    # database_update.py: brings a database of an earlier model to this one when the app starts. A model file lists in
+    # <model>.renames what 'besser model rename' renamed.
     write("database_update.py", _make_env().get_template("database_update.py.j2").render(
-        has_decimals=any(attribute.precision for cls in classes for attribute in cls.attributes)))
+        has_decimals=any(attribute.precision for cls in classes for attribute in cls.attributes),
+        renames=[(repr(str(old)), repr(str(new))) for old, new in getattr(given_model, "renames", [])]))
 
     if accounts:
         # The same file for every model: it has its own tables and reads no class.
@@ -843,6 +849,7 @@ def generate_modular_api(
         launcher=launcher,
         computed=computed,
         nearest_function=inspect.getsource(nearest_function) if functions else "",
+        session_name=_SESSION_NAME.pattern,
         listener_names=inspect.getsource(listener_names) if functions else "",
     )
     write("main_api.py", names.resolve(main_api_code))

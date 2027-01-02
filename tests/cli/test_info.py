@@ -151,7 +151,7 @@ def test_each_screen_says_the_class_and_the_columns_of_its_tables(besser):
         "    screen Books, /Books: Book table book_table (title, pages)",
     ]
     screens = besser("info", "model.py", "--json").json["models"][1]["screens"]
-    assert screens[1] == {"name": "Books", "route": "/Books", "main": False, "opens": [],
+    assert screens[1] == {"name": "Books", "page": "Books", "route": "/Books", "main": False, "opens": [],
                           "cards": [], "charts": [], "menu": False, "links": [],
                           "tables": [{"name": "book_table", "class": "Book", "columns": ["title", "pages"]}]}
 

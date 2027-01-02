@@ -83,6 +83,17 @@ Options
    generated code is right, also when a database you already have is out of date; see
    :ref:`below <run-old-database>`.
 
+   Where Docker is missing or not running, the check of a ``web_app`` starts its ``backend`` and then its ``frontend``
+   without it, as ``besser run web_app/backend --check`` does; the frontend is also built, as its Docker image does. The
+   containers are not checked then, which a warning says. It needs Node.js and the backend's packages (``--install``).
+
+   .. code-block:: console
+
+      $ besser run --check
+      OK without Docker: the FastAPI backend answers at http://localhost:8000/docs (2 s)
+      OK without Docker: the React app answers at http://localhost:3000/ (1 s)
+      warning: the web app needs Docker, and 'docker' is not on the PATH; so the backend and the frontend were checked without it, each on its own
+
    With Docker the application runs in a Compose project of its own, whose containers, volumes and built images
    are removed; downloaded base images, what the containers write in other folders mounted from the output, and
    ``external`` volumes stay. A containerized ``django`` runs from a temporary copy, without your database and
@@ -166,7 +177,7 @@ After a model change
 ``besser run`` starts on the database of the earlier runs:
 
 - ``backend``: the application changes the tables when it starts and keeps the rows. When they do not fit the model,
-  as after a rename, it stops with exit status 1 and says what to do: :doc:`migrate` changes an SQLite database and
+  as after a rename by hand, it stops with exit status 1 and says what to do: :doc:`migrate` changes an SQLite database and
   keeps its rows. Without the ``alembic`` package it can start on tables it did not change, and requests on a class that
   changed can answer 500. A warning names the file then:
 

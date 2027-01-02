@@ -825,7 +825,8 @@ backend's ``extensions.py`` (see :doc:`backend`); in a ``WebAppGenerator`` outpu
      Book: [{ label: "Archive", onClick: (row) => archive(row.id) }],
    };
 
-   // By page name (its file in src/pages): content added at the end of the page
+   // By page name (its file in src/pages): content under the menu, above the page's own, and at the end of the page
+   export const pageTops: Extensions["pageTops"] = { Books: <p>Closed on Monday</p> };
    export const pageSections: Extensions["pageSections"] = { Books: <p>Updated daily</p> };
 
 ``src/extensions.runtime.tsx`` (generated) declares the ``Extensions`` type and reads the file with
@@ -835,7 +836,8 @@ with ``Extensions["..."]`` as above: that is what lets ``tsc --noEmit`` check it
 
 A column is shown after the model's and is never edited or sent; ``menuLinks`` appear in a ``Menu`` of
 the GUI model, or in a navigation bar or list that holds only links, after its own items (``to`` is a route of the app or a full URL); the key of
-``pageSections`` is the name of the page's file in ``src/pages``. A page of yours is shown without the
+``pageTops`` and ``pageSections`` is the name of the page's file in ``src/pages``, made from its title: ``besser info`` shows it
+where the screen has another name (``screen Insights (page NumbersOfTheShop)``). A page of yours is shown without the
 generated menu. Hand-written code that fails does not take the generated pages down: a page or a section
 that throws shows a message in its place, a column whose ``render`` throws shows ``!`` in that cell, and
 an export of the wrong shape is ignored. Each is reported in the browser's console.
@@ -845,6 +847,8 @@ an export of the wrong shape is ignored. Each is reported in the browser's conso
    Projects generated before this file existed had their custom UI in edited pages. Their next
    ``regenerate`` rewrites the first line of every frontend file (it now names this file) and the last
    line of every page: an edit on one of those two lines is reported as a conflict to resolve once.
+   A page edited where ``pageTops`` shows, before there was such a place, keeps the edit and does not get
+   it: once ``src/extensions.tsx`` uses ``pageTops``, generation names the line to add to that page.
    The search rules ``besser init`` writes (``.ignore``) do not list the file: Tailwind reads those
    rules when it looks for the classes the pages use.
 

@@ -26,6 +26,8 @@ from besser.utilities.three_way_merge import lf, same_text, with_endings_of
 
 AGENTS_FILENAME = "AGENTS.md"
 CLAUDE_FILENAME = "CLAUDE.md"
+# The user's code for the records of an earlier model, beside the extension_file of a backend (database_update.py runs it).
+OLD_RECORDS_FILENAME = "old_records.py"
 # ripgrep (and so Claude Code's Grep tool), fd and ag skip what it lists; git does not read it.
 IGNORE_FILENAME = ".ignore"
 # Claude Code reads CLAUDE.md, not AGENTS.md; this line imports the other file.
@@ -245,7 +247,7 @@ def ignore_block(generated: Sequence[GeneratedDir], before: str = "") -> str:
             for part in folder.extension_file.split("/")[:-1]:
                 prefix = f"{prefix}/{part}"
                 lines += [f"!{prefix}/", f"{prefix}/*"]
-            lines.append(f"!{root}/{folder.extension_file}")
+            lines += [f"!{prefix}/{name}" for name in (folder.extension_file.split("/")[-1], OLD_RECORDS_FILENAME)]
         # Not the frontend's file (frontend_extension_file): Tailwind reads this .ignore when it looks for
         # the classes the pages use, and a rule that reaches below the frontend's folder (as re-including
         # src/extensions.tsx needs) leaves the built app without its styles. The guide names the file.

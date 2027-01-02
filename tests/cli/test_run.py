@@ -850,9 +850,89 @@ def test_missing_tools_are_named(tmp_path, monkeypatch, capsys):
     message, started = error_of(capsys, str(tmp_path / "web")), (tmp_path / "web" / "start.py").as_posix()
     assert f"without Docker, 'python{'' if os.name == 'nt' else '3'} {started}' installs" in message
     assert "web/backend" not in message
-    assert "web/backend'" in error_of(capsys, str(tmp_path / "web"), "--check")  # start.py is no check
     message = error_of(capsys, str(tmp_path / "web"), "--port", "9000")
     assert "takes no --port" in message and "web/backend'" in message
+
+
+# 'npm' as far as the check of a frontend uses it: it logs its arguments, and 'run dev' serves the port.
+FAKE_NPM = '''\
+#!{python}
+import http.server, pathlib, sys
+with open({log!r}, "a") as log:
+    print(*sys.argv[1:3], file=log)
+if "build" in sys.argv and pathlib.Path("broken.txt").exists():
+    sys.exit("the page that does not build")
+if "dev" in sys.argv:
+    http.server.HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])),
+                           http.server.SimpleHTTPRequestHandler).serve_forever()
+'''
+
+
+@pytest.fixture
+def web(project, monkeypatch):
+    """A web app whose uvicorn and npm are stand-ins, on a computer without Docker; 'npm.log' has what npm ran."""
+    (project / "web").mkdir()
+    (project / "api").rename(project / "web" / "backend")
+    write(project / "web" / "docker-compose.yml", "services: {}\n")
+    write(project / "web" / "frontend" / "package.json", '{"scripts": {"dev": "vite", "build": "vite build"}}')
+    write(project / "bin" / "npm", FAKE_NPM.format(python=sys.executable, log=str(project / "npm.log")))
+    (project / "bin" / "npm").chmod(0o755)
+    monkeypatch.setenv("PATH", str(project / "bin"))
+    # The usual ports count as taken: tests that run side by side would both start on them.
+    monkeypatch.setattr(run_command, "_listens", lambda port: port in (3000, 8000))
+    return project / "web"
+
+
+@posix_only
+@pytest.mark.parametrize("docker", ["missing", "not running"])
+def test_a_check_of_a_web_app_without_docker_checks_both_parts(web, capsys, monkeypatch, docker):
+    # Before: exit status 2, "without Docker, run each part in a terminal of its own", and agents stopped checking.
+    if docker == "not running":
+        write(web.parent / "bin" / "docker", f'''\
+            #!{sys.executable}
+            import sys
+            print("{{}}") if "config" in sys.argv else sys.exit("no daemon")
+            ''')
+        (web.parent / "bin" / "docker").chmod(0o755)
+    result = run_json(capsys, "web", "--check")
+    assert result["exit_code"] == 0 and result["answered"], result
+    assert result["output_dir"] == "web" and result["app"] == "the web app"
+    assert result["other_addresses"][0].endswith("/docs")  # the backend's, beside the page to open
+    why = "which is not running: no daemon" if docker == "not running" else "and 'docker' is not on the PATH"
+    assert result["warnings"] == [f"the web app needs Docker, {why}; so the backend and the frontend were checked "
+                                  "without it, each on its own"]
+    assert (web.parent / "npm.log").read_text().splitlines() == ["install --no-fund", "run build", "run dev"]
+
+    assert main(["run", "web", "--check"]) == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert [line.split(" answers ")[0] for line in printed] == [
+        "OK without Docker: the FastAPI backend", "OK without Docker: the React app"]
+    monkeypatch.setenv("PATH", os.defpath)  # for 'ps'
+    assert_nothing_left(web / "backend")
+
+
+@posix_only
+@pytest.mark.parametrize("part, said", [("backend", "stopped by itself (exit status 3)"), ("frontend", "run build")])
+def test_a_check_without_docker_fails_with_the_part_that_fails(web, capsys, part, said):
+    write(web / part / {"backend": "crash.txt", "frontend": "broken.txt"}[part], "")
+    result = run_json(capsys, "web", "--check")
+    assert result["exit_code"] == 1
+    error, = result["errors"]
+    assert said in error
+    assert {"backend": "the reason it crashed", "frontend": "the page that does not build"}[part] in result["output_tail"]
+    assert main(["run", "web", "--check"]) == 1
+    assert ("OK without Docker: the " + {"backend": "React app", "frontend": "FastAPI backend"}[part]
+            in capsys.readouterr().out)  # the other part is checked too
+
+
+@posix_only
+def test_a_check_without_docker_names_a_tool_that_a_part_lacks(web, capsys):
+    (web.parent / "bin" / "npm").unlink()
+    result = run_json(capsys, "web", "--check")
+    assert result["exit_code"] == 2 and "the React app needs Node.js" in result["errors"][0]
+    assert error_of(capsys, "web", "--check", "--say", "Hello") == "--say is for an agent, and web holds the web app"
+    assert "takes no --port" in error_of(capsys, "web", "--check", "--port", "9000")
+    assert "without Docker, run each part" in error_of(capsys, "web")  # no check: as before
 
 
 # 'docker compose' as far as run uses it: it logs its arguments, and 'up' serves the published port.

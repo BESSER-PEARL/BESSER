@@ -1746,6 +1746,7 @@ def rename(editor: ModelEditor, path: str, new_name: str, keep_pages: bool = Fal
         summary += _relink(editor, old_name, new_name)
     if isinstance(element, Class):
         summary += _ends_named_after(editor, element, old_name, new_name)
+    _note_rename(editor, element, old_name, new_name)
 
     def check(model: DomainModel) -> str | None:
         try:
@@ -1755,6 +1756,28 @@ def rename(editor: ModelEditor, path: str, new_name: str, keep_pages: bool = Fal
         return None
 
     return Edited(editor.finish(), summary, check, editor.warnings, gui_check=filters_follow)
+
+
+def _note_rename(editor: ModelEditor, element: Any, old: str, new: str) -> None:
+    """Add the rename of a class, attribute or association end to the ``renames`` of the model: the generated backend
+    makes it in its database."""
+    association = editor.association_of(element) if isinstance(element, Property) else None
+    if association is not None and all(end.multiplicity.max > 1 for end in association.ends):
+        old = f"{association.name}.{old}"  # it has a table of its own
+    elif isinstance(element, Property) and (association is not None or isinstance(element.owner, Class)):
+        old = editor.describe(element)
+    elif not isinstance(element, Class):
+        return
+    item, renames = f"({_q(old)}, {_q(new)})", editor.collection(editor.model, "renames")
+    model = editor.src.assignment(editor.model_var)
+    if renames is not None:
+        editor.add_to_literal(renames, item)
+    elif model is not None:
+        editor.src.insert_after(model, f"# Earlier names, oldest first: the application renames them in its database too\n"
+                                       f"{editor.model_var}.renames = [{item}]\n")
+    else:
+        editor.warnings.append(f"the rename could not be noted in {editor.path.name}: 'besser migrate' makes it in a "
+                               "database")
 
 
 def _rename_in_filters(editor: ModelEditor, element: Any,
@@ -3450,15 +3473,15 @@ def _screen_name(title: str) -> str:
     return name
 
 
-def _new_screen(editor: ModelEditor, title: str, route: str | None,
-                retitle: bool = False, main: bool = False) -> tuple[Any, list[Screen], str, str, ast.AST]:
-    """What a new screen titled ``title`` needs: the GUI model, its screens, the new screen's name and
-    route (the one asked for, or its name in lower case), and the literal that lists the screens.
+def _new_screen(editor: ModelEditor, title: str, route: str | None, retitle: bool = False, main: bool = False,
+                name: str | None = None) -> tuple[Any, list[Screen], str, str, ast.AST]:
+    """What a new screen titled ``title`` needs: the GUI model, its screens, the new screen's name (after ``name``,
+    when it is given) and route (the one asked for, or its name in lower case), and the literal that lists the screens.
     ``retitle``: a route asked for and taken may be that of the screen whose title was meant to change.
     ``main``: the new screen was to be the main page, which the screen in its place may have been meant to be."""
     gui = _gui_model(editor)
     screens = _screens(gui)
-    name = _screen_name(title)
+    name = _screen_name(name or title)
     retitle = retitle and route is not None
     route = route or f"/{name.lower()}"
     if not _ROUTE.match(route):
@@ -3759,17 +3782,22 @@ def _set_rows(editor: ModelEditor, cls: Class, rows: int) -> Edited:
                   lambda model: None, editor.warnings, gui_check=gui_check)
 
 
-def add_page(editor: ModelEditor, title: str, route: str | None, main: bool, no_menu: bool = False) -> Edited:
+def add_page(editor: ModelEditor, title: str | None, route: str | None, main: bool, no_menu: bool = False,
+             heading: str | None = None) -> Edited:
+    """Add a page headed ``heading``, or else ``title``; the page is named after ``title`` when both are given."""
+    if not (title or heading):
+        raise EditError("a page needs a title; write: besser model add-page TITLE")
     menu = _first_menu(editor) if not no_menu else None
     if menu is not None:
-        return _followed_by(editor, menu, add_page, title, route, main)
-    _, screens, screen_name, route, literal = _new_screen(editor, title, route, retitle=True, main=main)
+        return _followed_by(editor, menu, add_page, title, route, main, False, heading)
+    name, title = title, heading or title
+    _, screens, screen_name, route, literal = _new_screen(editor, title, route, retitle=True, main=main, name=name)
     anchor = editor.src.top_statement(literal)
     base = _snake(screen_name)
-    screen_var, heading = editor.free_name(f"{base}_screen"), editor.free_name(f"{base}_heading")
+    screen_var, heading_var = editor.free_name(f"{base}_screen"), editor.free_name(f"{base}_heading")
     content = editor.free_name(f"{base}_page")
     shown, navigation, reached = _link_screen(editor, screens, anchor, screen_var, screen_name, title, route, main)
-    code = (_content_code(editor, content, title, [_heading_code(editor, heading, title)])
+    code = (_content_code(editor, content, title, [_heading_code(editor, heading_var, title)])
             + _screen_code(editor, screen_var, screen_name, title, route, main or not screens, [*shown, content]))
     editor.src.insert_before(anchor, code + navigation, separate=True)
     editor.add_to_literal(literal, screen_var)
@@ -3959,17 +3987,16 @@ def add_column(editor: ModelEditor, class_name: str, path: str, label: str | Non
                   if not any(getattr(column, "field", None) is own and not isinstance(column, LookupColumn)
                              for column in table.columns)]
         if not tables:
-            return Edited(editor.finish(), f"{class_name}.{path} is a column of its table already (no change)",
-                          lambda model: None)
-        names = _add_columns(editor, tables, [(own.name, _field_variables(editor, [own])[id(own)])])
-        return Edited(editor.finish(), f"added column {_label(own.name)} to table {', '.join(names)}",
+            return _label_column(editor, cls, path, label)
+        names = _add_columns(editor, tables, [(own.name, _field_variables(editor, [own])[id(own)])], label)
+        return Edited(editor.finish(), f"added column {label or _label(own.name)} to table {', '.join(names)}",
                       lambda model: None, editor.warnings)
     end, attribute = _linked_attribute(cls, path, "a column shows one object")
     tables = [table for table in editor.tables_of(cls) if not any(
         isinstance(column, LookupColumn) and column.path is end and column.field is attribute
         for column in table.columns) and not _is_page_of(table, end) and only in (None, editor.var_of(table))]
     if not tables and editor.tables_of(cls):
-        return _relabel_lookup(editor, cls, path, label)
+        return _label_column(editor, cls, path, label)
     if not tables:
         raise EditError(f"no table of {class_name} to add the column to: "
                         f"add its screen first (besser model add-screen {class_name})")
@@ -4005,7 +4032,7 @@ def _is_page_of(table: Table, end: Property) -> bool:
     return context is not None and context.opposite_end() is end
 
 
-def _relabel_lookup(editor: ModelEditor, cls: Class, path: str, label: str | None) -> Edited:
+def _label_column(editor: ModelEditor, cls: Class, path: str, label: str | None) -> Edited:
     """What ``add-column`` does where every table of ``cls`` shows ``path``: give the column the ``label`` asked for."""
     names = []
     for table in editor.tables_of(cls):
@@ -4366,13 +4393,15 @@ def _make_main_page(editor: ModelEditor, screen: Screen) -> None:
     editor.src.insert_after(editor.src.assignment(var), f"{var}.is_main_page = True\n")
 
 
-def _add_columns(editor: ModelEditor, tables: Sequence[Table], added: Sequence[tuple[str, str]]) -> list[str]:
-    """Add a column per new attribute (name, variable) to each of ``tables``; returns the names of those
-    that got them. A table whose columns the file does not write where a command can add to them (a
-    function builds it) keeps its columns: a warning gives the code to add by hand."""
+def _add_columns(editor: ModelEditor, tables: Sequence[Table], added: Sequence[tuple[str, str]],
+                 label: str | None = None) -> list[str]:
+    """Add a column per new attribute (name, variable), labelled after it without a ``label``, to each of ``tables``;
+    returns the names of those that got them. A table whose columns the file does not write where a command can add to
+    them (a function builds it) keeps its columns: a warning gives the code to add by hand."""
     done = []
     for table in tables:
-        columns = [f"{editor._gui('FieldColumn')}(label={_q(_label(name))}, field={var})" for name, var in added]
+        columns = [f"{editor._gui('FieldColumn')}(label={_q(label or _label(name))}, field={var})"
+                   for name, var in added]
         try:
             for (name, _), column in zip(added, columns):
                 editor.add(table, "columns", column,
@@ -4824,7 +4853,8 @@ DOMAIN_OPERATIONS: dict[str, tuple[str, Callable[..., Edited]]] = {
     "add-screen": ("add a screen with a table of a class to the GUI model: CLASS [--title TITLE] [--route /PATH] "
                    "[--rows N] [--where CONDITION] [--no-button] [--no-menu] [--no-related]",
                    add_screen),
-    "add-page": ("add a screen with a heading, for cards and charts: TITLE [--route /PATH] [--main] [--no-menu]",
+    "add-page": ("add a screen with a heading, for cards and charts: TITLE [--title TITLE] [--route /PATH] [--main] "
+                 "[--no-menu]",
                  add_page),
     "add-menu": ("add a menu with a link to every screen, on every screen", add_menu),
     "add-column": ("add a table column showing an attribute of a related object: CLASS END.ATTRIBUTE [--label LABEL]",

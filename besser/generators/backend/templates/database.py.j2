@@ -3,6 +3,9 @@ import os
 import logging
 import re
 import weakref
+{% if functions %}
+from types import SimpleNamespace
+{% endif %}
 from fastapi import Depends, HTTPException
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy import create_engine, event{% if invariants or link_limits or computed or functions %}, inspect as sa_inspect{% endif +%}
@@ -20,7 +23,7 @@ from itertools import groupby
 {% endif %}
 {% if invariants or computed or functions %}
 from sqlalchemy import select
-from sqlalchemy.orm import {% if computed %}Session, {% endif %}selectinload
+from sqlalchemy.orm import {% if computed %}Session, {% endif %}{% if functions %}object_session, {% endif %}selectinload
 {% endif %}
 {% if computed %}
 from sqlalchemy.exc import SQLAlchemyError
@@ -192,6 +195,7 @@ _HAS_RULE = {rule[:2] for rule in COMPUTED}
 {% if functions %}
 # check_X, before_delete_X and after_change_X of extensions.py, by name; main_api.py puts them here.
 FUNCTIONS = {}
+WITH_BEFORE = set()  # the names of the checks that also take the record as it was before the request
 {% endif %}
 _MOST_RUNS = 100  # of one function on one record in one commit; _compute has its own limit
 
@@ -199,7 +203,8 @@ _MOST_RUNS = 100  # of one function on one record in one commit; _compute has it
 def _notes(session):
     """What the session wrote since its last commit, and who has not been told yet."""
     return session.info.setdefault("notes", {
-        "written": {}, "moved": {}, "deleted": {}, "after_change": {}, "check": {}, "own": set(), "link_tables": {}})
+        "written": {}, "moved": {}, "deleted": {}, "after_change": {}, "check": {}, "own": set(), "link_tables": {}{% if functions %},
+        "before": {}{% endif %}})
 
 
 @event.listens_for(SessionLocal, "after_rollback")
@@ -242,6 +247,9 @@ def _note_deleted(session, flush_context, instances):
                     notes["moved"].setdefault((cls, name), []).extend(_linked_by(record, name))
 {% endif %}
 {% if functions %}
+            if WITH_BEFORE and (former := notes["before"].setdefault(record, {})) is not None:
+                for column in sa_inspect(record).mapper.column_attrs:
+                    former.setdefault(column.key, getattr(record, column.key))
             for link in sa_inspect(record).mapper.relationships:
                 if link.direction.name == "MANYTOONE":
                     getattr(record, link.key)  # loaded: after_change can still read it
@@ -257,11 +265,15 @@ def _note_written(session, flush_context):
     notes = _notes(session)
     written, own = dict.fromkeys(session.new), notes["own"]
     notes["own"] = set()
+{% if functions %}
+    notes["before"].update(dict.fromkeys(session.new))  # None: there was nothing before
+{% endif %}
     for record in session.dirty:
         if not session.is_modified(record):
             continue
         state = sa_inspect(record)
-        written[record] = {attribute.key for attribute in state.attrs if attribute.history.has_changes()}
+        stored = [*state.mapper.column_attrs, *state.mapper.relationships]  # others, as a concrete class has, keep no history
+        written[record] = {member.key for member in stored if state.attrs[member.key].history.has_changes()}
 {% if computed %}
         for link in state.mapper.relationships:
             if link.direction.name != "MANYTOONE" or len(link.local_columns) != 1:
@@ -447,7 +459,13 @@ def _compute(session, written, moved, wave, store=_store):
         records = [r for r in _reading(session, records, arrived, ways_back, steps) if _computes(cls, name, r)]
         _load(session, records, reads, steps)
         for record in records:
+{% if functions %}
+            former = getattr(record, name)
+{% endif %}
             if store(record, name, value, convert):
+{% if functions %}
+                _note_former(record, None, former, sa_inspect(record).attrs[name])
+{% endif %}
                 changed.setdefault(record, set()).add(name)
                 wave["values"].add((record, name))
     wave["rounds"] += 1
@@ -509,12 +527,82 @@ def _fill(session, cls, rules, newest_first=False, follow=False):
 {% if functions %}
 
 
+def _note_former(record, value, old, attribute):
+    """Keep the first value that the request replaces; a record that it creates has None instead of values."""
+    session = object_session(record)
+    if session is not None and sa_inspect(record).persistent:
+        former = _notes(session)["before"].setdefault(record, {})
+        if former is not None:
+            former.setdefault(attribute.key, old)
+
+
+@event.listens_for(SessionLocal, "before_flush")
+def _note_changed_lists(session, flush_context, instances):
+    """Keep what a list of values was before ``record.labels.append(...)``, which replaces nothing."""
+    for record in session.dirty if WITH_BEFORE else ():
+        state, former = sa_inspect(record), _notes(session)["before"].setdefault(record, {})
+        for column in state.mapper.column_attrs if former is not None else ():
+            if column.key not in former and state.attrs[column.key].history.has_changes():
+                keys = zip(state.mapper.primary_key, state.identity)
+                former[column.key] = session.scalar(
+                    select(getattr(state.mapper.class_, column.key)).where(*(key == value for key, value in keys)))
+
+
+def give_before(name):
+    """Give the check ``name`` the record as it was before the request, and keep the values that it needs for that."""
+    WITH_BEFORE.add(name)
+    classes = [Base]
+    for cls in classes:
+        classes.extend(cls.__subclasses__())
+        mapper = vars(cls).get("__mapper__")  # an abstract class without a table has none yet, and no records
+        for key in mapper.columns.keys() if mapper else ():
+            if attribute := getattr(cls, key, None):
+                event.listen(attribute, "set", _note_former, active_history=True)  # loads a value before it is replaced
+
+
+def _before(record, session):
+    """The attributes of ``record`` and its links to one record, as they were before the request; None when it is new."""
+    notes = _notes(session)["before"]
+    if notes.get(record, {}) is None:
+        return None
+
+    def was(one, key):
+        return notes[one][key] if key in notes.get(one, ()) else getattr(one, key)
+
+    mapper = sa_inspect(record).mapper
+    values = {column.key: was(record, column.key) for column in mapper.column_attrs}
+    for link in mapper.relationships:
+        if link.uselist:
+            continue
+        linked = getattr(record, link.key)
+        if link.direction.name == "MANYTOONE":
+            key = mapper.get_property_by_column(next(iter(link.local_columns))).key
+            if values[key] != getattr(record, key):
+                linked = None if values[key] is None else session.get(link.mapper.class_, values[key])
+        else:  # another record has the key: the linked one, or that of the association class between the two
+            own, near = link.synchronize_pairs[0]
+            holder, far = link.mapper, link.mapper.primary_key[0]
+            if link.secondary is not None:
+                holder = next(other for other in Base.registry.mappers if other.local_table is link.secondary)
+                far = link.secondary_synchronize_pairs[0][1]
+            own = values[mapper.get_property_by_column(own).key]
+            near, far = (holder.get_property_by_column(column).key for column in (near, far))
+            touched = [one for one in notes if isinstance(one, holder.class_)]
+            if former := [one for one in touched if notes[one] is not None and was(one, near) == own]:
+                linked = session.get(link.mapper.class_, was(former[0], far))
+            elif any(getattr(one, near) == own for one in touched):  # this request made the link
+                linked = None
+        values[link.key] = linked
+    return SimpleNamespace(**values)
+
+
 def _run(kind, record, session):
     """Run the functions of this kind for the class of ``record``, those of its parents first."""
     was_modified = session.is_modified(record)
     for cls in reversed(type(record).__mro__):
         if f"{kind}_{cls.__name__}" in FUNCTIONS:
-            FUNCTIONS[f"{kind}_{cls.__name__}"](record, session)
+            before = [_before(record, session)] if f"{kind}_{cls.__name__}" in WITH_BEFORE else []
+            FUNCTIONS[f"{kind}_{cls.__name__}"](record, session, *before)
     if session.is_modified(record) and not was_modified:  # what it sets on its own record does not run it again
         _notes(session)["own"].add(record)
 

@@ -30,6 +30,7 @@ from besser.cli import schema as schema_module
 from besser.cli.agent_text import lost_in
 from besser.cli.agent_files import (
     AGENTS_FILENAME,
+    OLD_RECORDS_FILENAME,
     GeneratedDir,
     guide_for,
     guide_topic,
@@ -2143,8 +2144,8 @@ def regenerate(generator_id: str, model_path: str, output_dir: str, options: Opt
 
 def _stale_databases(changed: Sequence[str]) -> list[str]:
     """A warning per SQLite file left beside a backend whose tables just changed. The generated app changes it at its
-    next start and keeps the rows, or does not start when they do not fit the model, as after a rename; the tests use a
-    database of their own and stay green."""
+    next start and keeps the rows, or does not start when they do not fit the model, as after a rename by hand; the
+    tests use a database of their own and stay green."""
     warnings = []
     for path in changed:
         if Path(path).name == "sql_alchemy.py":
@@ -2152,7 +2153,7 @@ def _stale_databases(changed: Sequence[str]) -> list[str]:
             if stale:
                 warnings.append(f"the tables changed and {', '.join(stale)} still has the earlier ones: at its next "
                                 "start the backend changes it and keeps its rows, or stops and says why; after a "
-                                "rename, 'besser migrate' keeps its rows")
+                                "rename by hand, 'besser migrate' keeps its rows")
     return warnings
 
 
@@ -2957,6 +2958,14 @@ _PYTEST_ERROR_LINE = re.compile(r"^E( |$)")
 # cause is the block under this header.
 _PYTEST_NOT_COLLECTED = re.compile(r"^_+ ERROR collecting .* _+$")
 _PYTEST_NEXT_BLOCK = re.compile(r"^(={3,}|_{3,}|!{3,}) ")
+# The header of a failing test in pytest's report, and what ends the part with its traceback. The line between two
+# frames of a traceback ('_ _ _') is no header.
+_PYTEST_TEST = re.compile(r"^_+ (?!_ )(.+?) _+$")
+_PYTEST_TEST_END = re.compile(r"^(={3,} .* ={3,}|-{3,} Captured .* -{3,})$")
+# Between the tracebacks of chained exceptions: the last one is that of what the test raised.
+_PYTEST_CHAINED = re.compile(r"^(During handling of the above exception|The above exception was the direct cause)")
+# Of how many failing tests 'apply' prints the cause, in how many of pytest's error lines, and how wide.
+_CAUSES, _CAUSE_LINES, _CAUSE_WIDTH = 3, 3, 200
 # How much of those error lines 'apply' prints: the first error or two, not every traceback.
 _ERROR_LINES_BYTES = 600
 # A test that fails or errors in pytest's short summary: 'FAILED path::test - reason', 'ERROR path'.
@@ -2989,16 +2998,42 @@ def _pytest_summary_start(output: list[str]) -> int | None:
     return next((index for index, line in enumerate(output) if _PYTEST_SUMMARY.match(line.strip())), None)
 
 
+def _causes(output: list[str]) -> list[str]:
+    """Why the first ``_CAUSES`` tests failed that pytest reports: under the name of each, the line of the test, the
+    line that raised when that is another one (with ``--tb=short`` only this one), and what it raised."""
+    headers = [index for index, line in enumerate(output) if _PYTEST_TEST.match(line)]
+    causes: list[list[str]] = []
+    for start, end in zip(headers, [*headers[1:], len(output)]):
+        failing, raised, previous = [], [], ""
+        for line in itertools.takewhile(lambda line: not _PYTEST_TEST_END.match(line), output[start + 1:end]):
+            if _PYTEST_CHAINED.match(line):
+                failing, raised = [], []
+            elif _PYTEST_ERROR_LINE.match(line):
+                failing = failing or [f">   {previous.strip()}"]
+                raised += [line] if line[1:].strip() else []
+            elif line.startswith(">"):
+                failing.append(line)
+            elif line.strip(" ^~"):
+                previous = line
+        if raised:
+            shown = [*dict.fromkeys([failing[0], failing[-1]]), *raised[:_CAUSE_LINES]]
+            causes.append([f"{_PYTEST_TEST.match(output[start])[1]}:",
+                           *(line if len(line) <= _CAUSE_WIDTH else f"{line[:_CAUSE_WIDTH]}..." for line in shown)])
+    return list(itertools.chain(*causes[:_CAUSES]))
+
+
 def _failing_lines(output: list[str]) -> list[str]:
     """What to print of the output of tests that fail: pytest's short summary (one line per failing test
-    and the counts), after its first error lines when it names an error (a module that does not import:
-    the summary line has no cause), or the lines that name a failure and the last line, or else the end
+    and the counts), after the causes of the first ones, or after its first error lines when a module could not be
+    collected (the summary line has no cause), or the lines that name a failure and the last line, or else the end
     of the output."""
     start = _pytest_summary_start(output)
     if start is not None:
         summary = output[start + 1:]
         errored = any(line.startswith("ERROR ") for line in summary)
-        return [*(_error_lines(output[:start]) if errored else []), *summary]
+        uncollected = any(_PYTEST_NOT_COLLECTED.match(line) for line in output[:start])
+        causes = [] if uncollected else _causes(output[:start])
+        return [*(causes or (_error_lines(output[:start]) if errored else [])), *summary]
     failures = []
     for index, line in enumerate(output):
         if _FAILURE_LINE.match(line.strip()):
@@ -3395,6 +3430,7 @@ def _left_behind(model_path: Path, operations: Sequence[Operation], model: Domai
         files += [Path(folder, name) for name in entries if name.endswith(_CODE_SUFFIXES)]
     warnings = []
     for path, name, is_type in names:
+        once: dict[str, list[str]] = {}  # the line numbers of each OLD_RECORDS_FILENAME
         pattern = _tied_pattern(path, model, generated.values())
         owner = None if is_type else _owner_pattern(path, model)
         found = []
@@ -3408,6 +3444,11 @@ def _left_behind(model_path: Path, operations: Sequence[Operation], model: Domai
                 if _is_other_model(text, model_path.stem):
                     continue
                 where = file.relative_to(root).as_posix()
+                if file.name == OLD_RECORDS_FILENAME:
+                    lines = [str(number) for number, line in enumerate(text.splitlines(), 1) if pattern.search(line)]
+                    if lines:
+                        once[where] = lines
+                    continue
                 for number, line in enumerate(text.splitlines(), 1):
                     if line not in written and pattern.search(line):
                         shown = f"{where}:{number}: {_cut(line.strip())}"
@@ -3429,6 +3470,10 @@ def _left_behind(model_path: Path, operations: Sequence[Operation], model: Domai
             others = f" and {len(counts) - _MAX_UNCERTAIN} more files" if len(counts) > _MAX_UNCERTAIN else ""
             warnings.append(f"{len(uncertain)} {'more ' if found else ''}hand-written lines have the word '{name}' but "
                             f"do not name {path.split('.')[0]}, so they may be about something else: {in_files}{others}")
+        # Not with the lines to change: the file runs once for each content.
+        warnings += [f"{where} has the word '{name}' too, on line {', '.join(lines)}. If it has run, leave it as it is or "
+                     "remove it: changed, it runs again on records that it has converted. Change it only if it has not "
+                     "run yet" for where, lines in once.items()]
     return warnings
 
 

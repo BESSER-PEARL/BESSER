@@ -11,7 +11,7 @@ MIN_LINKS = 3
 """Fewer links fit a phone."""
 
 _MENU_CLASSES = {"ds-nav", "assistant-nav-header"}
-_NO_MENU_TAGS = {"main", "footer", "details", "article"}
+NO_MENU_TAGS = {"main", "footer", "details", "article"}
 _BRAND = ("brand", "logo")
 
 _Node = Dict[str, Any]
@@ -27,6 +27,10 @@ def _classes(node: _Node) -> List[str]:
 
 def _is_link(node: _Node) -> bool:
     return _tag(node) == "a" or node.get("type") in ("link", "link-button")
+
+
+def is_menu(node: _Node) -> bool:
+    return node.get("type") == "menu" or _tag(node) == "nav" or not _MENU_CLASSES.isdisjoint(_classes(node))
 
 
 def _parts(node: _Node) -> List[_Node]:
@@ -78,11 +82,11 @@ def add_menu_buttons(components: List[_Node], header: List[_Node] = ()) -> None:
     """Put a ``menu-button`` before the links of every menu of a serialized page. ``header`` are the elements from a page
     header to the one that holds ``components``: the button stands beside what the header shows before the menu."""
     for node in list(components):
-        if _tag(node) in _NO_MENU_TAGS or any("footer" in name for name in _classes(node)):
+        if _tag(node) in NO_MENU_TAGS or any("footer" in name for name in _classes(node)):
             continue
         if node.get("type") == "menu":
             node["menu_button"] = len(node.get("items") or []) >= MIN_LINKS
-        elif _tag(node) == "nav" or not _MENU_CLASSES.isdisjoint(_classes(node)):
+        elif is_menu(node):
             _add_button(node, list(header))
         else:
             add_menu_buttons(node.get("children") or [], [*header, node] if header or _tag(node) == "header" else ())

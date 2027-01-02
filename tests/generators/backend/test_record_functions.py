@@ -6,8 +6,8 @@ import textwrap
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, Constraint, DomainModel, Enumeration, EnumerationLiteral, FloatType, Generalization, IntegerType,
-    Multiplicity, Property, StringType,
+    AssociationClass, BinaryAssociation, Class, Constraint, DomainModel, Enumeration, EnumerationLiteral, FloatType,
+    Generalization, IntegerType, Multiplicity, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
 from besser.generators.backend.api_generator import functions_not_run, rules_without_class
@@ -375,3 +375,245 @@ def test_a_rule_that_is_only_imported_with_a_star_or_assigned_runs(run, tmp_path
     (tmp_path / "money.py").write_text("from fastapi import HTTPException\n\n\ndef check_Line(line, db):\n"
                                        "    raise HTTPException(422, 'never')\n", encoding="utf-8")
     assert run('print(json.dumps(send("POST", "/line/", {"amount": 1, "invoice": 1})))', extensions) == 422
+
+
+BEFORE = """
+    from fastapi import Depends
+    from database import get_db
+    from sql_alchemy import Customer, Invoice, Line
+
+    seen = []
+
+
+    def note(name, record, before):
+        was = before and {key: getattr(value, "id", getattr(value, "name", value)) for key, value in vars(before).items()}
+        seen.append([name, record.id, was])
+
+
+    def check_Invoice(invoice, db, before):
+        note("Invoice", invoice, before)
+
+
+    def check_Line(line, db, before):
+        note("Line", line, before)
+
+
+    def after_change_Line(line, db):
+        if line.amount == 50:
+            line.amount = 51
+
+
+    def setup(app):
+        @app.post("/own/")
+        def own(db=Depends(get_db)):
+            line = db.get(Line, 1)
+            db.commit()
+            line.amount = 7  # the commit made the session forget the old amount
+            db.flush()
+            line.invoice = db.get(Invoice, 2)
+            db.add(Line(amount=1, invoice_id=2))
+            db.commit()
+"""
+SEEN = """
+    def seen(*request):
+        main_api.extensions.seen.clear()
+        status = send(*request)
+        return [status, *sorted(main_api.extensions.seen, key=lambda one: one[:2])]
+"""
+
+
+def test_a_check_with_a_third_parameter_gets_the_record_as_it_was(run):
+    found = run(textwrap.dedent(SEEN) + textwrap.dedent("""
+        found = [seen("POST", "/line/", {"amount": 5, "invoice": 1}),
+                 seen("POST", "/line/bulk/", [{"amount": 50, "invoice": 1}, {"amount": 2, "invoice": 1}]),
+                 seen("PUT", "/line/1/", {"amount": 50, "invoice": 2}),
+                 seen("PUT", "/invoice/1/", {"status": "PAID", "lines": [1, 2, 3]}),
+                 seen("POST", "/own/")]
+        print(json.dumps(found))
+    """), BEFORE)
+
+    def line(amount, invoice):
+        return {"amount": amount, "invoice_id": invoice, "invoice": invoice, "type_spec": "line"}
+
+    new, bulk, changed, listed, own = found
+    assert new == [200, ["Line", 1, None]]
+    assert bulk == [200, ["Line", 2, None], ["Line", 3, None]]
+    assert changed == [200, ["Line", 1, {"id": 1, **line(5, 1)}]]
+    invoice = {"id": 1, "status": "OPEN", "customer_id": 1, "customer": 1, "total": 0, "changes": 0}
+    assert listed == [200, ["Invoice", 1, invoice], ["Line", 1, {"id": 1, **line(51, 2)}]]
+    assert own == [200, ["Line", 1, {"id": 1, **line(51, 1)}], ["Line", 4, None]]
+
+
+def test_a_check_sees_a_refused_step_and_the_record_stays(run):
+    found = run("""
+        found = [send("PUT", "/invoice/1/", {"status": "PAID"}), send("PUT", "/invoice/1/", {"status": "OPEN"}),
+                 send("POST", "/invoice/", {"status": "PAID"})]
+        print(json.dumps([found, column("invoice", "status"), column("line", "amount"),
+                          send("POST", "/line/", {"amount": 1, "invoice": 1})]))
+    """, """
+        from fastapi import HTTPException
+        from sql_alchemy import Status
+
+
+        def check_Invoice(invoice, db, before):
+            if before and before.status is Status.PAID and invoice.status is not Status.PAID:
+                raise HTTPException(422, "a paid invoice stays paid")
+
+
+        def check_Line(line, db, most=100):  # its own default, as before there was a third parameter
+            if line.amount > most:
+                raise HTTPException(422, "too much")
+    """)
+
+    assert found == [[200, 422, 200], ["PAID", "OPEN", "PAID"], [], 200]
+
+
+def test_before_has_links_that_another_record_keeps_lists_and_computed_values(run_generated_backend, tmp_path):
+    def one(name, near, near_type, far, far_type):
+        return BinaryAssociation(name, {Property(near, near_type, multiplicity=Multiplicity(0, 1)),
+                                        Property(far, far_type, multiplicity=Multiplicity(0, 1))})
+
+    person = Class("Person", {Property("name", StringType), Property("double", IntegerType, is_derived=True),
+                              Property("size", IntegerType), Property("labels", StringType, multiplicity=Multiplicity(0, "*"))})
+    desk, badge = Class("Desk", {Property("code", StringType)}), Class("Badge", {Property("no", IntegerType)})
+    sits = BinaryAssociation("sits", {Property("people", person, multiplicity=Multiplicity(0, "*")),
+                                      Property("desk", desk, multiplicity=Multiplicity(0, 1))})
+    model = DomainModel("Office", types={person, desk, badge, AssociationClass("Seat", set(), sits)},
+                        associations={sits, one("wears", "wearer", person, "badge", badge),
+                                      one("follows", "next", person, "previous", person)},
+                        constraints={Constraint("twice", person, "context Person inv twice: self.double = self.size * 2", "OCL")})
+    (tmp_path / "extensions.py").write_text(textwrap.dedent("""
+        from fastapi import Depends
+        from database import get_db
+        from sql_alchemy import Badge, Person, Seat
+
+        seen = []
+
+
+        def check_Person(person, db, before):
+            seen.append([person.id, before and [before.size, before.double, list(before.labels),
+                         *(link and link.id for link in (before.desk, before.badge, before.next, before.previous))]])
+
+
+        def setup(app):
+            @app.post("/own/")
+            def own(db=Depends(get_db)):
+                person = db.get(Person, 1)
+                person.labels.append("c")
+                db.delete(person.seats[0])
+                db.get(Badge, 1).wearer = None
+                db.flush()
+                db.add(Seat(people_id=1, desk_id=2))
+                db.get(Badge, 2).wearer_id = 1
+                db.commit()
+    """), encoding="utf-8")
+
+    found = run_generated_backend(model, """
+        def seen(*request):
+            main_api.extensions.seen.clear()
+            answer = client.request(*request[:2], json=request[2] if request[2:] else None)
+            assert answer.status_code == 200, answer.text
+            return sorted(main_api.extensions.seen)
+
+        for code in "ab":
+            seen("POST", "/desk/", {"code": code})
+            seen("POST", "/badge/", {"no": 1})
+        found = [seen("POST", "/person/", {"name": "x", "size": size}) for size in (1, 2)]
+        found.append(seen("PUT", "/person/1/", {"name": "x", "size": 3, "labels": ["a"], "desk": 1, "next": 2}))
+        seen("PUT", "/badge/1/", {"no": 1, "wearer": 1})
+        found.append(seen("PUT", "/person/1/", {"name": "x", "size": 4, "labels": ["a", "b"]}))
+        found += [seen("POST", "/own/"), seen("PUT", "/person/1/", {"name": "x", "size": 4})]
+        print(json.dumps(found))
+    """)
+
+    nothing = [None] * 4
+    assert found[:2] == [[[1, None]], [[2, None]]]
+    assert found[2] == [[1, [1, 2, [], *nothing]], [2, [2, 4, [], *nothing]]]
+    linked = [1, 1, 2, None]
+    assert found[3] == [[1, [3, 6, ["a"], *linked]]]
+    assert found[4] == [[1, [4, 8, ["a", "b"], *linked]]]
+    assert found[5] == [[1, [4, 8, ["a", "b", "c"], 2, 2, 2, None]]]
+
+
+def test_a_check_with_three_parameters_counts_as_a_rule(run, caplog):
+    with caplog.at_level(logging.WARNING):
+        run("print(json.dumps(1))", """
+            def check_invoices(invoice, db, before):
+                pass
+
+
+            def check_Bill(bill, db, before):
+                pass
+
+
+            def check_IBAN(text, country, strict):
+                pass
+        """)
+
+    assert "extensions.py: check_invoices is not run by its name. Is it meant to be check_Invoice?" in caplog.text
+    assert "check_Bill is not run, as the model has no class Bill" in caplog.text
+    assert "IBAN" not in caplog.text
+
+
+@pytest.mark.parametrize("third", ["", ", before"])
+def test_rules_run_beside_an_abstract_class_without_an_association(run_generated_backend, tmp_path, third):
+    """Such a class has no table: SQLAlchemy maps it late, and its subclasses inherit a member that they do not store."""
+    document = Class("Document", {Property("title", StringType)}, is_abstract=True)
+    order, memo = Class("Order", {Property("total", IntegerType)}), Class("Memo", {Property("text", StringType)})
+    model = DomainModel("Papers", types={document, order, memo},
+                        generalizations={Generalization(document, order), Generalization(document, memo)})
+    (tmp_path / "extensions.py").write_text(textwrap.dedent(f"""
+        from fastapi import HTTPException
+
+        seen = []
+
+
+        def check_Document(document, db{third}):
+            seen.append([document.title, {"before and vars(before)" if third else "None"}])
+
+
+        def check_Order(order, db{third}):
+            if order.total < {"(before.total if before else 0)" if third else "0"}:
+                raise HTTPException(422, "too small")
+    """), encoding="utf-8")
+
+    found = run_generated_backend(model, """
+        def send(method, path, body):
+            return client.request(method, path, json=body).status_code
+
+        found = [send("POST", "/order/", {"title": "a", "total": 5}), send("PUT", "/order/1/", {"title": "b", "total": 9}),
+                 send("PUT", "/order/1/", {"title": "c", "total": -1}), send("POST", "/memo/", {"title": "m", "text": "x"}),
+                 send("PUT", "/memo/1/", {"title": "n", "text": "y"})]
+        print(json.dumps([found, main_api.extensions.seen]))
+    """)
+
+    def was(**values):
+        return {"id": 1, **values} if third else None
+
+    assert found == [[200, 200, 422, 200, 200], [
+        ["a", None], ["b", was(title="a", total=5)], ["c", was(title="b", total=9)],
+        ["m", None], ["n", was(title="m", text="x")]]]
+
+
+def test_a_function_with_three_other_parameters_is_left_alone(run):
+    found = run("""
+        print(json.dumps([send("POST", "/line/", {"amount": 1, "invoice": 1}), sorted(main_api.database_module.FUNCTIONS),
+                          send("PUT", "/customer/1/", {"name": "bob"}), send("POST", "/tag/", {"name": "x"})]))
+    """, """
+        from fastapi import HTTPException
+
+
+        def check_Line(line, invoices, discount):
+            return sum(invoice.total for invoice in invoices) * discount
+
+
+        def check_Customer(customer, country, before):
+            return country.code
+
+
+        def check_Tag(tag, session, old):
+            if old is None:
+                raise HTTPException(422, "no new tags")
+    """)
+
+    assert found == [200, ["check_Tag"], 200, 422]

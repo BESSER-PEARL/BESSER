@@ -75,7 +75,7 @@ def test_the_file_is_named_where_an_agent_looks(frontend, besser, tmp_path):
     # reads .ignore when it looks for the classes the pages use, and such a rule left the built app
     # without any of them (while the type-check and the build still passed).
     ignore = (tmp_path / ".ignore").read_text(encoding="utf-8").splitlines()
-    assert "!/web_app/backend/extensions.py" in ignore
+    assert "!/web_app/backend/extensions.py" in ignore and "!/web_app/backend/old_records.py" in ignore
     assert not [line for line in ignore if "frontend" in line]
 
 

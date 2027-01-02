@@ -430,7 +430,11 @@ reading a trace and wondering why a run did what it did.
        their symbols) and its backend routes to counts per path group, and
        cuts the relationship write catalog to the request shapes, each only
        where that is shorter; ``search_in_files`` and ``list_files`` show the
-       rest. Other windows get the prompt byte for byte unchanged.
+       rest. Every other window gets short lists too: file names per directory with the
+       property lists of components, routes per path group with their file and mount, and, in
+       place of the relationship write catalog, how to list the write routes a rule must
+       cover. A route whose mount the code does not show for sure stays listed by its path,
+       and the catalog stays while that is a write route.
        When less than 4,096 tokens would remain
        for the reply, the request is not sent. Customization then stops with
        the ``context_window`` stop reason, naming the window, the size of the

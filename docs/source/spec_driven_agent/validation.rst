@@ -1598,7 +1598,9 @@ file text. The parts that are fixed for the
 run (the original specification, the inspection handoff, the domain model and the
 requirements ledger) form the system prompt, identical in every repair round so
 the provider can serve it from its prompt cache; each round's message carries the
-files, the blockers and the excerpts. The action handlers and the relationship
+files, the blockers and the excerpts. The tools are those of the Phase 2 loop, unchanged,
+so the provider can serve them from its cache; where cached input costs no less, an
+attempt with limited files declares ``needed_for`` on the write tools instead. The action handlers and the relationship
 mutation coverage are sent only when a blocker concerns behaviour, not for a round
 whose blockers are all syntax, import, lint, compiler or dependency errors. The
 prompt lists at most 30 blockers in repair order, counts the rest by kind, cuts a

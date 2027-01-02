@@ -9,14 +9,19 @@ import ast
 import json
 import logging
 import os
+import posixpath
 import re
 import tempfile
 from collections import Counter
+from pathlib import Path
 from typing import Any
 
+from besser.generators.registry import agent_tools
 from besser.spec_driven_agent.validation.contract_checks import build_data_contract
 from besser.spec_driven_agent.execution.process import COMMAND_OUTPUT_DIR
-from besser.spec_driven_agent.planning.mutation_inventory import build_mutation_manifest
+from besser.spec_driven_agent.planning.mutation_inventory import (
+    build_mutation_manifest, include_prefixes, router_bindings, source_files,
+)
 from besser.spec_driven_agent.model_serializer import (
     serialize_agent_model,
     serialize_bpmn_model,
@@ -47,6 +52,26 @@ logger = logging.getLogger(__name__)
 
 # Without a decided target a run needs a frontend when the scaffold has one.
 _FRONTEND_FILE_RE = re.compile(r"\.(?:jsx?|tsx?|html|vue|svelte)\b|package\.json")
+
+# The pages of a generated frontend in ``build_inventory``'s text, whose file list may be cut or recapped.
+_GENERATED_PAGES_RE = re.compile(
+    rf"^Generator `(?:{'|'.join(tool.name for tool in agent_tools() if 'gui_model' in tool.inputs)})` produced "
+    r".*^(?:  - \S+/(?:pages|templates)/|Frontend pages: )", re.M | re.S)
+
+# Rule 15 once a generator wrote the frontend: what a page or form added to it needs.
+_GENERATED_FRONTEND_RULE = """\
+15. **The frontend is generated: extend it, never rebuild it.** A page or form you
+    add looks like the generated ones, has a working route and a menu link, and:
+    - One control per writable field of the create request, typed by the field,
+      never raw text or JSON for all: number (sent as a number), checkbox,
+      `date`, `datetime-local`, `email`, a `<select>` of an enum's literals or of
+      the records a reference can point to, sending the chosen id.
+    - Submit saves through the backend, then refreshes the list or goes back.
+      Create makes a new record; only an existing record's id is updated.
+    - Loading, empty and error states are shown.
+    - A field that becomes server-owned loses its controls and client
+      validation in every form, not its read-only display.
+"""
 
 
 def _target_rule(target: Target) -> str:
@@ -92,7 +117,29 @@ INVENTORY_RECAP_NOTE = (
     "issues name keep their top-level symbols with line numbers. list_files and search_in_files show "
     "the rest."
 )
-_INVENTORY_FILE_LINE = re.compile(r"^  - (?P<path>\S.*?) \([\d,]+ bytes\)(?::.*)?$")
+# The short lists of every other window: closes the route counts (``build_endpoint_manifest(short=True)``).
+ENDPOINT_SHORT_NOTE = (
+    "  Routes are counted per path group. Before you call or test a group's routes, list them: "
+    "search_in_files with pattern `@.*\\.(get|post|put|patch|delete)\\(|prefix=` and the group's file as path "
+    "(context_lines 1 where a route's path is on the next line). A served path is the group's mount, if any, the "
+    "router's prefix, then the path shown; keep a trailing slash."
+)
+# In place of the relationship write catalog (``build_mutation_manifest``) in that section.
+WRITE_ROUTES_NOTE = (
+    "A rule must hold on every route that writes its records or their links: those of its class, its subclasses "
+    "and each class linked to it, bulk and delete included. List them all: search_in_files with "
+    "file_glob `*.py` and pattern `@.*\\.(post|put|patch|delete|api_route)\\(`. If truncated, call it "
+    "per method, then per half of the files (file_glob `[a-l]*.py`, `[!a-l]*.py`). "
+    "Test valid, boundary and refused cases on them with test_api: after a "
+    "refusal nothing is saved, links included; after moving a link the totals on both sides are right."
+)
+# Heads the file list (``recap_inventory(short=True)``).
+INVENTORY_SHORT_NOTE = (
+    "Files per directory; those the checklist or the issues name keep their symbols with line numbers. "
+    "search_in_files finds the rest: pattern `(class|def|const|function|type|interface|enum) <name>` for a symbol, "
+    "pattern `^(class|def|async def|export) ` with a file or directory as path for all of its symbols."
+)
+_INVENTORY_FILE_LINE = re.compile(r"^  - (?P<path>\S.*?) \([\d,]+ bytes\)(?::.*?(?P<cards>\w+\{.*)?)?$")
 # File names listed per directory in a recapped inventory.
 _RECAP_NAMES_PER_DIRECTORY = 30
 # In place of the runtime runbook in a modify run whose tasks are all frontend work.
@@ -210,6 +257,7 @@ def build_system_prompt(
             The orchestrator also builds ``endpoint_manifest`` with
             ``recap=True``. Set only on a known served window whose history
             budget beside the whole prefix is small.
+            Other windows get the short lists (``short=True`` of both).
 
     Returns:
         The full system prompt string.
@@ -398,11 +446,10 @@ def build_system_prompt(
 
     # Build inventory section
     inventory_section = ""
-    if inventory and recap_sections:
+    if inventory:
         inventory = recap_inventory(inventory, "\n".join(
             [task.get("text", "") if isinstance(task, dict) else str(task) for task in gap_tasks or []]
-            + [str(issue) for issue in scoped_issues or []]))
-    if inventory:
+            + [str(issue) for issue in scoped_issues or []]), short=not recap_sections)
         inventory_section = f"\n## What was already generated\n\n{inventory}\n"
 
     # Exact backend endpoint manifest — removes the frontend's URL-reconstruction
@@ -717,6 +764,11 @@ def build_system_prompt(
       that collects input but submits nowhere is worse than no form.
 {shared_handler_bullet}{dead_link}
 {url_join_bullet}{react_bullet}""" if needs_frontend else ""
+    # Blank screens, or another frontend than the generated one, still have to be built whole.
+    blank = gui_json and not any(screen["components"] for module in gui_json["modules"] for screen in module["screens"])
+    if (crud_rule and not changed and not blank and frontend in ("React", "Django")
+            and _GENERATED_PAGES_RE.search(inventory)):
+        crud_rule = _GENERATED_FRONTEND_RULE
     if builds_other or (target is not None and target.kind == BACKEND and not generated_stack):
         crud_rule = _target_rule(target)
     if has_scaffold:
@@ -1230,9 +1282,48 @@ def _norm_path(*parts: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"/{2,}", "/", path)).strip()[:200]
 
 
+def _route_line(methods: set[str], path: str) -> str:
+    return f"  {', '.join(sorted(methods, key=lambda x: _METHOD_ORDER.get(x, 99))):<20} {path}"
+
+
+def _counted_routes(output_dir: str, found: list[tuple[str, str, str, str, str]]) -> tuple[str, bool]:
+    """Routes counted per served path, with the file that holds them and the mount it does not show, and
+    whether that covers every write route. Empty when none can be counted. A route whose listed path is not the one ``include_prefixes``
+    reads from the code keeps its line in the list.
+
+    ``found``: (file, router name, method, listed path, decorator path) each.
+    """
+    root = Path(output_dir).resolve()
+    parsed, _ = source_files(root)
+    bindings = {path: router_bindings(tree) for path, tree in parsed.items()}
+    served = include_prefixes(parsed, bindings, [])
+    by_source: dict[tuple[str, str], set[tuple[str, str]]] = {}  # (file, mount) -> its (method, path)s
+    exact: dict[str, set[str]] = {}
+    for file, name, method, full, raw in found:
+        own_prefix = bindings.get(root / file, {}).get(name, ("", None))[1]
+        mounts = served.get((root / file, name), [])
+        if (len(mounts) == 1 and None not in (mounts[0], own_prefix)
+                and _norm_path(mounts[0], own_prefix, raw) == full):
+            by_source.setdefault((file, mounts[0]), set()).add((method, full))
+        else:
+            exact.setdefault(full, set()).add(method)
+    lines = []
+    for (file, mount), routes in by_source.items():
+        static = {path: path.split("{")[0] for _, path in routes}
+        common = posixpath.commonpath(static.values())
+        counts = Counter(common if common != "/" else "/" + static[path].split("/")[1] for _, path in routes)
+        mounted = f", mounted at {_norm_path(mount)}" if mount else ""
+        lines += [f"  {group}: {count} route{'s' if count != 1 else ''} in {file}{mounted}"
+                  for group, count in counts.items()]
+    listed = "\n".join(_route_line(methods, path) for path, methods in sorted(exact.items()))
+    counted = "\n\n".join(filter(None, [listed, "\n".join(sorted(lines)), ENDPOINT_SHORT_NOTE])) if lines else ""
+    return counted, all(methods == {"GET"} for methods in exact.values())
+
+
 def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
                             response_model=None, mutation_coverage: bool = True,
-                            use_client: bool = False, recap: bool = False, generated: bool = True) -> str:
+                            use_client: bool = False, recap: bool = False, short: bool = False,
+                            generated: bool = True) -> str:
     """List the EXACT HTTP routes the generated backend serves.
 
     The LLM-authored frontend otherwise reconstructs each URL from the router
@@ -1253,12 +1344,13 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
     routes they do not cover; the checks that parse the routes leave it off.
     ``recap``: for a small context window, routes counted per path group
     (``ENDPOINT_RECAP_NOTE``) and the mutation inventory cut to its request
-    shapes, each only where that is shorter. ``generated``: False for a
+    shapes, each only where that is shorter. ``short``: for every other window, the same with
+    the files of each group (``_counted_routes``, ``ENDPOINT_SHORT_NOTE``) and ``WRITE_ROUTES_NOTE``. ``generated``: False for a
     backend no BESSER generator wrote, whose framework is not named.
     """
     port = None
     app_prefix_by_module: dict[str, str] = {}
-    router_files: list[tuple[str, str]] = []  # (module_basename, content)
+    router_files: list[tuple[str, str, str]] = []  # (module_basename, content, workspace path)
 
     for root, dirs, files in walk_plain(output_dir):
         dirs[:] = [d for d in dirs if d not in _SNAPSHOT_SKIP_DIRS]
@@ -1291,11 +1383,13 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
                     app_prefix_by_module[mod] = inc.group("prefix")
 
             if _ENDPOINT_DECORATOR_RE.search(content):
-                router_files.append((os.path.splitext(fname)[0], content))
+                router_files.append((os.path.splitext(fname)[0], content,
+                                     os.path.relpath(fpath, output_dir).replace("\\", "/")))
 
     # (method, path) -> collected, deduped
     methods_by_path: dict[str, set[str]] = {}
-    for module, content in router_files:
+    found: list[tuple[str, str, str, str, str]] = []  # _counted_routes' rows
+    for module, content, rel_path in router_files:
         rp = _APIROUTER_PREFIX_RE.search(content)
         router_prefix = rp.group(1) if rp else ""
         include_prefix = app_prefix_by_module.get(module, "")
@@ -1304,6 +1398,7 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
             raw = m.group("path")
             full = _norm_path(include_prefix, router_prefix, raw)
             methods_by_path.setdefault(full, set()).add(method)
+            found.append((rel_path, m.group("var"), method, full, raw))
 
     if not methods_by_path:
         return ""
@@ -1356,8 +1451,7 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
             if last_group is not None:
                 lines.append("")
             last_group = group
-        methods = sorted(methods_by_path[path], key=lambda x: _METHOD_ORDER.get(x, 99))
-        lines.append(f"  {', '.join(methods):<20} {path}")
+        lines.append(_route_line(methods_by_path[path], path))
 
     body = "\n".join(lines)
     if truncated:
@@ -1369,10 +1463,16 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
         counted = "\n".join([f"  {group}: {count} route{'s' if count != 1 else ''}"
                              for group, count in sorted(counts.items())] + ["", ENDPOINT_RECAP_NOTE])
         body = min(body, counted, key=len)
+    elif short:
+        counted, short_writes = _counted_routes(
+            output_dir, [row for row in found if row[2] in methods_by_path.get(row[3], ())])
+        body = min(body, counted or body, key=len)
     shapes = _response_shape_note(response_model) if response_model is not None else ""
     mutations = build_mutation_manifest(output_dir, coverage=mutation_coverage)
-    if recap and mutation_coverage and mutations:
-        mutations = min(mutations, build_mutation_manifest(output_dir, coverage=False), key=len)
+    if (recap or short and short_writes) and mutation_coverage and mutations:
+        request_shapes = build_mutation_manifest(output_dir, coverage=False)
+        mutations = min(mutations, request_shapes if recap else f"{request_shapes}\n\n{WRITE_ROUTES_NOTE}".strip(),
+                        key=len)
     return "\n\n".join(part for part in (header, body, shapes, mutations) if part)
 
 
@@ -1740,12 +1840,15 @@ def _props_cards(text: str) -> list[str]:
     return cards
 
 
-def recap_inventory(inventory: str, named: str) -> str:
+def recap_inventory(inventory: str, named: str, *, short: bool = False) -> str:
     """``inventory`` (``build_inventory``'s text and the notes appended to it) with its
     file lines grouped per directory, names only. A file whose path or name ``named``
-    mentions keeps its line (size and symbols). Every other line is kept as it is."""
+    mentions keeps its line (size and symbols). Every other line is kept as it is.
+    ``short``: for a window that is not small, the property lists of components stay too,
+    and ``inventory`` itself where that is shorter."""
     out: list[str] = []
     directories: dict[str, list[str]] = {}
+    components: dict[str, list[str]] = {}
     kept: list[str] = []
     anchor = None
     for line in inventory.split("\n"):
@@ -1759,16 +1862,24 @@ def recap_inventory(inventory: str, named: str) -> str:
         directory, _, name = path.rpartition("/")
         if path in named or re.search(rf"(?<![\w./-]){re.escape(name)}(?!\w)", named):
             kept.append(line)
+            continue
+        names = directories.setdefault(directory, [])
+        if short and match.group("cards"):
+            components.setdefault(directory, []).append(f"{name} {match.group('cards')}")
         else:
-            directories.setdefault(directory, []).append(name)
+            names.append(name)
     if anchor is None:
         return inventory
     grouped = []
     for directory, names in directories.items():
-        shown = ", ".join(names[:_RECAP_NAMES_PER_DIRECTORY])
+        cards = components.get(directory, [])
+        count = len(cards) + len(names)
+        shown = ", ".join(cards + names[:_RECAP_NAMES_PER_DIRECTORY])
         more = f" (+{len(names) - _RECAP_NAMES_PER_DIRECTORY} more)" if len(names) > _RECAP_NAMES_PER_DIRECTORY else ""
-        grouped.append(f"  - {directory or '.'}/ ({len(names)} file{'s' if len(names) != 1 else ''}): {shown}{more}")
-    return "\n".join(out[:anchor] + [INVENTORY_RECAP_NOTE] + grouped + kept + out[anchor:])
+        grouped.append(f"  - {directory or '.'}/ ({count} file{'s' if count != 1 else ''}): {shown}{more}")
+    note = INVENTORY_SHORT_NOTE if short else INVENTORY_RECAP_NOTE
+    recapped = "\n".join(out[:anchor] + [note] + grouped + kept + out[anchor:])
+    return min(inventory, recapped, key=len) if short else recapped
 
 
 # The generators whose output serves create, read, update and delete for every class.

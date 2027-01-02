@@ -37,6 +37,9 @@ command line stays in the shell history. The command names the variable it used 
 ``--llm`` chooses the language model. ``--base-url`` (or ``ANTHROPIC_BASE_URL``, ``OPENAI_BASE_URL``,
 ``MISTRAL_BASE_URL``) sends the calls, and the key, to another endpoint.
 
+``BESSER_LLM_EFFORT`` (``low``, ``medium``, ``high``, ``xhigh`` or ``max``) sets how much effort the model puts
+into the run (see :doc:`/spec_driven_agent/configuration`).
+
 A second model for the simple steps
 -----------------------------------
 

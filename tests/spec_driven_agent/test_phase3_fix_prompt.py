@@ -6,6 +6,7 @@ a single syntax error, and every blocker pasted verbatim.
 """
 from __future__ import annotations
 
+import json
 import os
 from unittest.mock import patch
 
@@ -14,6 +15,8 @@ import pytest
 from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
 from besser.spec_driven_agent.model_serializer import serialize_domain_model, to_prompt_json
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator, ValidationIssue
+from tests.spec_driven_agent.run_transport import plain
+from tests.spec_driven_agent.scripted_rig import ScriptedAgent, run_scripted
 from tests.spec_driven_agent.test_requirement_partial_counterexample import counterexample
 
 SYNTAX = ValidationIssue("blocker", "Syntax error in app/main.py line 1: invalid syntax")
@@ -39,7 +42,7 @@ class _RecordingClient:
         self.calls: list[dict] = []
 
     def chat(self, system, messages, tools, force_tool=None, model_override=None):
-        self.calls.append({"system": system, "messages": list(messages)})
+        self.calls.append({"system": system, "messages": list(messages), "tools": tools})
         return {"stop_reason": "end_turn", "content": [_Block("text", text="done")]}
 
 
@@ -261,3 +264,40 @@ def test_a_blocker_that_names_its_file_is_not_given_the_files_of_other_verdicts(
     orch._invoke_phase3_fix_loop([SYNTAX], is_first_attempt=True)
 
     assert "MARK_OTHER" not in _first_message(client.calls[0])
+
+
+# ---------------------------------------------------------------- the main loop's tools, from the provider's cache
+
+def test_a_repair_sends_the_main_loops_tools_byte_for_byte(tmp_path):
+    """Tools come first in a request: one changed byte and the provider stores all of them again."""
+    router = "backend/routers/stats.py"
+    agent = ScriptedAgent(
+        str(tmp_path), [("write_file", {"path": router, "content": "def pages():\n    return total\n"})],
+        ["Add a stats endpoint"],
+        phase3_calls=[
+            ("modify_file", {"path": "README.md", "old_text": "# Shelf", "new_text": "# Books"}),
+            ("modify_file", {"path": "README.md", "old_text": "# Shelf", "new_text": "# Books",
+                             "needed_for": "undefined name 'total'"}),
+            ("modify_file", {"path": router, "old_text": "return total", "new_text": "return 0"})])
+    (tmp_path / "README.md").write_text("# Shelf\n", encoding="utf-8")
+    run_scripted(tmp_path, agent, max_turns=12)
+
+    loop = [plain(request.kwargs) for request in agent.transport.requests
+            if "task_list" in [tool["name"] for tool in request.kwargs.get("tools") or []]]
+    repair = [request for request in loop if "You are fixing validation errors" in json.dumps(request["system"])]
+    assert 0 < len(repair) < len(loop)
+    assert len({json.dumps(request["tools"]) for request in loop}) == 1
+    # The limit on files holds, and the message names the argument that widens it.
+    assert "To edit any other file, add needed_for" in json.dumps(repair[0]["messages"])
+    assert "README.md is outside this fix attempt" in json.dumps(repair[1]["messages"])
+    assert (tmp_path / "README.md").read_text(encoding="utf-8") == "# Books\n"
+    assert "return 0" in (tmp_path / router).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("cache_read, declared", [(0.2, False), (2.0, True)])
+def test_needed_for_is_declared_only_where_cached_input_costs_no_less(tmp_path, cache_read, declared):
+    orch, client = _build(tmp_path)
+    client.usage.pricing = {"input": 2.0, "output": 10.0, "cache_write": 2.5, "cache_read": cache_read}
+    orch._invoke_phase3_fix_loop([SYNTAX], is_first_attempt=True)
+    assert ("needed_for" in json.dumps(client.calls[0]["tools"])) is declared
+    assert client.calls[0]["system"].startswith("You are fixing validation errors")

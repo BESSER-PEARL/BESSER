@@ -9,7 +9,7 @@ next call (and a reloaded module).
 A malformed number read into a module constant (provider calls, context)
 makes ``AgentSettings()`` raise a ``ValueError`` naming the variable, so the
 agent fails at import. A malformed shell-session number logs a warning and
-gives the default.
+gives the default. An effort the agent does not know raises too, naming the allowed ones.
 
 The editor backend's own variables (including ``BESSER_TELEMETRY_DIR`` and
 ``BESSER_INCIDENT_LOG_DIR``) are on ``BackendSettings`` in the backend.
@@ -18,7 +18,7 @@ The editor backend's own variables (including ``BESSER_TELEMETRY_DIR`` and
 from __future__ import annotations
 
 import logging
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BeforeValidator, Field, SecretStr, ValidationInfo, field_validator
 from pydantic_core import PydanticUseDefault
@@ -59,6 +59,8 @@ def _at_least_8000(value) -> int:
     return max(8_000, int(value))
 
 
+_Effort = Annotated[Optional[Literal["low", "medium", "high", "xhigh", "max"]],
+                    BeforeValidator(_empty_is_default(lambda value: str(value).strip().lower()))]
 _ExactlyOne = Annotated[bool, BeforeValidator(_exactly_one)]
 # Parsed by float()/int() themselves, so a malformed value raises.
 _Float = Annotated[float, BeforeValidator(float)]
@@ -84,6 +86,10 @@ class AgentSettings(LLMSettings):
     llm_planning_model: Optional[str] = Field(
         None, validation_alias="BESSER_LLM_PLANNING_MODEL",
         description="Model for planning calls; 'primary' uses the run's own model. Read per call.")
+    llm_effort: _Effort = Field(
+        None, validation_alias="BESSER_LLM_EFFORT",
+        description="How much effort the run's own model puts into its replies: low, medium, high, xhigh or max "
+                    "(unset: the model's default). Read per run; any other value fails the import.")
 
     # -- Keyless and sponsored tiers ----------------------------------------------
     free_llm_base_url: str = Field(

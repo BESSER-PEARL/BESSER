@@ -1739,8 +1739,9 @@ class Phase3RepairMixin:
         opening = messages[0]
 
         edits = 0                 # successful write-tool calls this attempt
-        # needed_for is offered only while the attempt's edits are limited.
-        tools = with_scope_widening(self.tools) if scope is not None else self.tools
+        # Customization's tools unchanged, which the provider has cached: needed_for is then only named in the
+        # message above. Without that discount it is declared while the attempt's edits are limited.
+        tools = with_scope_widening(self.tools) if scope is not None and not self._cached_input_costs_less() else self.tools
         prefix_tokens = estimate_prefix_tokens(system, tools)
         unconfirmed_at_reminder: set | None = None
         truncations = 0           # "emit less" retries after a max_tokens stop
@@ -1984,6 +1985,10 @@ class Phase3RepairMixin:
                 _requirements_ledger.render_requirements(self._marked_retired(requirements)),
             ])
         return "\n".join(parts).rstrip("\n")
+
+    def _cached_input_costs_less(self) -> bool:
+        rates = getattr(getattr(self.client, "usage", None), "pricing", None)
+        return isinstance(rates, dict) and rates.get("cache_read", 0.0) < rates.get("input", 0.0)
 
     def _model_section_fits(self, section: str) -> bool:
         """Whether the whole serialized model may go in the repair prompt: always on an

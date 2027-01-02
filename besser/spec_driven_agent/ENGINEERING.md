@@ -470,6 +470,24 @@ From the token report's O1 (the system prompt, tool schemas and kickoff are 37-4
 
 **Prefix make-up in the trace** (prompt audit F5). `_phase2_system_prompt` writes one `prompt_prefix` event (`EVENT_PROMPT_PREFIX`): characters per system prompt section (`prompt_builder.prompt_sections`, moved from the test helper `prompt_budget.py`, which now imports it) and per tool schema, their totals, `recap_model` and `prefix_tokens`. The live split was only estimated on fixtures before; the next measurement of serving sections on demand on small windows can use it. Test: `test_prefix_sizes_traced.py` (red before: no event).
 
+**Short file and route lists for every window** (January 2027). Windows with under 40,000 tokens of history keep their recap byte for byte (`recap_sections`). Every other window now gets short lists too (`short=True`): file names per directory with the property lists of components, routes per path group with their file and mount (`_counted_routes`), and `WRITE_ROUTES_NOTE` in place of the write catalog. The notes name the searches that show the rest. A route is counted only when the mutation inventory's resolver reads the same path from the code; any other keeps its line, and the catalog stays while that is a write route. Test: `test_small_window_prefix.py` runs the named searches against a generated app and holds a small window at its old size.
+
+**A repair sends Phase 2's tools unchanged** (January 2027). Tools come first in a request, so the one argument a limited attempt added to four of them (`needed_for`) made the provider store all 14,000 characters again. The attempt's message and the refusal name the argument, and the executor takes it undeclared. Where cached input costs no less, it is still declared. The repair keeps its own short system prompt: sharing Phase 2's was tried and cost more in an app without a generator, because every repair turn reads the longer prompt again. Tests: `test_phase3_fix_prompt.py`. No model ran, so whether models use the undeclared argument as readily is unmeasured.
+
+**Price of both, with the shorter frontend rule** (January 2027). Calculated from scripted runs at Claude Sonnet 5 prices, four characters per token and a cache that never expires; nothing was paid, no model was called. The same script before and after takes the same steps and gives the same files. Build: eight tool calls, one undefined name, one repair. Change: an edit of the router the build wrote, `validate_app`, the checklist.
+
+| Generated app | Build with one repair | Change |
+|---|---|---|
+| Web app, 6 linked classes | $0.1188 -> $0.0957 (-19%) | $0.0512 -> $0.0400 (-22%) |
+| The same, the change also reads `main_api.py` | | $0.0656 -> $0.0538 (-18%) |
+| Web app, 12 linked classes | $0.1434 -> $0.1146 (-20%) | $0.0784 -> $0.0620 (-21%) |
+| Web app, 4 linked classes | $0.1105 -> $0.0893 (-19%) | $0.0613 -> $0.0510 (-17%) |
+| Web app, 2 unrelated classes | $0.1010 -> $0.0834 (-17%) | $0.0519 -> $0.0446 (-14%) |
+| Backend only, 2 linked classes | $0.0912 -> $0.0790 (-13%) | $0.0453 -> $0.0421 (-7%) |
+| No generator | $0.0556 -> $0.0556 (0%) | $0.0446 -> $0.0446 (0%) |
+
+The saving is in the lists and the frontend rule, so it grows with the generated app and falls with what the run reads and writes. Real runs write and think more than the script, so their share is smaller.
+
 ## Measured results
 
 All results below are scripted or offline. Commands run from the core worktree root after `. venv/bin/activate`.

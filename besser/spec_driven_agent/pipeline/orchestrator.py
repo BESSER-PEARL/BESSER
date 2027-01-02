@@ -126,6 +126,7 @@ from besser.spec_driven_agent.providers.text_tool_calls import (
 from besser.spec_driven_agent.providers.llm_client import (
     ClaudeLLMClient,
     FROM_SCRATCH_MAX_TOKENS,
+    LLMProvider,
     _is_quota_exhausted,
 )
 from besser.spec_driven_agent.agent.prompt_builder import (
@@ -571,9 +572,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         simple_llm: SecondModel | None = None,
     ):
         self.client = llm_client
+        if isinstance(llm_client, LLMProvider):
+            llm_client.effort = AgentSettings().llm_effort
+            llm_client.on_effort_notice = self._report_notice
         self.simple_llm = simple_llm
         if simple_llm is not None:
-            simple_llm.on_notice = self._report_second_model
+            simple_llm.on_notice = self._report_notice
             simple_llm.client.usage.count_into(llm_client.usage, simple_llm.provider)
         self.plan_architecture = plan_architecture
         self._project_architecture = architecture
@@ -6894,6 +6898,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 mutation_coverage=mutation_coverage_applies(self.domain_model, known_requirements),
                 use_client=True,
                 recap=recap_sections,
+                short=not recap_sections,
                 generated=self._on_generated_stack(),
             )
         except Exception:
@@ -7280,8 +7285,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._step = StepClient(self.client, self.simple_llm, purpose)
         return self._step
 
-    def _report_second_model(self, message: str) -> None:
-        """Tell the user that the first model did a step of the second one."""
+    def _report_notice(self, message: str) -> None:
+        """Tell the user that the first model did a step of the second one, or cannot take the effort."""
         self._emit_progress(0, "__second_model__", message)
 
     def _notify_model_switch(self) -> None:

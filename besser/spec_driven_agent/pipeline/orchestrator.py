@@ -126,6 +126,7 @@ from besser.spec_driven_agent.providers.text_tool_calls import (
 from besser.spec_driven_agent.providers.llm_client import (
     ClaudeLLMClient,
     FROM_SCRATCH_MAX_TOKENS,
+    LLMProvider,
     _is_quota_exhausted,
 )
 from besser.spec_driven_agent.agent.prompt_builder import (
@@ -571,8 +572,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         simple_llm: SecondModel | None = None,
     ):
         self.client = llm_client
-        llm_client.effort = AgentSettings().llm_effort
-        llm_client.on_effort_notice = self._report_notice
+        if isinstance(llm_client, LLMProvider):
+            llm_client.effort = AgentSettings().llm_effort
+            llm_client.on_effort_notice = self._report_notice
         self.simple_llm = simple_llm
         if simple_llm is not None:
             simple_llm.on_notice = self._report_notice

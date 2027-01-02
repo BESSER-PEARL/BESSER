@@ -27,6 +27,7 @@ from besser.BUML.metamodel.structural import (
     BinaryAssociation, BooleanType, Class, DateTimeType, DomainModel, Enumeration, EnumerationLiteral,
     FloatType, IntegerType, Multiplicity, Property, StringType,
 )
+from besser.spec_driven_agent.agent import prompt_builder
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
 from tests.spec_driven_agent.run_transport import claude_run_client, openai_run_client, plain, request_chars
@@ -140,9 +141,11 @@ def test_oversized_recapped_prefix_stops_before_customization(tmp_path, monkeypa
         return send_fitted(self, system, *args, **kwargs)
 
     monkeypatch.setattr(LLMOrchestrator, "_send_fitted", spy)
-    # With its inventory and routes recapped the 120-class prompt fits (~16.9k tokens): kept
+    # With its inventory and routes shortened the 120-class prompt fits (~16.9k tokens): kept
     # whole here, so the run still reaches the stop these tests are about.
     monkeypatch.setattr(orchestrator_module, "_PHASE2_ROOMY_HISTORY_TOKENS", float("-inf"))
+    monkeypatch.setattr(prompt_builder, "recap_inventory", lambda inventory, named, short: inventory)
+    monkeypatch.setattr(prompt_builder, "_counted_routes", lambda *_: ("", False))
     orch, _, log = _served_window_run(
         tmp_path, monkeypatch, isolate_validation=True, model_id="devstral:24b", window=32_000,
         domain_model=big_model(120), phase2_calls=[("list_files", {})] * 3)

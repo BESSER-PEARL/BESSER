@@ -6,11 +6,17 @@ needs it byte-identical for the same inputs. ``prompt_budget.py`` builds the
 prefix through the orchestrator's own code paths.
 """
 import json
+import re
 
 import pytest
 
+from besser.BUML.metamodel.gui import GUIModel, Module, Screen, Text
+from besser.spec_driven_agent.agent.prompt_builder import build_inventory, build_system_prompt
+from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
 from besser.spec_driven_agent.agent.tools import get_all_tools_including_generators
+from besser.spec_driven_agent.planning.target import BACKEND, WEB_APP, Target
 from tests.spec_driven_agent.prompt_budget import FIXTURES, breakdown, phase2_request
+from tests.spec_driven_agent.shelf_app import shelf_model
 
 # Room for small wording fixes; anything larger should be a deliberate raise.
 HEADROOM = 0.06
@@ -125,3 +131,59 @@ def test_both_mutation_coverage_paths_are_measured(prefixes):
     assert block in system("shelf") and block in system("conference")
     assert block not in system("shelf_no_requirements")
     assert "Request shapes (inherited fields included):" in system("shelf_no_requirements")
+
+
+FULL_RULE = "COMPLETE, NAVIGABLE CRUD frontend"
+WEB = Target(WEB_APP, "web app", True)
+
+
+def _gui(*elements):
+    home = Screen("Home", description="", x_dpi="", y_dpi="", screen_size="Small", view_elements=set(elements),
+                  is_main_page=True)
+    return GUIModel("shelf", package="", versionCode="1", versionName="1", description="", screenCompatibility=False,
+                    modules={Module("main", screens={home})})
+
+
+@pytest.fixture(scope="module")
+def generated(tmp_path_factory):
+    """``generated(generator, gui)``: the inventory of what the generator really writes."""
+    def generate(generator, gui):
+        workspace, model = str(tmp_path_factory.mktemp("generated")), shelf_model()
+        reply = json.loads(ToolExecutor(workspace, domain_model=model, gui_model=gui).execute(generator, {}))
+        assert not reply.get("error"), reply
+        return build_inventory(workspace, model, generator)
+    return generate
+
+
+def _rule_15(inventory, gui, target=WEB, **kwargs):
+    prompt = build_system_prompt(shelf_model(), gui, None, inventory, "Add a page with long books", 10,
+                                 target=target, **kwargs)
+    found = re.search(r"^15\. .*?(?=^\n## Variable context)", prompt, re.M | re.S)
+    return found.group() if found else ""
+
+
+@pytest.mark.parametrize("generator", ["generate_web_app", "generate_react"])
+@pytest.mark.parametrize("run", [{}, {"modify_mode": True}, {"recap_sections": True}])
+def test_a_generated_frontend_gets_only_what_a_new_page_needs(generated, generator, run):
+    gui = _gui(Text("title", content="Shelf"))
+    rule = _rule_15(generated(generator, gui), gui, **run)
+    assert FULL_RULE not in rule
+    assert len(_rule_15("", gui)) - len(rule) >= 2_500
+    for form_part in ("One control per writable field", "sent as a number", "`<select>`", "Submit saves",
+                      "Create makes a new record", "server-owned", "has a working route"):
+        assert form_part in rule
+
+
+def test_an_app_without_a_generated_frontend_is_still_told_to_build_one(generated):
+    gui, blank = _gui(Text("title", content="Shelf")), _gui()
+    web_app, backend = generated("generate_web_app", gui), generated("generate_fastapi_backend", None)
+    full = _rule_15("", None)
+    assert FULL_RULE in full
+    assert _rule_15(backend, None) == full
+    # Pages the agent wrote next to a generated backend are not a generated frontend.
+    assert _rule_15(f"{backend}\n  - frontend/src/pages/Books.jsx (90 bytes)", None) == full
+    assert _rule_15(generated("generate_web_app", blank), blank) == full
+    # The user replaces the generated frontend.
+    for replaced in ({"routed_stack": "Vue 3"}, {"previous_target": WEB, "routed_stack": "Vue 3"}):
+        assert FULL_RULE in _rule_15(web_app, gui, modify_mode=True, **replaced)
+    assert _rule_15(backend, None, target=Target(BACKEND, "REST API", False)) == ""

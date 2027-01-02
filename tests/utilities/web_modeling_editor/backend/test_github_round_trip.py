@@ -6,22 +6,28 @@ paging) and assert on the files GitHub would hold afterwards.
 """
 
 import asyncio
+import base64
+import hashlib
 import json
 import os
+import threading
 import time
 import uuid
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
 from pydantic import SecretStr
 from httpx._transports.asgi import ASGITransport
 
+from besser.spec_driven_agent.run_recap import AGENTS_POINTER
 from besser.utilities.web_modeling_editor.backend.backend import app
 from besser.utilities.web_modeling_editor.backend.routers import spec_driven_router
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import github_sync
 from besser.utilities.web_modeling_editor.backend.routers import github_deploy_api
-from besser.utilities.web_modeling_editor.backend.services.deployment import repo_model
-from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import GitHubService
+from besser.utilities.web_modeling_editor.backend.models.spec_driven import PushSmartToGitHubRequest
+from besser.utilities.web_modeling_editor.backend.services.deployment import github_service, repo_model
+from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import GitHubService, content_hash
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import runner as runner_module
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
     SmartRunEntry,
@@ -88,8 +94,8 @@ def _modify_run(base_run_id: str, edit) -> str:
     return run_id
 
 
-def _push(run_id: str, repo: str, **deploy) -> httpx.Response:
-    body = {"run_id": run_id, "projectExport": _envelope(),
+def _push(run_id: str, repo: str, projectExport=None, **deploy) -> httpx.Response:
+    body = {"run_id": run_id, "projectExport": projectExport or _envelope(),
             "deploy_config": {"repo_name": repo, "use_existing": True, **deploy}}
     return _call("POST", "/besser_api/spec-driven/push-to-github", json=body, headers=SESSION)
 
@@ -502,17 +508,20 @@ def test_sign_in_then_out_revokes_the_token(github, monkeypatch, route_settings)
     route_settings.deployment_url = "http://editor"
     for module in (spec_driven_router, github_deploy_api):
         monkeypatch.setattr(module, "get_user_token", github_oauth.get_user_token)
-    state = "s" * 32
-    app.state.github_sessions.oauth_states.set(state, {"client_ip": "test"})
+    verifier = "v" * 43
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    login = _call("GET", "/besser_api/github/auth/login", params={"challenge": challenge})
+    state = parse_qs(urlsplit(login.headers["location"]).query)["state"][0]
 
     callback = _call("GET", "/besser_api/github/auth/callback", params={"code": "c", "state": state})
     assert callback.status_code == 302, callback.text
-    fragment = dict(part.split("=", 1) for part in callback.headers["location"].split("#", 1)[1].split("&"))
-    session = {"X-GitHub-Session": fragment["github_session"]}
-    assert fragment["username"] == "ana"
+    code = parse_qs(urlsplit(callback.headers["location"]).fragment)["github_code"][0]
+    signed_in = _call("POST", "/besser_api/github/auth/session", json={"code": code, "verifier": verifier}).json()
+    session = {"X-GitHub-Session": signed_in["session_id"]}
+    assert signed_in["username"] == "ana"
     assert _call("GET", "/besser_api/github/repos", headers=session).status_code == 200
 
-    out = _call("POST", "/besser_api/github/auth/logout", json={"session_id": fragment["github_session"]})
+    out = _call("POST", "/besser_api/github/auth/logout", json={"session_id": signed_in["session_id"]})
 
     assert out.status_code == 200, out.text
     assert github.revoked == [github.token]
@@ -736,7 +745,7 @@ def test_a_run_record_without_hashes_is_still_read(github, tmp_path):
     (run_dir / runner_module.GITHUB_SOURCE_FILENAME).write_text(json.dumps(
         {"owner": "ana", "repo": "shop", "commitSha": "a" * 40, "paths": ["src/app.py"]}), encoding="utf-8")
 
-    assert github_sync._run_seed(str(run_dir), "ana", "shop") == ("a" * 40, {"src/app.py": None})
+    assert github_sync.run_seed(str(run_dir), "ana", "shop") == ("a" * 40, {"src/app.py": None})
 
 
 def test_a_teammates_buml_helper_survives_a_model_merge(github):
@@ -1114,13 +1123,61 @@ def test_an_older_editors_saved_model_is_not_code_either(github):
     assert imported["has_code"] is False
 
 
-def test_a_push_writes_a_recap_into_agents_md_and_returns_it(github):
+def test_a_push_writes_its_records_into_besser_and_one_pointer_into_agents_md(github):
     repo, pushed = _repo_with_a_pushed_run(github)
     assert pushed["recap"]["runs"][-1]["request"] == "build a library app"
-    agents = github.files(repo)["AGENTS.md"][1].decode()
-    assert "<!-- besser:begin -->" in agents
-    assert "build a library app" in agents
-    assert "runtime behaviour" in agents
+    files = github.files(repo)
+    assert files["AGENTS.md"][1].decode() == f"{AGENTS_POINTER}\n"
+    index = files[".besser/README.md"][1].decode()
+    assert "build a library app" in index and "runtime behaviour" in index
+    assert "build a library app" in files[".besser/runs/20261101T100000Z.md"][1].decode()
+
+
+def test_a_second_push_leaves_agents_md_as_it_was(github):
+    repo, _ = _repo_with_a_pushed_run(github)
+    before = github.files(repo)["AGENTS.md"][1]
+    run = _modify_run(_import("ana", "library")["run_id"], lambda workdir: _write(
+        workdir, ".besser_recipe.json", json.dumps({**RUN_RECIPE, "history": [*RUN_RECIPE["history"], {
+            "instructions": "add search", "saved_at": "2026-11-02T10:00:00+00:00", "mode": "modify"}]})))
+    assert _push(run, "library").status_code == 200
+    files = github.files(repo)
+    assert files["AGENTS.md"][1] == before
+    assert {".besser/runs/20261101T100000Z.md", ".besser/runs/20261102T100000Z.md"} <= set(files)
+
+
+OLD_AGENTS_RECAP = (
+    "Use tabs here.\n\n<!-- besser:begin -->\n## Working on this project\n\n### Recent work\n\n"
+    "- 2026-10-01: `build a shop`\n<!-- besser:end -->\n"
+)
+
+
+def test_a_push_moves_an_old_recap_from_agents_md_to_besser(github):
+    repo = github.create_repo("library", files={
+        "AGENTS.md": OLD_AGENTS_RECAP, "README.md": "# Library\n", "src/app.py": "print('v1')\n",
+    })
+    run = _modify_run(_import("ana", "library")["run_id"], lambda workdir: _write(
+        workdir, ".besser_recipe.json", json.dumps(RUN_RECIPE)))
+    assert _push(run, "library").status_code == 200
+    files = github.files(repo)
+    assert files["AGENTS.md"][1].decode() == f"Use tabs here.\n\n{AGENTS_POINTER}\n"
+    assert "build a shop" in files[".besser/previous-recap.md"][1].decode()
+
+
+def test_a_fresh_run_moves_an_old_recap_too(github):
+    # The run never held the repo's file: the push reads it from GitHub, then moves the section.
+    repo = github.create_repo("library", files={"AGENTS.md": OLD_AGENTS_RECAP, "src/app.py": "print('v1')\n"})
+    workdir = create_run_workspace(uuid.uuid4().hex)
+    _write(workdir, "main.py", "print('fresh')\n")
+    _write(workdir, ".besser_recipe.json", json.dumps(RUN_RECIPE))
+    run_id = uuid.uuid4().hex
+    asyncio.run(current_runtime().registry.put(run_id, SmartRunEntry(
+        file_path=os.path.join(workdir, "main.py"), file_name="main.py", is_zip=False, temp_dir=workdir,
+        created_at=time.time(),
+    )))
+    assert _push(run_id, "library").status_code == 200
+    files = github.files(repo)
+    assert files["AGENTS.md"][1].decode() == f"Use tabs here.\n\n{AGENTS_POINTER}\n"
+    assert "build a shop" in files[".besser/previous-recap.md"][1].decode()
 
 
 def test_a_push_keeps_what_a_person_wrote_in_agents_md(github):
@@ -1131,8 +1188,7 @@ def test_a_push_keeps_what_a_person_wrote_in_agents_md(github):
         workdir, ".besser_recipe.json", json.dumps(RUN_RECIPE)))
     assert _push(run, "library").status_code == 200
     agents = github.files(repo)["AGENTS.md"][1].decode()
-    assert agents.startswith("Use tabs here.\n")
-    assert "build a library app" in agents
+    assert agents == f"Use tabs here.\n\n{AGENTS_POINTER}\n"
 
 
 def test_a_fresh_run_adds_to_the_repos_agents_md_rather_than_replacing_it(github, tmp_path):
@@ -1149,8 +1205,7 @@ def test_a_fresh_run_adds_to_the_repos_agents_md_rather_than_replacing_it(github
     response = _push(run_id, "library")
     assert response.status_code == 200, response.text
     agents = github.files(repo)["AGENTS.md"][1].decode()
-    assert agents.startswith("Use tabs here.\n")
-    assert "build a library app" in agents
+    assert agents == f"Use tabs here.\n\n{AGENTS_POINTER}\n"
 
 
 def test_an_agents_md_that_is_a_link_stays_a_link(github):
@@ -1353,6 +1408,7 @@ def test_a_run_without_a_recipe_writes_no_recap(github):
     assert response.status_code == 200
     assert response.json()["recap"] is None
     assert "AGENTS.md" not in github.files(repo)
+    assert ".besser/README.md" not in github.files(repo)
 
 
 def test_the_next_run_sees_agents_md_without_besser_s_block(github, tmp_path):
@@ -1365,6 +1421,8 @@ def test_the_next_run_sees_agents_md_without_besser_s_block(github, tmp_path):
     seeded.mkdir()
     _seed_workspace_from_base(base.temp_dir, str(seeded))
     assert (seeded / "AGENTS.md").read_text(encoding="utf-8") == "Use tabs here.\n"
+    # The section an earlier push left there moves to the records rather than being lost.
+    assert "old" in (seeded / ".besser" / "previous-recap.md").read_text(encoding="utf-8")
 
 
 def test_an_agents_md_holding_only_the_block_comes_back_on_the_next_push(github):
@@ -1373,7 +1431,9 @@ def test_an_agents_md_holding_only_the_block_comes_back_on_the_next_push(github)
     next_run = _modify_run(_import("ana", "library")["run_id"],
                            lambda workdir: _write(workdir, "src/app.py", "print('v2')\n"))
     assert _push(next_run, "library").status_code == 200
-    assert "build a library app" in github.files(repo)["AGENTS.md"][1].decode()
+    files = github.files(repo)
+    assert files["AGENTS.md"][1].decode() == f"{AGENTS_POINTER}\n"
+    assert "build a library app" in files[".besser/README.md"][1].decode()
 
 
 def test_opening_a_repo_returns_the_recap(github):
@@ -1778,3 +1838,217 @@ def test_a_push_whose_model_check_github_does_not_answer_still_commits(github, m
 
     assert repo_model.MODEL_FILE in result["uploaded_files"]
     assert github.ref(repo, "main") != base
+
+
+@pytest.mark.parametrize("held, pushed, stored", [
+    # `*.bat text eol=crlf`: the repository holds LF, the archive a run starts from has CRLF.
+    ("echo 1\necho 2\n", b"echo 1\r\necho two\r\n", "echo 1\necho two\n"),
+    ("echo 1\r\necho 2\r\n", b"echo 1\r\necho two\r\n", "echo 1\r\necho two\r\n"),
+    # Only the line endings differ: no change to commit.
+    ("echo 1\necho 2\n", b"echo 1\r\necho 2\r\n", None),
+])
+def test_a_push_stores_a_text_file_with_the_line_endings_the_repo_holds(github, tmp_path, held, pushed, stored):
+    repo, _ = _model_repo(github)
+    base = github.commit_files(repo, {"run.bat": held}, "Add run.bat", author="ana")
+    folder = tmp_path / "app"
+    folder.mkdir()
+    (folder / "run.bat").write_bytes(pushed)
+    (folder / "new.bat").write_bytes(b"echo new\r\n")
+
+    result = asyncio.run(GitHubService(github.token).push_directory_to_repo(
+        owner=repo.owner, repo_name=repo.name, directory_path=str(folder), commit_message="edit",
+        preserve_existing_files=True, base_commit_sha=base))
+
+    assert result["uploaded_files"] == (["new.bat"] if stored is None else ["new.bat", "run.bat"])
+    assert github.files(repo)["run.bat"][1] == (held if stored is None else stored).encode()
+
+
+@pytest.mark.parametrize("received, pushed, stored", [
+    # The run got the file with LF and converted it: the new line endings are its change.
+    (b"echo 1\necho 2\n", b"echo 1\r\necho 2\r\n", b"echo 1\r\necho 2\r\n"),
+    (b"echo 1\necho 2\n", b"echo 1\r\necho two\r\n", b"echo 1\r\necho two\r\n"),
+    # `*.bat text eol=crlf`: the archive converted it, not the run.
+    (b"echo 1\r\necho 2\r\n", b"echo 1\r\necho two\r\n", b"echo 1\necho two\n"),
+])
+def test_a_push_keeps_the_line_endings_a_run_converted_a_file_to(github, tmp_path, received, pushed, stored):
+    repo, _ = _model_repo(github)
+    base = github.commit_files(repo, {"run.bat": "echo 1\necho 2\n"}, "Add run.bat", author="ana")
+    folder = tmp_path / "app"
+    folder.mkdir()
+    (folder / "run.bat").write_bytes(pushed)
+
+    result = asyncio.run(GitHubService(github.token).push_directory_to_repo(
+        owner=repo.owner, repo_name=repo.name, directory_path=str(folder), commit_message="edit",
+        preserve_existing_files=True, base_commit_sha=base, base_hashes={"run.bat": content_hash(received)}))
+
+    assert result["uploaded_files"] == ["run.bat"]
+    assert github.files(repo)["run.bat"][1] == stored
+
+
+# ---------------------------------------------------------------------
+# A repository renamed on GitHub, and names a URL has to escape
+# ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path", ["sync-status", "project/load", "repo-summary", "model-history", "branches"])
+def test_a_renamed_repo_is_still_read_under_its_old_name(github, path):
+    """GitHub redirects the old name; the backend did not follow and answered 502 "Moved Permanently"."""
+    repo, _base = _model_repo(github)
+    github.rename_repo(repo, "city-library", owner="acme")
+
+    r = _call("GET", f"/besser_api/github/{path}", headers=SESSION,
+              params={"owner": "ana", "repo": "library", "branch": "main"})
+
+    assert r.status_code == 200, r.text
+
+
+def test_a_save_under_the_old_name_of_a_repo_reaches_it(github):
+    repo, base = _model_repo(github)
+    github.rename_repo(repo, "city-library")
+    _teammate_saves(github, repo, _with_class(CLASS_DIAGRAM_MODEL, "Member"))
+
+    r = _save(_with_class(CLASS_DIAGRAM_MODEL, "Loan"), base)
+
+    assert r.status_code == 200, r.text
+    assert _saved_classes(github, repo) == {"Author", "Book", "Member", "Loan"}
+
+
+def test_a_branch_moving_during_a_save_under_the_old_name_is_still_retried(github):
+    """The refused ref update comes from the redirect's URL, not from the one the backend asked."""
+    repo, base = _model_repo(github)
+    github.rename_repo(repo, "city-library")
+    raced = []
+
+    def someone_pushes(_repo, branch):
+        if not raced:
+            raced.append(github.commit_files(repo, {"notes.md": "hi"}, "notes", branch=branch, author="ben"))
+
+    github.before_ref_update = someone_pushes
+    r = _save(_with_class(CLASS_DIAGRAM_MODEL, "Loan"), base)
+
+    assert r.status_code == 200 and raced, r.text
+    assert "notes.md" in github.files(repo) and "Loan" in _saved_classes(github, repo)
+
+
+@pytest.mark.parametrize("branch", ["fix/#12-loans", "50%off", "a%2Fb"])
+def test_a_branch_name_a_url_must_escape_loads_syncs_and_saves(github, branch):
+    """Everything after a ``#`` was dropped as a URL fragment: 404 "No BESSER model" on load,
+    409 "Reference does not exist" on save."""
+    repo, base = _model_repo(github)
+    github.set_ref(repo, branch, base)
+    where = {"owner": "ana", "repo": "library", "branch": branch}
+
+    loaded = _call("GET", "/besser_api/github/project/load", headers=SESSION, params=where)
+    synced = _call("GET", "/besser_api/github/sync-status", headers=SESSION, params=where)
+    envelope = _envelope(_with_class(CLASS_DIAGRAM_MODEL, "Loan"))
+    saved = _call("POST", "/besser_api/github/project/save", headers=SESSION, json={
+        **where, "commit_message": "Add Loan", "project_data": envelope["project"],
+        "project_export": envelope, "base_commit_sha": base})
+
+    assert loaded.status_code == 200, loaded.text
+    assert synced.status_code == 200, synced.text
+    assert saved.status_code == 200, saved.text
+    assert github.ref(repo, branch) == saved.json()["commit_sha"] != base
+    assert github.ref(repo, "main") == base
+
+
+def test_a_folder_name_with_a_hash_is_listed(github):
+    """The contents URLs had the same fault: the folder ``C#`` listed what is in ``C``."""
+    github.create_repo("code", files={"C#/app.cs": "class App {}", "C/app.c": "int main;"})
+    service = github_deploy_api.create_github_service(github.token)
+
+    listed = asyncio.run(service.get_repository_contents("ana", "code", "C#"))
+    content = asyncio.run(service.get_file_content("ana", "code", "C#/app.cs"))
+
+    assert [item["path"] for item in listed] == ["C#/app.cs"]
+    assert content["content"] == "class App {}"
+
+
+def test_a_run_is_pushed_to_an_existing_repo_under_its_exact_name(github):
+    """``shop.app`` was sanitized to ``shopapp``: 404 "repo_missing" for a repository that is there."""
+    repo = github.create_repo("shop.app", files={"src/app.py": "print('v1')\n"})
+    imported = _import("ana", "shop.app")
+    run_id = _modify_run(imported["run_id"], lambda workdir: _write(workdir, "src/app.py", "print('v2')\n"))
+
+    r = _push(run_id, "shop.app", base_commit_sha=imported["commit_sha"])
+
+    assert r.status_code == 200, r.text
+    assert github.files(repo)["src/app.py"][1] == b"print('v2')\n"
+
+
+# ---------------------------------------------------------------------
+# A push does its file work off the event loop
+# ---------------------------------------------------------------------
+
+
+def test_a_push_reads_and_writes_the_tree_off_the_event_loop(github, monkeypatch):
+    """Copying, scanning, hashing and converting ran on the event loop: every other request, live run
+    streams included, waited while one user saved a large app."""
+    repo = github.create_repo("shop", files={"src/app.py": "print('v1')\n", ".gitignore": "*.log\n"})
+    imported = _import("ana", "shop")
+
+    def edit(workdir):
+        _write(workdir, "src/app.py", "print('v2')\n")
+        _write(workdir, "debug.log", "x\n")
+
+    run_id = _modify_run(imported["run_id"], edit)
+    # Someone added a class since, so the model is merged as data and the merged repo imported.
+    _teammate_saves(github, repo, _with_class(CLASS_DIAGRAM_MODEL, "Member"))
+    on_loop = {}
+
+    def watch(owner, name):
+        real = getattr(owner, name)
+
+        def watched(*args, **kwargs):
+            on_loop[name] = on_loop.get(name, False) or threading.current_thread() is threading.main_thread()
+            return real(*args, **kwargs)
+        monkeypatch.setattr(owner, name, staticmethod(watched) if isinstance(owner, type) else watched)
+
+    steps = ("copytree_plain", "_gitignored_files", "copy_results", "_remove_too_large", "scrub_secret_files",
+             "_set_aside", "_push_writes", "add_readme_block", "_plain_file_hashes")
+    for name in steps:
+        watch(github_sync, name)
+    model_steps = ("write_model_files", "run_model_record", "write_run_model_record", "model_files")
+    for name in model_steps:
+        watch(repo_model, name)
+    watch(GitHubService, "_collect_push_files")
+    watch(github_service, "content_hash")
+
+    r = _push(run_id, "shop", base_commit_sha=imported["commit_sha"])
+
+    assert r.status_code == 200, r.text
+    assert set(on_loop) == {*steps, *model_steps, "_collect_push_files", "content_hash"}
+    assert [name for name, was_on_loop in on_loop.items() if was_on_loop] == []
+
+
+def test_a_cancelled_push_waits_for_its_thread_then_removes_its_directory(github, monkeypatch):
+    """Guards ``_in_thread``; no earlier version failed here. A thread cannot be stopped: with a plain
+    ``asyncio.to_thread`` a directory removed under it would be written again and stay."""
+    github.create_repo("shop", files={"src/app.py": "print('v1')\n"})
+    imported = _import("ana", "shop")
+    entry = asyncio.run(current_runtime().registry.get(imported["run_id"]))
+    request = PushSmartToGitHubRequest(run_id=imported["run_id"], projectExport=_envelope(),
+                                       deploy_config={"repo_name": "shop", "use_existing": True})
+    started, release, used = threading.Event(), threading.Event(), []
+
+    def slow_copy(_source, workdir, *_args, **_kwargs):
+        started.set()
+        release.wait(5)
+        _write(workdir, "late/file.txt", "x")
+        used.append(workdir)
+
+    monkeypatch.setattr(github_sync, "copytree_plain", slow_copy)
+
+    async def scenario():
+        task = asyncio.create_task(github_sync.push_run_to_github(
+            entry, request, github.token, "shop", current_runtime().registry))
+        await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        assert not task.done()  # still waiting for the thread
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    assert used and not os.path.exists(used[0])

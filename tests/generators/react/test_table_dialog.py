@@ -4,10 +4,13 @@ import re
 
 import pytest
 
-from besser.BUML.metamodel.gui import DataBinding, GUIModel, Module, Screen
+from besser.BUML.metamodel.gui import (
+    DataBinding, Form, GUIModel, InputField, InputFieldType, Module, Screen,
+)
 from besser.BUML.metamodel.gui.dashboard import FieldColumn, Table
 from besser.BUML.metamodel.structural import (
-    Class, DomainModel, FloatType, IntegerType, Multiplicity, Property, StringType,
+    BooleanType, Class, DateTimeType, DateType, DomainModel, Enumeration, EnumerationLiteral, FloatType, IntegerType,
+    Multiplicity, Property, StringType, TimeType,
 )
 from besser.generators.react import ReactGenerator
 
@@ -79,8 +82,8 @@ def test_an_empty_nullable_value_is_sent_as_null(build_app):
         "if (col.nullable && col.type !== 'list' && col.type !== 'bool' && col.type !== 'boolean' "
         "&& (value === undefined || value === null || value === '')) { "
         "// An optional field left empty has no value: null, not \"\" or 0 processedValues[col.field] = null;")
-    # Before the coercions that turned it into "" (text, dates) or 0 (numbers).
-    assert sends_null < submit.index("processedValues[col.field] = isNaN(intValue) ? 0 : intValue;")
+    # Before the value is sent as text or as a number.
+    assert sends_null < submit.index("processedValues[col.field] = toValue(col.type, typed);")
     assert sends_null < submit.index("processedValues[col.field] = value;")
 
 
@@ -106,7 +109,7 @@ def test_the_dialog_names_the_class_as_a_reader_would(build_app, run_ts):
     assert not [literal for literal in re.findall(r"`[^`]*`", table) if "${dataBinding?.entity" in literal]
     assert 'const entityLabel = humanize(dataBinding?.entity || "");' in table
     for text in ("`Add ${entityLabel || 'Register'}`", "`Edit ${entityLabel || 'Register'}`",
-                 '`Delete this ${entityLabel.toLowerCase() || "row"}? This cannot be undone.`'):
+                 "`Delete ${describeRow(row)}? This cannot be undone.`"):
         assert text in table
 
     humanize = app.file("components", "runtime", "humanize.ts")
@@ -171,6 +174,70 @@ def test_a_multi_valued_or_derived_attribute_has_no_bound_in_the_table():
         assert "minValue" not in column and "maxValue" not in column, column
 
 
+def test_the_dialog_of_a_table_takes_several_values(tmp_path):
+    """The dialog sent one text for an attribute with several values."""
+    tags = Property(name="tags", type=StringType, multiplicity=Multiplicity(0, "*"), default_value=["new", "red"])
+    box = Class(name="Box", attributes={tags, Property(name="label", type=StringType)})
+    table = Table(name="BoxTable", title="Boxes", action_buttons=True, columns=[FieldColumn(label="Tags", field=tags)],
+                  data_binding=DataBinding(name="box_binding", domain_concept=box))
+    generator = ReactGenerator(model=DomainModel(name="Boxes", types={box}), gui_model=_gui(table),
+                               output_dir=str(tmp_path))
+    columns = {column["field"]: column for column in _table_charts(generator)[0]["formColumns"]}
+    assert (columns["tags"]["type"], columns["tags"]["nullable"], columns["tags"]["defaultValue"]) \
+        == ("list", False, "new, red")
+    assert columns["label"]["type"] == "str"
+
+    generator.generate()
+    runtime = tmp_path / "src/components/runtime"
+    assert "Array.isArray(value)" in (runtime / "humanize.ts").read_text(encoding="utf-8")
+    assert "too_long: `choose at most ${ctx.max_length}`" in (runtime / "errorText.ts").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("kind", [StringType, IntegerType, FloatType, BooleanType, DateType, DateTimeType, TimeType,
+                                  Enumeration("Kind", {EnumerationLiteral("News"), EnumerationLiteral("None")})],
+                         ids=lambda kind: kind.name)
+@pytest.mark.parametrize("default", [None, "", []], ids=["none", "empty text", "empty list"])
+def test_several_values_without_a_default_start_empty(kind, default):
+    """The fields opened with the text "None", which was refused, or stored as a tag."""
+    values = Property(name="values", type=kind, multiplicity=Multiplicity(0, "*"))
+    values.default_value = default
+    box = Class(name="Box", attributes={values, Property(name="label", type=StringType)})
+    binding = DataBinding(name="box_binding", domain_concept=box)
+    types = {box} | ({kind} if isinstance(kind, Enumeration) else set())
+    table = Table(name="BoxTable", title="Boxes", action_buttons=True, data_binding=binding,
+                  columns=[FieldColumn(label="Values", field=values)])
+    column = _form_columns(ReactGenerator(model=DomainModel(name="Boxes", types=types), gui_model=_gui(table)))["values"]
+    assert column["type"] == "list" and column.get("defaultValue") is None
+
+    field = InputField(name="values", description="", field_type=InputFieldType.Text,
+                       data_binding=DataBinding(name="values_binding", domain_concept=box, data_field=values))
+    form = Form(name="BoxForm", description="", inputFields={field})
+    form.data_binding = binding
+    generator = ReactGenerator(model=DomainModel(name="Boxes", types=types), gui_model=_gui(form))
+    assert "default_value" not in generator._build_generation_context()["components_json"]
+
+
+def test_values_left_alone_are_sent_back_as_stored(build_app, run_ts):
+    """A stored value that holds a comma was split when somebody changed only another field."""
+    table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
+    end = table.index("} else if (col.type === 'int'", table.index("// Process form values based on column types"))
+    branch = table[table.rindex("if (col.type === 'list') {", 0, end):end]
+    sent = run_ts("""
+const col = { type: 'list', field: 'tags' };
+const sent = (modalMode: string, editRowData: any, value: any) => {
+  const processedValues: any = {};
+  (() => { """ + branch + """ } })();
+  return processedValues.tags;
+};
+const row = { tags: ['a, b', 'c'] };
+console.log(JSON.stringify([
+  sent('edit', row, 'a, b, c'), sent('edit', row, 'a, b, c, d'), sent('edit', { tags: [] }, ''),
+  sent('edit', { tags: null }, 'x'), sent('add', row, 'a, b, c'),
+]));
+""")
+    assert sent == [["a, b", "c"], ["a", "b", "c", "d"], [], ["x"], ["a", "b", "c"]]
+
+
 @pytest.mark.parametrize("field", ["age", None])
 def test_a_column_whose_field_is_not_an_attribute_has_no_bound(field):
     person = Class(name="Person", attributes={Property(name="age", type=IntegerType, min_value=0)})
@@ -208,3 +275,166 @@ console.log(JSON.stringify([
 """)
     assert shown == ["", "", "", "Age must be between 0 and 130", "Age must be between 0 and 130",
                      "Score must be at least -1.5", "Level must be at most 9", "", 0, None, None]
+
+
+def test_a_double_click_on_save_sends_one_request(build_app, run_ts, ts_function):
+    """Two clicks on "Add Order" posted the order twice: nothing stopped a submit while one was running."""
+    table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
+    log = run_ts(
+        "const log: string[] = []; const savingRef = { current: false };\n"
+        "const setSaving = (saving: boolean) => log.push(`saving ${saving}`);\n"
+        "const event: any = { preventDefault: () => log.push('prevented') };\n"
+        + ts_function(table, "  const submitOnce = ").replace("React.FormEvent", "any")
+        + "\nconst post = async () => { log.push('post'); await new Promise((done) => setTimeout(done, 5)); };\n"
+        "await Promise.all([submitOnce(post)(event), submitOnce(post)(event)]);\n"
+        "await submitOnce(async () => { throw new Error('refused'); })(event).catch(() => log.push('failed'));\n"
+        "await submitOnce(post)(event);\n"
+        "console.log(JSON.stringify(log));\n", name="snippet.mts")
+
+    assert log == [
+        "prevented", "saving true", "post", "prevented", "saving false",
+        "prevented", "saving true", "saving false", "failed",
+        "prevented", "saving true", "post", "saving false",
+    ]
+    flat = _flat(table)
+    form = flat[flat.index("<form onSubmit={submitOnce("):flat.index("</form>")]
+    # Adding and editing share the guarded handler, and the button shows the save is running.
+    assert "await axios.post(url, processedValues);" in form and "await axios.put(fullUrl, processedValues);" in form
+    assert 'type="submit" disabled={saving}' in form and "{saving ? 'Saving...' :" in form
+
+
+DIALOG_STUBS = """
+const log: string[] = []; let answer = true;
+const setShowModal = (shown: boolean) => log.push(shown ? "open" : "closed");
+const linkAttrValues = {}; let formValues: any = { name: "" };
+const openedValuesRef = { current: JSON.stringify([formValues, linkAttrValues]) };
+const stops = ["first", "middle", "close"].map((name) => ({ name, focus: () => log.push(`focus ${name}`) }));
+const dialog: any = { querySelectorAll: () => stops, contains: (node: any) => stops.includes(node) };
+const window = { confirm: (text: string) => { log.push(text); return answer; } };
+const document: any = { activeElement: null };
+const key = (name: string, shiftKey = false): any => ({ key: name, shiftKey, preventDefault: () => {} });
+"""
+
+
+def _dialog_log(run_ts, ts_function, app, script):
+    table, hook = app.file("components", "table", "TableComponent.tsx"), app.file("components", "runtime", "useDialog.ts")
+    controls = next(line for line in hook.splitlines() if line.startswith("const CONTROLS = "))
+    keep_tab = hook[hook.index("const keepTabInside = "):]
+    functions = ts_function(table, "  const closeAfterAsking = ") + "\n" + keep_tab[:keep_tab.index("\n};\n") + 4]
+    unsaved = next(line for line in table.splitlines() if "const hasUnsavedChanges = " in line)
+    return run_ts(f"{DIALOG_STUBS}\n{controls}\n{unsaved}\n{functions}\n{script}\nconsole.log(JSON.stringify(log));\n")
+
+
+def test_closing_the_dialog_does_not_lose_what_was_entered(build_app, run_ts, ts_function):
+    """Escape, or one click beside the dialog, closed it and dropped everything typed."""
+    app = build_app(CLASSES, PAGES)
+    table = app.file("components", "table", "TableComponent.tsx")
+    log = _dialog_log(run_ts, ts_function, app, """
+closeAfterAsking();
+formValues = { name: "typed" };
+answer = false; closeAfterAsking();
+answer = true; closeAfterAsking();
+""")
+
+    assert log == ["closed", "Discard what you entered?", "Discard what you entered?", "closed"]
+    flat = _flat(table)
+    assert "const dialogRef = useDialog(showModal, closeAfterAsking);" in flat
+    assert 'if (event.key === "Escape") onEscape();' in app.file("components", "runtime", "useDialog.ts")
+    assert "onClick={() => { if (!hasUnsavedChanges()) { setShowModal(false); } }} style={{ position: \"fixed\"" in flat
+    # A reopened dialog is reset before it is painted: until then it held the last record's values as unsaved.
+    assert "useLayoutEffect(() => { if (showModal) { setValidationError(" in flat
+
+
+def test_the_tab_key_stays_in_the_dialog(build_app, run_ts, ts_function):
+    """Tab walked through the page the dialog covers before it reached the first field."""
+    log = _dialog_log(run_ts, ts_function, build_app(CLASSES, PAGES), """
+for (const [active, shift] of [[stops[2], false], [stops[0], true], [stops[1], false], [{}, false]] as any[]) {
+  document.activeElement = active;
+  keepTabInside(key("Tab", shift), dialog);
+}
+""")
+
+    assert log == ["focus first", "focus close", "focus first"]
+
+
+def test_the_dialog_and_its_errors_are_announced(build_app, run_ts, ts_function):
+    table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
+    flat = _flat(table)
+
+    assert 'role="dialog" aria-modal="true" aria-labelledby={`${id}-dialog-title`}' in flat
+    assert "<h4 id={`${id}-dialog-title`}" in flat and '{validationError && ( <div role="alert"' in flat
+    # Every control of a field that can be required or refused, the association class's included.
+    assert flat.count("{...controlState(`modal-input-${col.field}`, col.required)}") == 2
+    assert flat.count("{...controlState(`modal-input-${col.field}`, isAsked(col))}") == 1  # a link
+    assert flat.count("{...controlState(linkInputId, linkField.required)}") == 2
+    states = run_ts('const invalidFields = ["a"];\n' + ts_function(table, "  const controlState = ")
+                    + '\nconsole.log(JSON.stringify([controlState("a", true), controlState("b", false)]));\n')
+    assert states == [{"aria-required": True, "aria-invalid": True}, {}]
+
+
+def test_a_required_checkbox_is_not_marked_as_one_to_tick(build_app):
+    """"Insured *" read as "you have to tick this", while the dialog takes an unticked one as "no"."""
+    flat = _flat(build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx"))
+    checkbox = flat[flat.index("// For boolean fields, use checkbox"):]
+    checkbox = checkbox[:checkbox.index("</label>")]
+
+    assert "{col.label}" in checkbox and "col.required" not in checkbox
+
+
+def test_a_float_with_a_precision_is_bound_by_what_its_column_holds():
+    price = Property(name="price", type=FloatType, precision=5, scale=2, max_value=50)
+    # The steps of a browser start at the minimum: from 0.005 on it would refuse 19.99
+    discount = Property(name="discount", type=FloatType, precision=4, scale=2, min_value=0.005, max_value=19.99)
+    whole = Property(name="whole", type=FloatType, precision=3)
+    ratio = Property(name="ratio", type=FloatType)
+    item = Class(name="Item", attributes={price, discount, whole, ratio})
+    table = Table(name="ItemTable", title="Items", action_buttons=True,
+                  columns=[FieldColumn(label="Price", field=price), FieldColumn(label="Discount", field=discount),
+                           FieldColumn(label="Whole", field=whole),
+                           FieldColumn(label="Ratio", field=ratio)],
+                  data_binding=DataBinding(name="item_binding", domain_concept=item))
+    generator = ReactGenerator(model=DomainModel(name="Shop", types={item}), gui_model=_gui(table))
+    chart = _table_charts(generator)[0]
+
+    for columns in ({column["field"]: column for column in chart["columns"]}, _form_columns(generator)):
+        assert (columns["price"]["minValue"], columns["price"]["maxValue"], columns["price"]["step"]) == (
+            -999.99, 50, "0.01")
+        assert (columns["discount"]["minValue"], columns["discount"]["maxValue"]) == (0.01, 19.99)
+        assert (columns["whole"]["minValue"], columns["whole"]["maxValue"], columns["whole"]["step"]) == (
+            -999, 999, "1")
+        assert not {"minValue", "maxValue", "step"} & columns["ratio"].keys()
+
+
+def test_the_dialog_steps_by_the_scale_of_an_attribute_and_of_a_link(build_app):
+    """Only a model with a precision changes the dialog."""
+    link = [("fee", "float", {"precision": 6, "scale": 2}), ("bonus", "float")]
+    for fields, step in ((link, "(linkField.step ?? 'any')"), ([("fee", "float")], "'any'")):
+        app = build_app({"Author": [("name", "str")], "Book": [("title", "str")], "Contract": fields},
+                        {"Authors": [{"type": "table", "attributes": {"id": "t", "data-source": "cls-Author"}}]},
+                        [("writes", ("Author", "authors", "0..*"), ("Book", "books", "0..*"))], {"writes": "Contract"})
+        dialog, page = app.file("components", "table", "TableComponent.tsx"), app.page("Authors")
+        assert f"step={{linkField.type === 'float' ? {step} : undefined}}" in dialog
+        # A browser counts the steps from the minimum, and without one from the value typed: it took 5.555
+        assert ("min={linkField.minValue}" in dialog) == ("step?: string" in dialog) == (fields is link)
+        assert ('"step": "0.01"' in page) == ('"minValue": -9999.99' in page) == (fields is link)
+
+
+def test_an_edit_leaves_an_empty_yes_no_and_an_empty_choice_empty(build_app, run_ts):
+    """Saving another field of the row stored "no" where nobody had answered, and the default of a choice."""
+    table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
+    start = table.index("const value = formValues[col.field];\n                      if (")
+    branch = table[start:table.index("\n                    }\n                  });", start)]
+    sent = run_ts("""
+const toValue = (type: string, text: string): any => Number(text);
+const sent = (modalMode: string, type: string, nullable: boolean, value: any) => {
+  const processedValues: any = {}, col = { type, nullable, field: "f" }, formValues: any = { f: value }, editRowData: any = {};
+  (() => { """ + branch + """ })();
+  return processedValues;
+};
+console.log(JSON.stringify([
+  sent("edit", "bool", true, ""), sent("edit", "enum", true, ""), sent("edit", "bool", true, false),
+  sent("edit", "bool", true, true), sent("edit", "bool", false, ""), sent("edit", "enum", false, ""),
+  sent("add", "bool", true, ""), sent("add", "enum", true, ""), sent("edit", "int", true, ""),
+]));
+""")
+    assert sent == [{"f": None}, {"f": None}, {"f": False}, {"f": True}, {"f": False}, {}, {"f": False}, {}, {"f": None}]

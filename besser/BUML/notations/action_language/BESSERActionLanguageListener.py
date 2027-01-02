@@ -1,4 +1,4 @@
-# Generated from D:/Projects/BESSER/besser/BUML/notations/action_language/BESSERActionLanguage.g4 by ANTLR 4.13.2
+# Generated from BESSERActionLanguage.g4 by ANTLR 4.13.2
 from antlr4 import *
 if "." in __name__:
     from .BESSERActionLanguageParser import BESSERActionLanguageParser
@@ -7,6 +7,15 @@ else:
 
 # This class defines a complete listener for a parse tree produced by BESSERActionLanguageParser.
 class BESSERActionLanguageListener(ParseTreeListener):
+
+    # Enter a parse tree produced by BESSERActionLanguageParser#method_code.
+    def enterMethod_code(self, ctx:BESSERActionLanguageParser.Method_codeContext):
+        pass
+
+    # Exit a parse tree produced by BESSERActionLanguageParser#method_code.
+    def exitMethod_code(self, ctx:BESSERActionLanguageParser.Method_codeContext):
+        pass
+
 
     # Enter a parse tree produced by BESSERActionLanguageParser#function_definition.
     def enterFunction_definition(self, ctx:BESSERActionLanguageParser.Function_definitionContext):
@@ -41,6 +50,15 @@ class BESSERActionLanguageListener(ParseTreeListener):
 
     # Exit a parse tree produced by BESSERActionLanguageParser#statements.
     def exitStatements(self, ctx:BESSERActionLanguageParser.StatementsContext):
+        pass
+
+
+    # Enter a parse tree produced by BESSERActionLanguageParser#simple_statement.
+    def enterSimple_statement(self, ctx:BESSERActionLanguageParser.Simple_statementContext):
+        pass
+
+    # Exit a parse tree produced by BESSERActionLanguageParser#simple_statement.
+    def exitSimple_statement(self, ctx:BESSERActionLanguageParser.Simple_statementContext):
         pass
 
 
@@ -356,15 +374,6 @@ class BESSERActionLanguageListener(ParseTreeListener):
 
     # Exit a parse tree produced by BESSERActionLanguageParser#mult_div.
     def exitMult_div(self, ctx:BESSERActionLanguageParser.Mult_divContext):
-        pass
-
-
-    # Enter a parse tree produced by BESSERActionLanguageParser#remain.
-    def enterRemain(self, ctx:BESSERActionLanguageParser.RemainContext):
-        pass
-
-    # Exit a parse tree produced by BESSERActionLanguageParser#remain.
-    def exitRemain(self, ctx:BESSERActionLanguageParser.RemainContext):
         pass
 
 

@@ -1,11 +1,16 @@
 import warnings
 from enum import Enum
 from typing import Optional, Sequence
-from besser.BUML.metamodel.gui.graphical_ui import ViewComponent
+from besser.BUML.metamodel.gui.graphical_ui import RecordCollection, ViewComponent, _require_choice
 from besser.BUML.metamodel.gui.style import Alignment
 from besser.BUML.metamodel.gui.binding import DataBinding
 from besser.BUML.metamodel.gui.style import Styling
 from besser.BUML.metamodel.structural import Property
+from besser.utilities.utils import display_order_key, sort_screens
+
+DEFAULT_AGENT_TITLE = "BESSER Agent"
+"""The title the web editor gives every new agent component: one its user has not titled."""
+
 
 class AgentComponent(ViewComponent):
     """Represents a BESSER Agent component in the GUI.
@@ -13,7 +18,8 @@ class AgentComponent(ViewComponent):
     Args:
         name (str): The name of the agent component.
         agent_name (str | None): The name of the agent diagram to reference.
-        agent_title (str | None): Display title for the agent component.
+        agent_title (str | None): Display title for the agent component. ``None`` and
+            ``DEFAULT_AGENT_TITLE`` both mean that it has no title of its own.
     """
 
     def __init__(
@@ -45,6 +51,92 @@ class AgentComponent(ViewComponent):
     @agent_title.setter
     def agent_title(self, value: Optional[str]):
         self._agent_title = value
+
+
+LOGIN_PROVIDERS = ("google", "microsoft")
+"""The OpenID providers a ``LoginComponent`` can offer."""
+
+
+class LoginComponent(ViewComponent):
+    """Where people sign in to the app. An app with one on any of its pages asks for a signed-in person on all of them.
+
+    The client ids and secrets of the providers are no part of the model: the generated app reads them from its
+    environment.
+
+    Args:
+        name (str): The name of the login component.
+        providers (Sequence[str]): The OpenID providers to choose from, out of ``LOGIN_PROVIDERS``. Defaults to none.
+        password (bool): Whether it also asks for a user name and a password. Defaults to True.
+        title (str | None): Its heading. ``None`` is the generated app's own, ``""`` none.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        providers: Sequence[str] = (),
+        password: bool = True,
+        title: Optional[str] = None,
+        **kwargs,
+    ):
+        super().__init__(name, **kwargs)
+        self.providers = providers
+        self.password = password
+        self.title = title
+
+    @property
+    def providers(self) -> list[str]:
+        """list[str]: The OpenID providers to choose from, each once, in the order they are shown."""
+        return list(self._providers)
+
+    @providers.setter
+    def providers(self, value: Sequence[str]):
+        if isinstance(value, str):
+            raise ValueError(f"providers must be a list, not the text {value!r}")
+        self._providers = list(dict.fromkeys(_require_choice(item, LOGIN_PROVIDERS, "providers") for item in value or ()))
+
+    @property
+    def password(self) -> bool:
+        """bool: Whether it asks for a user name and a password."""
+        return self._password
+
+    @password.setter
+    def password(self, value: bool):
+        if not isinstance(value, bool):
+            raise ValueError(f"password must be True or False, got {value!r}")
+        self._password = value
+
+    @property
+    def title(self) -> Optional[str]:
+        """Optional[str]: Its heading."""
+        return self._title
+
+    @title.setter
+    def title(self, value: Optional[str]):
+        self._title = value
+
+
+def login_components(gui_model) -> list[LoginComponent]:
+    """The login components of a GUI model, at any depth, in the order of its pages. None for no GUI model."""
+    found = []
+
+    def look(elements):
+        for element in sorted(elements or (), key=lambda element: (*display_order_key(element), element.name)):
+            if isinstance(element, LoginComponent):
+                found.append(element)
+            look(getattr(element, "view_elements", None))
+
+    for module in sorted(getattr(gui_model, "modules", None) or (), key=lambda module: module.name):
+        for screen in sort_screens(module.screens):
+            look(screen.view_elements)
+    return found
+
+
+def login_providers(gui_model) -> list[str]:
+    """The OpenID providers that the login components of a GUI model offer, each once, in the order of
+    ``LOGIN_PROVIDERS``."""
+    chosen = {provider for component in login_components(gui_model) for provider in component.providers}
+    return [provider for provider in LOGIN_PROVIDERS if provider in chosen]
+
 
 class Series(ViewComponent):
     """Represents a data series in a chart.
@@ -844,17 +936,24 @@ class RadialBarChart(Chart):
             f"end_angle={self.end_angle}, inner_radius={self.inner_radius})"
         )
 
+COLUMN_FORMATS = ("auto", "number", "currency", "percent", "badge", "link", "image")
+
+
 class Column:
     """Represents a column in a table.
 
     Args:
         label (str): The display label of the column.
+        format (str): How the values are shown: ``"auto"`` (from the attribute's type), ``"number"``,
+            ``"currency"``, ``"percent"``, ``"badge"``, ``"link"`` or ``"image"`` (default: ``"auto"``).
 
     Attributes:
         label (str): The display label of the column.
+        format (str): How the values are shown.
     """
-    def __init__(self, label: str):
+    def __init__(self, label: str, format: str = "auto"):
         self.label = label
+        self.format = format
 
     @property
     def label(self) -> str:
@@ -865,6 +964,20 @@ class Column:
     def label(self, value: str):
         """Property: Set the label of the column."""
         self._label = value
+
+    @property
+    def format(self) -> str:
+        """Property: Get how the values of the column are shown."""
+        return self._format
+
+    @format.setter
+    def format(self, value: str):
+        """Property: Set how the values of the column are shown.
+
+        Raises:
+            ValueError: If the value is not one of ``COLUMN_FORMATS``.
+        """
+        self._format = _require_choice(value, COLUMN_FORMATS, "format")
 
 class FieldColumn(Column):
     """Represents a field column in a table.
@@ -877,8 +990,8 @@ class FieldColumn(Column):
         field (Property): The property representing the field.
     """
 
-    def __init__(self, label: str, field: Property):
-        super().__init__(label)
+    def __init__(self, label: str, field: Property, format: str = "auto"):
+        super().__init__(label, format)
         self.field = field
 
     @property
@@ -912,9 +1025,10 @@ class LookupColumn(Column):
         self,
         label: str,
         path: Property,
-        field: Property
+        field: Property,
+        format: str = "auto",
     ):
-        super().__init__(label)
+        super().__init__(label, format)
         self.path = path
         self.field = field
 
@@ -953,8 +1067,8 @@ class ExpressionColumn(Column):
         expression (str): The expression used to compute the column value.
     """
 
-    def __init__(self, label: str, expression: str):
-        super().__init__(label)
+    def __init__(self, label: str, expression: str, format: str = "auto"):
+        super().__init__(label, format)
         self.expression = expression
 
     @property
@@ -970,8 +1084,10 @@ class ExpressionColumn(Column):
     def __repr__(self):
         return f"ExpressionColumn(label={self.label}, expression={self.expression})"
 
-class Table(ViewComponent):
+class Table(RecordCollection):
     """Represents a table component in the dashboard.
+
+    ``row_screen``, ``sort_field`` and ``sort_direction`` are those of :class:`RecordCollection`.
 
     Args:
         name (str): The name of the table.
@@ -981,12 +1097,14 @@ class Table(ViewComponent):
         rows_per_page (int): Number of rows shown per page.
         title (str | None): Optional title of the table.
         primary_color (str | None): Optional primary color used for the header/background.
+        searchable (bool): Whether the table has a search box (default: True).
 
     Attributes:
         show_header (bool): Whether to render the table header.
         striped_rows (bool): Whether to alternate row backgrounds.
         show_pagination (bool): Whether to display pagination controls.
         rows_per_page (int): Number of rows per page when pagination is enabled.
+        searchable (bool): Whether the table has a search box.
     """
 
     def __init__(
@@ -1000,6 +1118,7 @@ class Table(ViewComponent):
         primary_color: Optional[str] = None,
         columns: Optional[Sequence[Column]] = None,
         action_buttons: bool = False,
+        searchable: bool = True,
         **kwargs,
     ):
         super().__init__(name, **kwargs)
@@ -1011,6 +1130,7 @@ class Table(ViewComponent):
         self.rows_per_page = rows_per_page
         self.columns = list(columns or [])
         self.action_buttons = action_buttons
+        self.searchable = searchable
 
     @property
     def title(self) -> Optional[str]:
@@ -1099,6 +1219,16 @@ class Table(ViewComponent):
         """Property: Set whether action buttons are displayed."""
         self._action_buttons = bool(value)
 
+    @property
+    def searchable(self) -> bool:
+        """Property: Get whether the table has a search box."""
+        return self._searchable
+
+    @searchable.setter
+    def searchable(self, value: bool):
+        """Property: Set whether the table has a search box."""
+        self._searchable = bool(value)
+
     def __repr__(self):
         return (
             f"Table(name={self.name}, show_header={self.show_header}, "
@@ -1111,7 +1241,7 @@ class MetricCard(ViewComponent):
 
     Args:
         name (str): The name of the metric card.
-        metric_title (str): The title displayed on the metric card.
+        metric_title (str): The title displayed on the metric card (default: ``title``, when that is given).
         format (str): The format for displaying the value ('number', 'currency', 'percentage', 'time').
         value_color (str): The color of the value text.
         value_size (int): The font size of the value text.
@@ -1146,7 +1276,8 @@ class MetricCard(ViewComponent):
         **kwargs,
     ):
         super().__init__(name, **kwargs)
-        self.metric_title = metric_title
+        # Every other component calls it ``title``: a card given only that one shows it.
+        self.metric_title = title if title and metric_title == "Metric Title" else metric_title
         self.format = format
         self.value_color = value_color
         self.value_size = value_size
@@ -1298,6 +1429,7 @@ class MapLayer(ViewComponent):
         weight_field (Property | None): Attribute holding heatmap intensity weight.
         geojson_field (Property | None): Attribute holding a GeoJSON string (geojson / choropleth).
         value_field (Property | None): Numeric attribute for choropleth colour scale.
+        label (str | None): What the legend calls the layer; its ``name`` when ``None``.
         **kwargs: Forwarded to :class:`ViewComponent` (e.g. ``data_binding``, ``styling``).
     """
 
@@ -1311,9 +1443,11 @@ class MapLayer(ViewComponent):
         weight_field: Optional[Property] = None,
         geojson_field: Optional[Property] = None,
         value_field: Optional[Property] = None,
+        label: Optional[str] = None,
         **kwargs,
     ):
         super().__init__(name, **kwargs)
+        self.label = label
         self.layer_type = layer_type
         self.latitude_field = latitude_field
         self.longitude_field = longitude_field
@@ -1438,7 +1572,7 @@ class MapLayer(ViewComponent):
         # Attribute-name inspection of the bound domain class
         domain_class = self.data_binding.domain_concept if self.data_binding else None
         if domain_class is not None:
-            attr_names = {a.name.lower() for a in domain_class.attributes}
+            attr_names = {a.name.lower() for a in domain_class.all_attributes()}
             if "geometry" in attr_names:
                 return MapLayerType.choropleth if "value" in attr_names else MapLayerType.geojson
             has_lat = bool(attr_names & {"latitude", "lat"})
@@ -1455,6 +1589,10 @@ class MapLayer(ViewComponent):
         )
 
 
+# The centre and zoom of a map nobody set them on: this metamodel's, and what the web editor writes.
+_DEFAULT_MAP_VIEWS = {(0.0, 0.0, 10), (49.6116, 6.1319, 12)}
+
+
 class Map(ViewComponent):
     """Represents an interactive map component that displays OpenStreetMap tiles via Leaflet.
 
@@ -1469,6 +1607,8 @@ class Map(ViewComponent):
         center_latitude (float): Initial map centre latitude (default: 0.0).
         center_longitude (float): Initial map centre longitude (default: 0.0).
         zoom (int): Initial zoom level (default: 10).
+        fit_to_data (bool | None): Whether the map opens on its markers and shapes instead of the
+            centre and zoom. ``None`` (default) decides: see :meth:`effective_fit_to_data`.
         layers (list[MapLayer] | None): Data layers to render; defaults to an empty list.
         data (list | None): Deprecated, ignored — kept so pre-7.14 ``Map(name, data=[...])``
             callers fail softly instead of binding the list to another parameter.
@@ -1483,6 +1623,7 @@ class Map(ViewComponent):
         center_latitude: float = 0.0,
         center_longitude: float = 0.0,
         zoom: int = 10,
+        fit_to_data: Optional[bool] = None,
         layers: Optional[list] = None,
         data: Optional[list] = None,
         **kwargs,
@@ -1492,6 +1633,7 @@ class Map(ViewComponent):
         self.center_latitude = center_latitude
         self.center_longitude = center_longitude
         self.zoom = zoom
+        self.fit_to_data = fit_to_data
         self.layers = layers
         if data is not None:
             warnings.warn(
@@ -1544,6 +1686,23 @@ class Map(ViewComponent):
     def zoom(self, value: Optional[int]):
         """Set the initial zoom level."""
         self._zoom = value
+
+    # --- fit_to_data ---
+    @property
+    def fit_to_data(self) -> Optional[bool]:
+        """Optional[bool]: Whether the map opens on its data; ``None`` when it was not said."""
+        return self._fit_to_data
+
+    @fit_to_data.setter
+    def fit_to_data(self, value: Optional[bool]):
+        """Set whether the map opens on its data."""
+        self._fit_to_data = value
+
+    def effective_fit_to_data(self) -> bool:
+        """Whether the map opens on its data: as set, else when nobody chose a centre or a zoom."""
+        if self._fit_to_data is not None:
+            return self._fit_to_data
+        return (self.center_latitude, self.center_longitude, self.zoom) in _DEFAULT_MAP_VIEWS
 
     # --- layers ---
     @property

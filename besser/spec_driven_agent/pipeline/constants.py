@@ -63,8 +63,12 @@ RUN_DIR_PREFIX = "besser_llm_"
 # Where the agent is told to put a finished file the user asked for: an ordinary folder.
 DELIVERABLES_DIR = "deliverables"
 # Where a build writes. Left out of the delivery, except a file the app's own
-# code opens there (``state/built_results.py``).
+# code opens there (``state/built_results.py``) and the project's own source
+# (``state/project_files.py``).
 BUILD_OUTPUT_DIRS = frozenset({"dist", "build", "target"})
+# MSBuild's output, only beside a project file: elsewhere ``bin`` holds scripts.
+MSBUILD_OUTPUT_DIRS = frozenset({"bin", "obj"})
+MSBUILD_PROJECT_SUFFIXES = (".csproj", ".fsproj", ".vbproj")
 
 # Dependency, build and run-internal directories that are not part of the app.
 _RECIPE_EXCLUDED_DIRS = {
@@ -115,7 +119,7 @@ _REVISION_PROJECT_OUTPUT_DIRS = {
     "coverage": ("package.json",),  # jest / vitest / c8
     "htmlcov": ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt",
                 "pytest.ini", "tox.ini"),  # coverage.py / pytest-cov
-    "obj": (".csproj", ".fsproj", ".vbproj"),  # MSBuild intermediate output
+    "obj": MSBUILD_PROJECT_SUFFIXES,  # MSBuild intermediate output
 }
 # Data and media a running app writes (a CSV store, an uploaded photo): their
 # path counts, their content does not, so the app's own writes are no edit.
@@ -317,9 +321,10 @@ _APPLICATION_PRIMARY_TOOLS = frozenset(_APPLICATION_OUTPUT_DIRS)
 # The generators a modify run regenerates and merges after a model change (#659):
 # on 44 FastAPI runs, regenerating kept every app working.
 REGENERABLE_GENERATORS = frozenset({"generate_fastapi_backend", "generate_web_app"})
-# A generator regenerated only in part: the workspace paths it regenerates, those
-# derived from the domain model alone. The web app's pages and components need
-# the GUI model, which a model change does not bring.
+# A generator regenerated only in part by a model change: the workspace paths it
+# regenerates and merges, those that are no screen: of the GUI model they need only
+# whether and how people sign in. A modify run that has a GUI model brings the web
+# app's pages and components up to both models by a simpler rule (``regeneration.follow_screens``).
 REGENERATED_PATHS = {"generate_web_app": ("web_app/backend/", "web_app/frontend/src/api/generated/")}
 
 

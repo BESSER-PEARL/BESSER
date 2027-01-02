@@ -81,8 +81,10 @@ def test_the_options_survive_export_and_reimport():
     with open(path, encoding="utf-8") as handle:
         code = handle.read()
 
-    entry = project_to_json(code)["diagrams"]["GUINoCodeDiagram"]
-    reimported = process_gui_diagram((entry[0] if isinstance(entry, list) else entry)["model"], class_json, domain)
+    diagrams = project_to_json(code)["diagrams"]
+    class_json = diagrams["ClassDiagram"][0]["model"]
+    domain = process_class_diagram({"title": "Domain", "model": class_json})
+    reimported = process_gui_diagram(diagrams["GUINoCodeDiagram"][0]["model"], class_json, domain)
 
     dropdown = _dropdown(_forms(reimported)[0])
     assert _options(dropdown) == [("low", "Low"), ("normal", "Normal"), ("High", "High")]

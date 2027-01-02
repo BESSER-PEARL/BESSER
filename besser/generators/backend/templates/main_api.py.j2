@@ -1,4 +1,11 @@
+{% if nearest_function %}
+import ast
+import difflib
+{% endif %}
 import importlib.util
+{% if nearest_function %}
+import inspect
+{% endif %}
 import os
 import time as time_module
 import logging
@@ -7,15 +14,24 @@ import fastapi.routing
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import {% if classes | selectattr("is_abstract") | list %}configure_mappers, {% endif %}Session
 from sqlalchemy.exc import SQLAlchemyError, IntegrityError
 from starlette.routing import compile_path
 from pydantic_classes import *
 from sql_alchemy import *
+{% if underscore_classes %}
+from pydantic_classes import {{ underscore_classes | join('Create, ') }}Create
+{% endif %}
+{% if underscore_types %}
+from sql_alchemy import {{ underscore_types | join(', ') }}
+{% endif %}
 import database as database_module
 from database import get_db, integrity_error_detail
+{% if accounts %}
+import accounts
+{% endif %}
 {% for class in classes %}
-from routers import {{ class.name | lower }} as {{ class.name | lower }}_router
+from routers import {{ class.name | router_module }} as {{ class.name | lower }}_router
 {% if class.methods %}from routers import {{ class.name | lower }}_methods as {{ class.name | lower }}_methods_router
 {% endif %}
 {% endfor %}
@@ -41,10 +57,18 @@ def _is_password_key(key) -> bool:
     return bool(words) and words[0] not in ("is", "has") and _PASSWORD_WORD.fullmatch(words[-1]) is not None
 
 
+{% if password_named %}
+def _is_record(key, item) -> bool:
+    """Whether the key names a class or an association end of the model, not a password: it holds records."""
+    return key in {{ password_named }} and (item is None or isinstance(item, (dict, list)))
+
+
+{% endif %}
 def _without_passwords(value):
     if isinstance(value, dict):
         return {key: _without_passwords(item) for key, item in value.items()
-                if isinstance(item, (bool, int, float)) or not _is_password_key(key)}
+                if isinstance(item, (bool, int, float)) or not _is_password_key(key)
+{%- if password_named %} or _is_record(key, item){% endif %}}
     if isinstance(value, list):
         return [_without_passwords(item) for item in value]
     return value
@@ -93,6 +117,12 @@ app = FastAPI(
     ]
 )
 
+{% if accounts %}
+# Every request needs a signed-in account, also to what extensions.py adds; accounts.py names the open routes.
+# Before the CORS layer, so that a browser app on another origin can read the refusal.
+accounts.install(app)
+
+{% endif %}
 # Enable CORS for all origins (for development). Any origin is only safe without
 # credentials; to send cookies, list the frontend's origins and set allow_credentials=True.
 app.add_middleware(
@@ -193,7 +223,9 @@ async def http_exception_handler(request: Request, exc: HTTPException):
             "error": exc.detail if isinstance(exc.detail, str) else "HTTP Error",
             "message": exc.detail,
             "detail": exc.detail
-        }
+        }{% if accounts %},
+        headers=exc.headers{% endif %}
+
     )
 
 ############################################
@@ -202,11 +234,57 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 #   (or anywhere on PYTHONPATH). No generation writes or overwrites it. It may define
 #     before_routers(app)   routes added here win over the generated ones with the same path
 #     setup(app)            routers, middleware and startup hooks, added after the generated ones
+{% if nearest_function %}
+#   and for a class X of the model, run whichever route writes the record; a parent's also for its subclasses:
+#     check_X(x, db)          before a new or changed X is stored: raise HTTPException(422, "...") to refuse it
+#     check_X(x, db, before)  the same, with the attributes and links to one record of x as they were before the
+#                             request: before.status; before is None for a new X
+#     before_delete_X(x, db)  before an X is deleted: raise HTTPException(409, "...") to keep it
+#     after_change_X(x, db)   after an X was created, changed or deleted: what it sets on records is stored too
+#   None of them commits: the request does.
+{% endif %}
 #
 ############################################
 extensions = importlib.import_module("extensions") if importlib.util.find_spec("extensions") else None
 if hasattr(extensions, "before_routers"):
     extensions.before_routers(app)
+{% if nearest_function %}
+
+
+{{ nearest_function }}
+
+def takes_before(name, function):
+    """Whether ``function`` is a check with the session as second parameter and a third one, for the record as it was: one
+    that has a default of its own is that only when it is called before."""
+    given = [parameter for parameter in inspect.signature(function).parameters.values()
+             if parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)]
+    return (name.startswith("check_") and len(given) > 2 and re.search({{ session_name | tojson }}, given[1].name) is not None
+            and (given[2].default is inspect.Parameter.empty or given[2].name == "before"))
+
+
+{{ listener_names }}
+
+_listeners = listener_names(extensions.__spec__.loader.get_source("extensions")) if extensions else ()
+for _name, _function in vars(extensions).items() if extensions else ():
+    _near = nearest_function(_name, {{ classes | map(attribute="name") | list }}) if inspect.isfunction(_function) else None
+    if _near is None or _name in _listeners:
+        continue
+    _given = ("record", "db", "before") if takes_before(_near, _function) else ("record", "db")
+    try:
+        inspect.signature(_function).bind(*_given)
+        _fits = not inspect.iscoroutinefunction(_function)
+    except TypeError:
+        _fits = False
+    if _near == _name and _fits:
+        database_module.FUNCTIONS[_name] = _function
+        if "before" in _given:
+            database_module.give_before(_name)
+    elif _near == _name:
+        _before = ", before" if _name.startswith("check_") and len(inspect.signature(_function).parameters) == 3 else ""
+        logger.warning("extensions.py: %s is not run by its name: write it as def %s(record, db%s)", _name, _name, _before)
+    elif _fits:
+        logger.warning("extensions.py: %s is not run by its name. Is it meant to be %s?", _name, _near)
+{% endif %}
 
 ############################################
 #
@@ -310,6 +388,45 @@ if hasattr(extensions, "setup"):
             "extensions.py: %s %s is never called: %s %s was added before it and answers the same requests. "
             "Add it in before_routers(app) instead of setup(app) to have it answer first.",
             _method, _path, _method, _answering)
+{% if classes | selectattr("is_abstract") | list %}
+
+# An abstract class without a table is mapped once its subclasses are known, those of extensions.py included:
+# until then a query for it fails.
+configure_mappers()
+{% if not classes | reject("tableless") | list %}
+# It does nothing while no class has a table: map them one by one.
+{% for class in classes %}
+{{ class.name }}.__declare_first__()
+{% endfor %}
+{% endif %}
+{% endif %}
+{% if computed %}
+
+database_module.fill_computed_values()
+{% endif %}
+
+# What the database holds from an earlier version of the model, and the app does not show.
+for _sentence in database_module.left_over(database_module.Base.metadata):
+    logger.info(_sentence)
+{% if not accounts %}
+
+
+def _has_unused_accounts():
+    """Whether people made accounts in this database, for a version of the app that asked them to sign in."""
+    if "besser_account" in database_module.Base.metadata.tables:  # a table of the model
+        return False
+    from sqlalchemy import inspect as _inspect, text as _sql_text
+    with database_module.SessionLocal() as session:
+        return (_inspect(session.connection()).has_table("besser_account")
+                and session.execute(_sql_text("SELECT COUNT(*) FROM besser_account")).scalar() > 0)
+
+
+if _has_unused_accounts():
+    logger.warning("Everybody who reaches this app can read and change its data: it was generated without sign-in, and its "
+                   "database has the accounts of people who signed in before. To ask them to sign in again, generate the "
+                   "app with the option accounts=true ('People sign in' in the editor): their accounts are still there.")
+{% endif %}
+{% if launcher %}
 
 ############################################
 # Maintaining the server
@@ -317,3 +434,4 @@ if hasattr(extensions, "setup"):
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", {% if port %}{{ port }}{%else%}8000{%endif%})))
+{%- endif %}

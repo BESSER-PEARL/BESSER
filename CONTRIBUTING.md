@@ -120,7 +120,8 @@ that opens room for the best design.
 
 ### Prerequisites
 
-- **Python 3.10, 3.11, or 3.12** (CI tests against all three).
+- **Python 3.11 or 3.12**, the versions CI tests (see
+  [DEVELOPMENT_SETUP.md](DEVELOPMENT_SETUP.md)).
 - **Git**, including submodule support.
 - **Node.js 20+** *(only if you plan to run the web modeling editor frontend
   locally — matches the frontend repo's CI)*.
@@ -206,7 +207,6 @@ testing.
 | `besser/utilities/web_modeling_editor/frontend/` | Frontend submodule (separate repo). |
 | `docs/` | Sphinx documentation published to [besser.readthedocs.io](https://besser.readthedocs.io/). |
 | `tests/` | Test suite mirroring the source layout. |
-| `start.sh` / `start.bat` | Helper scripts for local demos. |
 | `docker-compose.yml` | Full local stack. |
 
 For a deeper architectural overview, see the
@@ -248,8 +248,9 @@ Fix lint warnings before opening a PR. CI will fail on lint errors.
 - **Generators (`besser/generators/`)** — inherit from
   [`GeneratorInterface`](besser/generators/generator_interface.py); place
   Jinja2 templates in `generators/<name>/templates/`; register the generator
-  in `besser/utilities/web_modeling_editor/backend/config/generators.py` if it
-  should be exposed via the web editor.
+  with one `GeneratorSpec` entry in
+  [`besser/generators/registry.py`](besser/generators/registry.py), which the
+  web editor and the Spec-Driven Agent read.
 - **Metamodel (`besser/BUML/metamodel/`)** — keep changes backward-compatible
   where possible; mirror existing patterns (private fields with validating
   setters, `Element → NamedElement → …` hierarchy).
@@ -276,10 +277,18 @@ the full picture.
 
 ## ✅ Testing Your Changes
 
-Run the full suite before pushing:
+Run the tests of the area you changed before pushing. They mirror the source
+tree:
 
 ```bash
-python -m pytest
+python -m pytest tests/generators/sqlalchemy
+```
+
+CI runs the full suite for every pull request, on several runners at once. On
+one machine it takes about an hour with four workers:
+
+```bash
+python -m pytest tests -n auto --dist loadfile
 ```
 
 For quick feedback, run the same checks as the CI quick group. They cover
@@ -308,12 +317,15 @@ python -m pytest tests/generators -m integration
 python -m pytest tests/workflows -m e2e
 ```
 
-CI runs every group on Python 3.11 and 3.12. To reproduce a job, replace
-`quick` with `agent-1`, `agent-2`, `agent-3` or `other` and install the full
-CI dependencies from `.github/workflows/ci.yml`. Agent groups distribute
+CI runs every group on Python 3.12, and on 3.11 too for pushes and pull requests
+into `master`. To reproduce a job, replace
+`quick` with `cli`, `agent-1`, `agent-2`, `agent-3`, `backend` or `other` and
+install that group's dependencies from `.github/workflows/ci.yml`. The cli group
+holds the tests of the `besser` command (`tests/cli`), the backend group those of
+the FastAPI generator (`tests/generators/backend`). Agent groups distribute
 sorted test files round-robin, keeping the three most expensive modules
 on separate runners. The other group collects everything outside
-the agent and quick groups. Append `--collect-only` to inspect membership.
+the agent, cli, backend and quick groups. Append `--collect-only` to inspect membership.
 Each job reports every test phase that takes at least one second, including fixture setup.
 
 While iterating, target the area you are changing:
@@ -582,7 +594,7 @@ later. Linking a follow-up issue is even better.
 
 ### Review & merging
 
-- All PRs must pass automated checks (tests on Python 3.10/3.11/3.12, Ruff
+- All PRs must pass automated checks (tests on Python 3.11/3.12, Ruff
   lint, frontend lint+build, CodeQL).
 - At least one maintainer review is required, per the
   [governance rules](GOVERNANCE.md).

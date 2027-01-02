@@ -62,9 +62,9 @@ Quality Assurance
 
 * Run the automated tests relevant to your change from the repository root::
 
-     python -m pytest tests/
+     python -m pytest tests/generators/sqlalchemy
 
-  CI runs ``python -m pytest tests/ -n auto -q --tb=short`` (``-n auto`` is pytest-xdist, in the ``dev`` extra).
+  CI runs the full suite for every pull request; do not wait for it locally, where it takes about an hour on 4 cores.
   See :doc:`contributor_guide` for the full testing guidance.
 * Build the documentation (``cd docs && make html``) when altering files under
   ``docs/`` or when the change impacts user-facing guidance.

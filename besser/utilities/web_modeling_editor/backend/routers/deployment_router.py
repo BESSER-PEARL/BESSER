@@ -14,6 +14,7 @@ import asyncio
 import ipaddress
 
 from fastapi import APIRouter, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
 # Backend models
 from besser.utilities.web_modeling_editor.backend.models import (
@@ -157,8 +158,9 @@ async def deploy_app(input_data: DiagramInput, request: Request, settings: Setti
             if not os.path.exists(project_dir) or not os.listdir(project_dir):
                 raise ValueError("Django project generation failed: Output directory is empty")
 
-            await asyncio.to_thread(run_docker_compose, directory=project_dir, project_name=project_name)
-            return {"status": "deployed", "project_name": project_name}
+            password = await asyncio.to_thread(run_docker_compose, directory=project_dir, project_name=project_name)
+            return {"status": "deployed", "project_name": project_name,
+                    "admin_username": "admin", "admin_password": password}
 
         else:
             raise ValueError("Deployment only possible for Django projects")
@@ -182,4 +184,5 @@ async def feedback_endpoint(feedback: FeedbackSubmission):
     Raises:
         HTTPException: If feedback processing fails
     """
-    return submit_feedback(feedback)
+    # The mail server may take up to its 30 s timeout: off the event loop.
+    return await run_in_threadpool(submit_feedback, feedback)

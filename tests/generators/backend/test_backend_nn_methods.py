@@ -94,6 +94,8 @@ def test_docker_files_include_the_network_runtime(tmp_path):
 
     dockerfile = (out / "Dockerfile").read_text(encoding="utf-8")
     assert "COPY nn_runtime.py ./" in dockerfile
+    # The FastAPI and uvicorn that requirements.txt pins need Python 3.10
+    assert dockerfile.startswith("FROM python:3.11-slim\n")
     assert "COPY neural_networks/ ./neural_networks/" in dockerfile
     assert "torch" in (out / "requirements.txt").read_text(encoding="utf-8")
 

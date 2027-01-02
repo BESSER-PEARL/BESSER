@@ -184,7 +184,7 @@ class OclToAlloy:
 
     def _integer(self, node: IntegerLiteralExpression) -> "Term":
         self.literals.add_integer(node.value)
-        return Term(str(node.value), "Int")
+        return Term(f"minus[0, {-node.value}]" if node.value < 0 else str(node.value), "Int")
 
     def _boolean(self, node: BooleanLiteralExpression) -> "Term":
         self._types.add("Bool")

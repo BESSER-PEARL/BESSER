@@ -16,7 +16,7 @@ As an example, let's look at our Python class code generator below. Notice how t
     this method contains the parameters ``model`` (indicating the B-UML model) and ``output_dir`` (the directory where 
     the generated code will be stored) which is optional.
 * ``generate()`` method 
-    to generate the ``classes.py`` file. The M2T transformation (lines 30 to 34) is performed using 
+    to generate the ``classes.py`` file. The M2T transformation is performed using 
     `Jinja <https://jinja.palletsprojects.com/>`_, a templating engine for generating template-based documents. However,
     you could use the tool of your choice for these transformations.
 
@@ -66,20 +66,41 @@ need a GUI model next to the class diagram) sets ``needs_beyond_one_diagram`` to
 ``/generate-output``, which carries one diagram, then answers 400 with that text instead of running it.
 
 The entry also describes the generator's constructor, which is how
-``besser.generators.runner.run_generator`` (the function behind the editor's generation endpoints)
-builds it:
+``besser.generators.runner.run_generator`` (the function behind the editor's generation endpoints and
+the :doc:`besser generate <../cli>` command) builds it:
 
 * ``models`` (default ``("domain",)``) names the models the constructor takes, in argument order,
   before ``output_dir``: ``("domain", "gui")`` for a generator called as
   ``MyGenerator(model, gui_model, output_dir=...)``. The kinds are ``domain``, ``gui``, ``object``,
   ``agent``, ``quantum``, ``nn``, ``bpmn``, ``deployment`` and ``uml_deployment``.
-* The options are keyword arguments of the constructor, each declared as a JSON Schema property
-  (``type`` ``boolean``, ``integer``, ``string`` or ``array``; optionally ``enum``, ``default``,
-  ``description``). ``GeneratorSpec.options`` is the agent tool's ``parameters`` plus
-  ``extra_options``, where the options the agent is not offered go. ``run_generator`` refuses an
-  option that is not declared, so declare every one a caller may set.
-* ``label`` says in a few words what the generator produces; an entry with an agent tool uses the
-  tool's ``label``.
+* ``declared`` holds the options, keyword arguments of the constructor. Each is one
+  ``GeneratorOption``: its name, a label, a plain sentence, its type and allowed values, its default,
+  and what it needs from the model. The editor's generate dialog, the check of a request, the
+  :doc:`besser generate <../cli>` command and the page :doc:`options` are derived from it, so there is
+  nothing else to write but a translation of the label and the sentence in the editor
+  (``generation.options.fields`` of ``packages/i18n/<language>/webapp.json``; English is shown without
+  one). The Spec-Driven Agent chooses from the options too; ``agent=False`` keeps one that only the owner
+  of the app decides out of its tool. An option that is not
+  declared is refused by ``run_generator``, so declare every one a caller may set::
+
+      GeneratorSpec(
+          id="my_generator",
+          class_path="besser.generators.my_generator:MyGenerator",
+          declared=(
+              GeneratorOption(name="with_index", label="Index file", default=False,
+                              description="Also write a file that lists the classes"),
+          ),
+          ...
+      )
+* ``label`` says in a few words what the generator produces, for ``besser generators``; an entry
+  with an agent tool uses the tool's ``label``.
+
+A generator can also answer the ``besser`` command before any build, through two optional class
+methods of ``GeneratorInterface`` (both have a default, so existing generators are unaffected):
+``check_model(*models, **options)`` returns the problems of a model the generator cannot generate
+(empty by default), and ``describe_class(model, class_, **options)`` returns what it writes for one
+class (``None`` by default). The command calls them for a generator a project declares in its
+``besser.toml``: see :ref:`cli-own-generator`.
 
 ``tests/generators/test_runner.py`` checks each entry against the constructor's signature. A
 constructor that needs more than ``(*models, output_dir=..., **options)`` gets a builder in

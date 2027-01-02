@@ -11,6 +11,7 @@ import json
 import re
 import wave
 from copy import deepcopy
+from html import unescape
 from html.parser import HTMLParser
 
 from .tts import Text2Speech
@@ -25,6 +26,14 @@ PROTECTED_TEXT = re.compile(r"\{\{.*?\}\}|\$\{.*?\}|\{[\w.]+\}|https?://\S+", re
 # Inline and block tags prose may contain.
 READING_TAGS = {"p", "div", "section", "article", "main", "aside", "span", "strong", "b", "em", "i", "u", "small", "br", "a", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"}
 _NON_PROSE_TAGS = {"button", "input", "textarea", "select", "table", "script", "style", "code", "pre", "svg", "iframe", "audio"}
+
+
+_WRITTEN_ENTITY = re.compile(r"&(?:#\d+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);")
+
+
+def text_node_text(content: str) -> str:
+    """The text of a GrapesJS text node, which can hold ``&amp;``. In ``?x=1&copy=2`` nothing is an entity."""
+    return _WRITTEN_ENTITY.sub(lambda entity: unescape(entity.group()), content)
 
 
 class ReadAloudAudioError(RuntimeError):
@@ -97,6 +106,8 @@ def reading_text(component, *, allowed_tags=None, skip_summaries=False):
     content = component.get("content", "")
     if not isinstance(content, str) or PROTECTED_TEXT.search(content):
         return None
+    if component.get("type") == "textnode":
+        return " ".join(text_node_text(content).split())  # text, in which "<title>" is no tag
     parsed = _ReadingText(content)
     if not parsed.valid:
         return None

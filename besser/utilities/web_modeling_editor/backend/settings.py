@@ -27,7 +27,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _TRUTHY = ("1", "true", "yes", "on")
 
 
-# How long a BESSER temp directory, a spec-driven run's folders included, is kept (services/cleanup.py).
+# How long a BESSER temp directory is kept (services/cleanup.py). The folders of a finished
+# spec-driven run are kept longer when the two lifetimes below say so.
 TEMP_DIR_MAX_AGE_HOURS = 24
 
 
@@ -185,7 +186,7 @@ class BackendSettings(BaseSettings):
         description="How long a finished run's workspace stays: what a modify run, a push and the events need.")
     llm_archive_ttl_seconds: _PositiveInt = Field(
         86400, validation_alias="BESSER_LLM_ARCHIVE_TTL_SECONDS",
-        description="How long a finished run's download stays available: at least its workspace, at most a day.")
+        description="How long a finished run's download stays available: at least as long as its workspace.")
     llm_cost_emitter_interval_seconds: _PositiveFloat = Field(
         2.0, validation_alias="BESSER_LLM_COST_EMITTER_INTERVAL_SECONDS",
         description="Seconds between two cost events on a run's stream.")
@@ -316,6 +317,24 @@ class BackendSettings(BaseSettings):
         description="Maximum heap of each Alloy Analyzer JVM (-Xmx), in MB, so that a large search "
                     "cannot exhaust the host's memory.")
 
+    # -- AI features on the server's OpenAI key ------------------------------
+    # For requests that bring no key of their own (services/server_ai_key.py).
+    # Off: on a server the internet reaches, anyone could spend the operator's key.
+    server_ai_allow_anonymous: _Flag = Field(
+        False, validation_alias="BESSER_SERVER_AI_ALLOW_ANONYMOUS",
+        description="Serve requests without a GitHub session on the server's OpenAI key too, for an "
+                    "installation without GitHub sign-in.")
+    server_ai_rate_limit_window_seconds: _PositiveInt = Field(
+        3600, validation_alias="BESSER_SERVER_AI_RATE_LIMIT_WINDOW_SECONDS",
+        description="Window of the rate limit on the server's OpenAI key.")
+    server_ai_rate_limit_max_requests: _PositiveInt = Field(
+        60, validation_alias="BESSER_SERVER_AI_RATE_LIMIT_MAX_REQUESTS",
+        description="Requests one GitHub account, or one client address without a session, may make on the "
+                    "server's OpenAI key per window.")
+    server_ai_max_input_chars: _PositiveInt = Field(
+        300_000, validation_alias="BESSER_SERVER_AI_MAX_INPUT_CHARS",
+        description="Characters one request may send on the server's OpenAI key, over all its calls.")
+
     # -- Agent simulation ----------------------------------------------------
     # The rate limiter is per process: the backend runs one uvicorn worker.
     agent_simulator_url: Annotated[str, BeforeValidator(_simulator_url)] = Field(
@@ -412,9 +431,7 @@ class BackendSettings(BaseSettings):
         self.llm_default_max_runtime_seconds = min(
             self.llm_default_max_runtime_seconds, self.llm_max_runtime_seconds_hard_cap)
         self.llm_default_max_turns = min(self.llm_default_max_turns, self.llm_max_turns_hard_cap)
-        # The hourly temp cleanup deletes run folders older than it allows, downloads included.
-        self.llm_archive_ttl_seconds = min(max(self.llm_archive_ttl_seconds, self.llm_download_ttl_seconds),
-                                           TEMP_DIR_MAX_AGE_HOURS * 3600)
+        self.llm_archive_ttl_seconds = max(self.llm_archive_ttl_seconds, self.llm_download_ttl_seconds)
         return self
 
 

@@ -9,9 +9,9 @@ same request got a frontend in English and none in German or Spanish; the
 models decide it now. The idiom block came from request words too, not from
 the routing answer.
 
-React stays the default whenever the routed stack names no other frontend
-framework, so the React guards (``plugins: [react()]``) are never stripped by a
-missing or unknown value.
+React stays the default when no stack is named, so the React guards
+(``plugins: [react()]``) are never stripped by a missing value. A named stack
+without a frontend framework (Spring Boot, Express) is named as it is.
 """
 
 from types import SimpleNamespace
@@ -81,9 +81,16 @@ def test_a_routed_frontend_framework_gets_no_react_text(tmp_path, routed_stack, 
     assert "React" not in rule
 
 
-@pytest.mark.parametrize("routed_stack", [None, "", "Spring Boot", "Express", "a shop for vintage records",
-                                          "Spring Boot 3 + H2", "Python3 + Flask", "React18"])
-def test_no_frontend_framework_named_keeps_the_react_guards(tmp_path, routed_stack):
+@pytest.mark.parametrize("routed_stack", ["Spring Boot", "Express", "Spring Boot 3 + H2", "Python3 + Flask"])
+def test_a_named_stack_without_a_frontend_framework_is_named_itself(tmp_path, routed_stack):
+    task, = _frontend_tasks(_orch(tmp_path, routed_stack=routed_stack))
+    assert "React" not in task and f"({routed_stack})" in task
+    rule = _rule_15(routed_stack=routed_stack)
+    assert "React" not in rule and "in the stack the user named" in rule
+
+
+@pytest.mark.parametrize("routed_stack", [None, "", "React18", "Express + React"])
+def test_no_stack_named_keeps_the_react_guards(tmp_path, routed_stack):
     orch = _orch(tmp_path, routed_stack=routed_stack)
     assert _frontend_tasks(orch) == [orch._FRONTEND_CHECKLIST_TASK]
     rule = _rule_15(routed_stack=routed_stack)

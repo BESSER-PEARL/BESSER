@@ -7,6 +7,8 @@ commented-out TODO) and the runtime blocks had no aggregation. Now
 aggregation sums it, one without a field counts the records, and a chart
 series groups the records by its label field.
 """
+import json
+
 from besser.BUML.metamodel.gui.binding import DataAggregation
 from besser.BUML.metamodel.gui.dashboard import BarChart, MetricCard
 
@@ -72,12 +74,29 @@ def test_metric_cards_aggregate_all_records(build_app, jsx):
 
     block = app.file("components", "runtime", "MetricCardBlock.tsx")
     assert "getLastValue" not in block
-    assert 'normalizeAggregation(aggregation) ?? (dataField ? "sum" : "count")' in block
     assert "setValue(metricValue(data, dataBinding?.data_field, dataBinding?.aggregation));" in block
 
-    runtime = app.file("components", "runtime", "aggregate.ts")
-    assert 'if (aggregation === "count") return rows.length;' in runtime
-    assert "values.reduce((total, value) => total + value, 0) / values.length" in runtime
+
+def test_a_metric_card_without_a_value_has_none(build_app, run_ts, ts_modules):
+    """The average of no records was 0, which reads as a real average."""
+    app = build_app(CLASSES, {"Dashboard": [_metric("tasks", "Tasks")]})
+    block = app.file("components", "runtime", "MetricCardBlock.tsx")
+    start = block.index("const metricValue")
+    source = ts_modules(app, "components/runtime/aggregate.ts") + block[start:block.index("\n};\n", start) + 4]
+
+    def value(rows, *arguments):
+        arguments = ", ".join("undefined" if one is None else f'"{one}"' for one in arguments)
+        return run_ts(f"{source}\nconst rows: any[] = {rows};\nconsole.log(JSON.stringify(metricValue(rows, {arguments})));")
+
+    rows = '[{ hours: 1, tags: [{ n: 2 }, { n: 3 }] }, { hours: 4, tags: [] }, { hours: null, tags: [{ n: 5 }] }]'
+    assert value(rows, None, None) == 3
+    assert value(rows, None, "avg") == 3
+    assert value(rows, "hours", None) == 5
+    assert value(rows, "hours", "average") == 2.5
+    assert value(rows, "tags.n", "sum") == 10
+    assert value("[]", "hours", "sum") == 0 and value("[]", None, "count") == 0
+    for aggregation in ("avg", "min", "max", "median", "first", "last"):
+        assert value("[]", "hours", aggregation) is None
 
 
 def test_a_chart_series_counts_or_sums_per_label(build_app, jsx):
@@ -87,11 +106,6 @@ def test_a_chart_series_counts_or_sums_per_label(build_app, jsx):
     by_status = jsx(page, "ChartBlock", 'id="by-status"')
     assert '"aggregation": "count"' in by_status and '"labelField": "status"' in by_status
     assert '"aggregation": "sum"' in jsx(page, "ChartBlock", 'id="hours"')
-
-    block = app.file("components", "runtime", "ChartBlock.tsx")
-    assert "combined[key][s.name || \"Series\"] = aggregate(rows, aggregation, s.dataField);" in block
-    # A bound series with no value field counts records per label.
-    assert '? "count"' in block
 
 
 def test_the_aggregation_survives_export_and_reimport(build_app):
@@ -118,3 +132,47 @@ def test_the_aggregation_survives_export_and_reimport(build_app):
     page = (entry[0] if isinstance(entry, list) else entry)["model"]["pages"][0]
     card = page["frames"][0]["component"]["components"][0]
     assert card["attributes"]["aggregation"] in ("avg", "average")
+
+
+def test_a_chart_without_series_groups_by_its_own_binding(build_app, jsx, run_ts, ts_function, ts_modules):
+    """A chart bound to a class itself (an editor chart without series, what ``besser model add-chart`` writes)
+    drew one point per record: a bar chart counting by status had an empty tick for each."""
+    dated = {"Task": [*CLASSES["Task"], ("day", "date")]}
+    charts = [{"type": "bar-chart", "attributes": {
+        "id": f"{how}-{by}", "chart-title": "Tasks", "data-source": "cls-Task", "aggregation": how,
+        "label-field": f"attr-Task-{by}", **({"data-field": "attr-Task-hours"} if how != "count" else {})}}
+        for how, by in (("count", "status"), ("sum", "title"), ("avg", "day"))]
+    app = build_app(dated, {"Dashboard": charts})
+    page = app.page("Dashboard")
+    bindings = []
+    for chart in charts:
+        block = jsx(page, "ChartBlock", f'id="{chart["attributes"]["id"]}"')
+        assert "series=" not in block
+        start = block.index("dataBinding={") + len("dataBinding={")
+        bindings.append(json.JSONDecoder().raw_decode(block[start:])[0])
+
+    runtime = app.file("components", "runtime", "ChartBlock.tsx")
+    rows = [{"title": "b", "status": "OPEN", "hours": 1, "day": "2026-03-10"},
+            {"title": "a", "status": "OPEN", "hours": 2, "day": "2026-01-05"},
+            {"title": "b", "status": "DONE", "hours": 6, "day": "2026-01-05"}]
+    points = run_ts("\n".join([
+        ts_modules(app, *(f"components/runtime/{name}.ts" for name in ("aggregate", "humanize", "chartData"))),
+        "type ChartBlockProps = any;",
+        runtime[runtime.index("const boundSeries = ("):runtime.index("export const ChartBlock")],
+        f"console.log(JSON.stringify({json.dumps(bindings)}.map((dataBinding: any) => {{",
+        f"  const [series] = boundSeries({{ dataBinding }}); return chartRows([series], {{ [series.name]: {json.dumps(rows)} }})",
+        "    .map((row: any) => row[series.name]); })));",
+    ]))
+    # One value per status and per title; dates in the order of time, not of the records.
+    assert points == [[2, 1], [7, 2], [4, 1]]
+
+
+def test_pie_and_radial_charts_draw_their_series(build_app):
+    """In a browser both stayed empty: the slices were read under the series' name while the rows hold
+    ``value``; the radial chart had no height, and its angles were on an axis of categories."""
+    app = build_app(CLASSES, {"Dashboard": [_chart("by-status", "count")]})
+    pie = app.file("components", "charts", "PieChartComponent.tsx")
+    assert "const dataKey = series[0].name;" in pie
+    assert "chartColors(data.length," in pie  # a slice each, not one color
+    radial = app.file("components", "charts", "RadialBarChartComponent.tsx")
+    assert "height={HEIGHT}" in radial and 'PolarAngleAxis({ type: "number"' in radial

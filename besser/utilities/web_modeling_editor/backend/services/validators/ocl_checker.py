@@ -1,20 +1,24 @@
 import ast
 import logging
 import re
+from types import SimpleNamespace
 from typing import Optional, Tuple
 
 from antlr4 import InputStream, CommonTokenStream
 from bocl import evaluator as bocl_evaluator
 from bocl.OCLWrapper import OCLWrapper
-from besser.BUML.metamodel.ocl.ocl import EnumLiteralExpression, LoopExp, PropertyCallExpression, VariableExp
+from besser.BUML.metamodel.ocl.ocl import (
+    CollectionLiteralExp, EnumLiteralExpression, LoopExp, OperationCallExpression, PropertyCallExpression, VariableExp,
+)
 from besser.BUML.metamodel.ocl.predicates import is_comparison, is_self
 from besser.BUML.metamodel.ocl.walk import walk
 from besser.BUML.metamodel.structural import Class, Enumeration, PrimitiveDataType, Property, ValidationIssue
-from besser.BUML.notations.ocl.api import parse_ocl
+from besser.BUML.notations.ocl.api import blank_comments, parse_ocl
 from besser.BUML.notations.ocl.BOCLLexer import BOCLLexer
 from besser.BUML.notations.ocl.BOCLParser import BOCLParser
 from besser.BUML.notations.ocl.error_handling import BOCLErrorListener, BOCLSyntaxError
 from besser.BUML.notations.ocl.pretty_printer import pretty_print
+from besser.generators.rule_coverage import CHECKING_GENERATORS, unchecked_rules
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +29,14 @@ logger = logging.getLogger(__name__)
 # 2026-01-15 (2026115) sorts after 2026-02-01 (202621) and never equals the
 # zero-padded ``Date::today()`` (20260115).
 _UNEVALUABLE_TEMPORAL_TYPES = {"date", "datetime", "time"}
+
+# The operations and iterators ``bocl`` 1.0.4 evaluates, by the name of their node. It writes any other
+# operation as its arguments alone: ``self.qty.mod(2) = 0`` became ``2 == 0``.
+_EVALUATED_OPERATIONS = {
+    "AND_BINARY", "OR_BINARY", "XOR_BINARY", "IMPLIES_BINARY", "Operation", "unary_not", "unary_minus",
+    "Size", "IsEmpty", "NotEmpty", "Sum", "INCLUDES", "EXCLUDES", "OCLISTYPEOF", "ALLInstances",
+}
+_EVALUATED_ITERATORS = {"forAll", "exists", "collect", "select", "reject"}
 
 OCL_CHECK_FAILED_MESSAGE = "The OCL constraints could not be checked because of an internal error."
 
@@ -143,10 +155,10 @@ def _evaluation_limitation(ast) -> Optional[str]:
     reasons: dict[str, str] = {}  # kind -> message; first occurrence wins
     for node in walk(ast):
         if isinstance(node, LoopExp):
-            if node.name == "closure":
-                # bocl 1.0.1 has no closure: it yields True, ``()`` or a
-                # Python syntax error whatever the object diagram.
-                reasons.setdefault("closure", "the 'closure' iterator")
+            if node.name not in _EVALUATED_ITERATORS:
+                # An unknown iterator yields True, ``()`` or a Python syntax
+                # error whatever the object diagram.
+                reasons.setdefault(node.name, f"the '{node.name}' iterator")
             names = [it.name for it in node.iterator]
             if len(names) > 1:
                 # The evaluator binds every iterator of a loop to the same
@@ -172,6 +184,12 @@ def _evaluation_limitation(ast) -> Optional[str]:
                             f"a nested '{inner.name}' that refers to the outer iterator "
                             f"variable '{names[0]}'",
                         )
+        elif isinstance(node, OperationCallExpression) and any(argument is None for argument in node.arguments):
+            reasons.setdefault("null", f"'null' ('{pretty_print(node)}')")
+        elif isinstance(node, CollectionLiteralExp):
+            reasons.setdefault("literal", f"a collection written out ('{pretty_print(node)}')")
+        elif isinstance(node, OperationCallExpression) and node.name not in _EVALUATED_OPERATIONS:
+            reasons.setdefault(node.name, f"the operation in '{pretty_print(node)}'")
         elif is_comparison(node):
             for operand in (node.arguments[0], node.arguments[2]):
                 kind = _comparison_operand_limitation(operand)
@@ -225,7 +243,7 @@ def _ensure_canonical_expression(constraint, kind: str, method=None) -> None:
     segment; if none is provided we fall back to an invariant-shaped
     header rather than emitting a half-broken precondition.
     """
-    expr = (constraint.expression or "").lstrip()
+    expr = blank_comments(constraint.expression or "").lstrip()
     if expr.lower().startswith("context"):
         return
     ctx = getattr(constraint, "context", None)
@@ -295,7 +313,7 @@ def _check_value_ranges(object_model) -> Tuple[list, list]:
     Returns ``(valid, invalid)``: one message per attribute that has a range
     invariant (``Property.value_range_constraint``) and a numeric slot. A slot
     is compared with ``min_value`` / ``max_value`` as numbers, not through the
-    invariant's OCL text: the B-OCL parser does not read a negative literal.
+    invariant's OCL text.
     """
     outside_by_attribute = {}
     # ``name_``: ``obj.name`` is the slot value when the class has a ``name`` attribute.
@@ -326,7 +344,30 @@ def _check_value_ranges(object_model) -> Tuple[list, list]:
     return valid, invalid
 
 
-def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = True):
+def rules_left_out(domain_model, generator: Optional[str] = None) -> dict[str, tuple[bool, str]]:
+    """The invariants a generated application does not check: rule name -> whether that leaves the rule without any
+    check, and what to say.
+
+    ``generator`` is the one about to run; without it, every generator whose applications check rules counts.
+    """
+    if not domain_model.constraints or generator is not None and generator not in CHECKING_GENERATORS:
+        return {}
+    try:
+        found = {name: unchecked_rules(domain_model, name)
+                 for name in ([generator] if generator else CHECKING_GENERATORS)}
+    except Exception:  # a model a generator cannot take is still checked: its rules are read without this answer
+        logger.exception("Could not tell which OCL rules the generated applications check")
+        return {}
+    left_out = {}
+    for rule in sorted(set().union(*found.values())):
+        where = [name for name, reasons in found.items() if rule in reasons]
+        applications = " or ".join(CHECKING_GENERATORS[name] for name in where)
+        left_out[rule] = (len(where) == len(found), f"not checked by {applications}: {found[where[0]][rule]}")
+    return left_out
+
+
+def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = True,
+                         left_out: Optional[dict[str, tuple[bool, str]]] = None):
     """
     Check all OCL constraints in the domain model — class invariants plus
     method preconditions and postconditions — and the value ranges of its
@@ -343,6 +384,10 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
     that are syntactically valid but could not be evaluated against
     ``object_model`` (see :func:`_evaluation_limitation`); they also appear
     in ``valid_constraints``, since no violation was found.
+
+    ``left_out`` (see :func:`rules_left_out`) says which invariants generated
+    applications do not check: one that none of them checks is a warning
+    instead of a valid constraint, any other entry says who leaves it out.
     """
     try:
         constraints = list(_collect_all_constraints(domain_model))
@@ -366,6 +411,7 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
 
         for label, kind, constraint in constraints:
             expression = constraint.expression
+            source = blank_comments(expression)  # what is parsed; messages show ``expression``
 
             def about(message: str, constraint=constraint) -> ValidationIssue:
                 """The message, pointing at the constraint and then its context class."""
@@ -393,9 +439,15 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
                     # text (set in ``parse_constraint_text``), so we can
                     # feed it directly to the BOCL parser.
                     try:
-                        _parse_only(expression)
+                        _parse_only(source)
+                        nowhere, note = (left_out or {}).get(constraint.name if kind == "invariant" else None, (False, ""))
+                        if nowhere:
+                            warnings.append(about(f"OCL {label} is {note}"))
+                            continue
+                        if note:
+                            note = f" - {note[0].upper()}{note[1:]}"
                         valid_constraints.append(about(
-                            f"✅ {label} '{expression}'{not_evaluated_note}{explanation_suffix}"
+                            f"✅ {label} '{expression}'{not_evaluated_note}{note}{explanation_suffix}"
                         ))
                     except BOCLSyntaxError as syntax_err:
                         invalid_constraints.append(about(
@@ -428,7 +480,7 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
                     # constraint to check", so we skip instead.
                     # Only attributes count: an association end (``self.books``)
                     # has no slot, and an object without links is a valid value.
-                    referenced_attrs = set(re.findall(r'self\.(\w+)', expression))
+                    referenced_attrs = set(re.findall(r'self\.(\w+)', source))
                     context_class = getattr(constraint, "context", None)
                     if isinstance(context_class, Class):
                         referenced_attrs &= {a.name for a in context_class.all_attributes()}
@@ -445,7 +497,8 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
                     parsed, limitation = _evaluation_limitation_for(constraint, domain_model)
                     if limitation is None:
                         try:
-                            result = parser.evaluate(constraint)
+                            result = parser.evaluate(SimpleNamespace(
+                                expression=source, context=constraint.context))
                         except BOCLSyntaxError:
                             raise
                         except Exception as eval_error:  # noqa: BLE001

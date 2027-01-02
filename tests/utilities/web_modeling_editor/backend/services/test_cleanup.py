@@ -50,3 +50,48 @@ def test_cleanup_removes_stale_current_and_legacy_dirs_only(tmp_path, monkeypatc
         assert not path.exists(), path.name
     assert fresh.is_dir()
     assert unrelated.is_dir()
+
+
+def _run_folders(root, run_id, *, finished, age_hours):
+    """The folders a run leaves in the run root, all ``age_hours`` old: ``{kind: path}``."""
+    workspace = root / f"{constants.LLM_TEMP_DIR_PREFIX}{run_id * 32}_abcd1234"
+    folders = {"workspace": workspace, "home": root / f"{workspace.name}.sandbox-home",
+               "seal": root / f"{workspace.name}.seal"}
+    if finished:
+        folders["download"] = root / f"{workspace.name}.download"
+    for path in folders.values():
+        path.mkdir()
+    if finished:
+        (folders["download"] / "manifest.json").write_text("{}", encoding="utf-8")
+    then = time.time() - age_hours * 3600
+    for path in folders.values():
+        os.utime(path, (then, then))
+    return folders
+
+
+def _kept(folders):
+    return {kind for kind, path in folders.items() if path.exists()}
+
+
+@pytest.mark.parametrize("download_hours, archive_hours, age_hours, kept", [
+    (30 * 24, 30 * 24, 25, {"workspace", "home", "seal", "download"}),
+    (30 * 24, 30 * 24, 31 * 24, set()),
+    (3, 30 * 24, 25, {"download"}),
+    # The defaults, and lifetimes shorter than the cleanup: a day, as before.
+    (3, 24, 25, set()),
+    (1, 2, 23, {"workspace", "home", "seal", "download"}),
+])
+def test_a_finished_run_is_kept_for_its_configured_lifetimes(
+        tmp_path, monkeypatch, download_hours, archive_hours, age_hours, kept):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "llm_run_workspace_root", str(tmp_path))
+    monkeypatch.setattr(settings, "llm_download_ttl_seconds", download_hours * 3600)
+    monkeypatch.setattr(settings, "llm_archive_ttl_seconds", archive_hours * 3600)
+    finished = _run_folders(tmp_path, "a", finished=True, age_hours=age_hours)
+    unfinished = _run_folders(tmp_path, "b", finished=False, age_hours=age_hours)
+
+    cleanup.cleanup_old_temp_files()
+
+    assert _kept(finished) == kept
+    # Nothing else removes a failed run's workspace, so it never lives longer than a day.
+    assert _kept(unfinished) == ({"workspace", "home", "seal"} if age_hours < 24 else set())

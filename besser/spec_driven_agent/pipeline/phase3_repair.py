@@ -92,8 +92,9 @@ from besser.spec_driven_agent.state.tracing import (
 )
 from besser.spec_driven_agent.validation.api_probe import confirmed_create_paths
 from besser.spec_driven_agent.validation.authorization_probe import sent_to_repair
-from besser.spec_driven_agent.validation.constructibility import CONSTRUCTED
+from besser.spec_driven_agent.validation.constructibility import CONSTRUCTED, tested_route
 from besser.spec_driven_agent.validation.issues import (
+    COMPILER_PREFIXES,
     OPEN_SINCE_PREVIOUS,
     PHASE3_SKIPPED,
     RUNTIME_CHECK_UNVERIFIED,
@@ -102,6 +103,7 @@ from besser.spec_driven_agent.validation.issues import (
     _hard_blockers,
     could_not_run,
     hidden_families,
+    partly_reported,
     is_completion_issue,
     judge_ran,
     required_check_unverified,
@@ -111,7 +113,7 @@ from besser.spec_driven_agent.validation.issues import (
 from besser.spec_driven_agent.validation.toolchain import (
     _toolchain_commands_for,
 )
-from besser.utilities.workspace_fs import copy_plain_file, copytree_plain, is_plain_entry, walk_plain
+from besser.utilities.workspace_fs import copy_plain_file, copytree_plain, is_plain_entry, open_plain, walk_plain
 
 logger = logging.getLogger(__name__)
 
@@ -133,12 +135,13 @@ _FIX_PROMPT_MAX_SCOPE_FILES = 40
 # errors it leaves. Other numbers (``/e2/`` and ``/e3/``) tell findings apart.
 _LINE_NUMBERS_RE = re.compile(r"line \d+|:\d+(?::\d+)?|\(\d+,\d+\)")
 # The route a runtime finding names: ``create contract: backend: POST /order/ - ...``
-# (``GET`` for a ``read contract:``).
-_POST_ROUTE_RE = re.compile(r": (?:POST|GET) (\S+) - ")
+# (``GET`` for a ``read contract:``). An update or delete keeps its method, which the route alone does not tell.
+_ROUTE_TESTED = r"(?:(?:POST|GET) (?=/)|(?=(?:PUT|DELETE) ))((?:[A-Z]+ )?\S+) - "
+_POST_ROUTE_RE = re.compile(": " + _ROUTE_TESTED)
 # What a runtime finding tests: its kind, backend and route. Its text is the error seen there.
 _RUNTIME_TARGET_RE = re.compile(
     r"(?:runtime unverified: )?(create contract|action call|create unverified|action unverified|read contract): "
-    r"(\S+): (?:POST|GET) (\S+) - ")
+    r"(\S+): " + _ROUTE_TESTED)
 # A probe verdict that says nothing about the create itself: the app refused the probe's account,
 # or the create needs a record of an entity the probe could not create.
 _NOT_REACHED = ("unauthorized", "unresolved")
@@ -188,6 +191,17 @@ def clip_finding(text: str) -> str:
     return f"{text[:head]} [... {cut} chars cut ...] {text[-_FIX_PROMPT_BLOCKER_TAIL_CHARS:]}"
 
 
+# How a failing ``test_api`` workflow is reported: the prefix, its name, `` failed:``.
+_API_SCENARIO_PREFIX = "api scenario: "
+
+
+def _failed_workflow(message: str) -> str | None:
+    """The name of the ``test_api`` workflow a finding reports as failing, else None."""
+    if not message.startswith(_API_SCENARIO_PREFIX):
+        return None
+    return message[len(_API_SCENARIO_PREFIX):].partition(" failed:")[0]
+
+
 def _finding_key(message: str):
     """What a finding tests, as attempts compare findings: a runtime finding by its kind,
     backend and route, any other by its message with line numbers masked (an edit moves
@@ -213,7 +227,7 @@ def _blocker_kind(message: str) -> str:
 # blocker - an observed failure, a contract, a requirement, or a kind added
 # later - keeps the behaviour sections in the fix prompt.
 _SOURCE_DEFECT_PREFIXES = _RUNTIME_FATAL_SOURCE_PREFIXES + (
-    "ruff:", "tsc [", "cargo [", "kotlinc [", "javac [", "frontend build [", "dependency conflict in",
+    "ruff:", *COMPILER_PREFIXES, "frontend build [", "dependency conflict in",
 )
 
 # A requirement text at least this long is cited by id wherever a blocker
@@ -896,8 +910,8 @@ class Phase3RepairMixin:
         if ruff_unrun and message.startswith("ruff:"):
             return True
         if unrun_scenarios:
-            if message.startswith("api scenario: "):
-                scenario_id = message[len("api scenario: "):].partition(" failed:")[0]
+            if message.startswith(_API_SCENARIO_PREFIX):
+                scenario_id = message[len(_API_SCENARIO_PREFIX):].partition(" failed:")[0]
                 if scenario_id in unrun_scenarios:
                     return True
             elif message.startswith("regression: api scenario "):
@@ -944,11 +958,12 @@ class Phase3RepairMixin:
 
     def _hidden_before(self, issues: list[ValidationIssue], facts, revision: str) -> set:
         """The check families that could not run on the tree before an attempt: from its
-        findings (``hidden_families``) and the probe's facts for it. Where the probe
+        findings (``hidden_families``, and ``partly_reported`` for a compiler that showed
+        only part of a project's errors) and the probe's facts for it. Where the probe
         measured that tree, its boot verdict alone says whether runtime checks ran.
         Creates and actions that needed a record are excused per entity instead
         (``_newly_reachable``)."""
-        hidden = hidden_families(issues)
+        hidden = hidden_families(issues) | partly_reported(issues)
         if facts and facts[0] == revision and facts[1]:
             hidden.discard(("runtime", ""))
             if any(backend.get("boot") != "ok" for backend in facts[1]):
@@ -971,7 +986,7 @@ class Phase3RepairMixin:
                 entity_of[("create contract:", entry.get("path"))] = name
                 entity_of[("rule:", entry.get("path"))] = name
                 for read in entry.get("reads") or []:
-                    entity_of[("read contract:", read.get("route"))] = name
+                    entity_of[("read contract:", tested_route(read))] = name
             for call in [*(backend.get("action_calls") or []), *(backend.get("actions") or [])]:
                 entity_of[("action call:", call.get("route"))] = call.get("entity")
 
@@ -1023,14 +1038,15 @@ class Phase3RepairMixin:
                 entry = found.get(action_entity.get((where, route)))
                 tested = exercised("POST", where, route)
             else:  # a read route is the create route or lies under it
-                under = [item for item in found.values() if item.get("path") and route.startswith(item["path"])]
+                method, _, path = route.rpartition(" ")
+                under = [item for item in found.values() if item.get("path") and path.startswith(item["path"])]
                 entry = max(under, key=lambda item: len(item["path"]), default=None)
-                tested = (exercised("GET", where, route) if kind == "read contract"
+                tested = (exercised(method or "GET", where, path) if kind == "read contract"
                           else confirmed(where, route))
             if entry is None or tested:
                 continue
             refused_read = kind == "read contract" and any(
-                read.get("route") == route and read.get("status") in (401, 403) for read in entry.get("reads") or [])
+                tested_route(read) == route and read.get("status") in (401, 403) for read in entry.get("reads") or [])
             if refused_read or entry.get("verdict") in _NOT_REACHED or (
                     kind != "read contract" and entry.get("verdict") == "registered"):
                 hidden.add(issue.message)
@@ -1050,9 +1066,10 @@ class Phase3RepairMixin:
         blocker now fails with another error (``_still_failing``); (2) every
         observed failure it added (``unresolved_defects``, compared by what it
         tests) belongs to a check
-        family that could not run before (``hidden``): fixing the front failure
-        of a layer shows what it hid; (3) the blocker count, leaving out the
-        added findings of those families, is no higher, a requirement whose
+        family that could not run before (``hidden``) or is a failing ``test_api`` workflow the
+        attempt itself wrote while it faced a blocker: fixing the front failure
+        of a layer shows what it hid, and a new workflow tested nothing before; (3) the blocker
+        count, leaving out the added findings of those families and workflows, is no higher, a requirement whose
         status fell counting as one more; at an equal blocker count, the same
         holds for the authorization warnings sent to repair counted with them; (4) a tree that started still starts;
         (5) where runtime checks ran before, no more entities fail to be created,
@@ -1060,8 +1077,19 @@ class Phase3RepairMixin:
         not create before (``_newly_reachable``).
         """
         reachable_finding, reachable_entity = self._newly_reachable(before_facts, after_facts)
+        # The workflows that existed before the attempt, under the names their findings use: those
+        # kept for a rollback, and any that already failed.
+        known_workflows = {record.get("scenario_id") or f"workflow {index}"
+                           for index, record in enumerate(self._snapshot_workflows[0].values(), 1)}
+        known_workflows |= {_failed_workflow(issue.message) for issue in before}
+        # Only where the attempt faced a blocker: a repair of warnings alone must not end with one.
+        faced_a_blocker = any(issue.severity == "blocker" for issue in before)
 
         def excused(message: str) -> bool:
+            # A workflow the attempt wrote tested nothing on the tree before it.
+            workflow = _failed_workflow(message)
+            if faced_a_blocker and workflow is not None and workflow not in known_workflows:
+                return True
             return could_not_run(message, hidden) or reachable_finding(message)
 
         removed = self._removed_entities(before_facts, after_facts)
@@ -1523,8 +1551,8 @@ class Phase3RepairMixin:
         recorded like Phase 2's.
 
         The prompt lists the current blockers in priority order, capped
-        in count and length (``_fix_prompt_blocker_lines``) — including any ``tsc [...]:`` / ``cargo [...]:`` /
-        ``kotlinc [...]:`` lines. When toolchain blockers are present,
+        in count and length (``_fix_prompt_blocker_lines``) — including any compiler's
+        (``COMPILERS``) lines. When toolchain blockers are present,
         a high-salience reminder is appended instructing the LLM to
         re-run the toolchain via ``run_command`` after each edit, so
         the model verifies its own fixes instead of stopping at the
@@ -1542,7 +1570,7 @@ class Phase3RepairMixin:
         # below. Every blocker, toolchain or not, is in the prompt's list.
         toolchain_blockers = [
             i for i in blockers
-            if i.message.startswith(("tsc [", "cargo [", "kotlinc [", "javac ["))
+            if i.message.startswith(COMPILER_PREFIXES)
         ]
 
         # The run-constant sections go in ``system``; this message holds only
@@ -1554,7 +1582,7 @@ class Phase3RepairMixin:
         context_at = len(prompt_parts)
         prompt_parts += [
             "## Current files and symbols (use these paths; do not invent models/ or schemas/ folders)",
-            build_inventory(self.output_dir, self.domain_model, self._generator_used or "existing workspace"),
+            build_inventory(self.output_dir, self.domain_model, self._generator_used),
             "",
         ]
         # The action handlers and the model-wide mutation manifest describe
@@ -1599,17 +1627,20 @@ class Phase3RepairMixin:
 
         prompt_parts.append("")
         prompt_parts.append(
-            "Repair in dependency order: first import/database startup, then "
-            "schema/router mismatches and failed creates, then business behavior. "
-            "Removing client-writable derived fields also requires implementing "
-            "their server defaults/computation and updating every route/form that "
-            "uses them. Do not delete business rules just to make startup pass. "
+            ("Repair in dependency order: first import/database startup, then "
+             "schema/router mismatches and failed creates, then business behavior. "
+             "Removing client-writable derived fields also requires implementing "
+             "their server defaults/computation and updating every route/form that "
+             "uses them. " if self._on_generated_stack() else
+             "Repair in dependency order: first what stops the build or the start, then behavior. ")
+            + "Do not delete business rules just to make startup pass. "
             "Call validate_app after each coherent change for fresh diagnostics. "
-            "A model-authored API assertion is not the specification: inspect a "
-            "failed scenario with test_api(action='get', scenario_id=...) before "
-            "changing code. If its expectation contradicts the original request, "
-            "correct that same scenario with a specification-grounded correction_reason. "
-            "Do not change correct behavior to satisfy a mistaken assertion. "
+            + ("A model-authored API assertion is not the specification: inspect a "
+               "failed scenario with test_api(action='get', scenario_id=...) before "
+               "changing code. If its expectation contradicts the original request, "
+               "correct that same scenario with a specification-grounded correction_reason. "
+               if self._test_api_offered else "")
+            + "Do not change correct behavior to satisfy a mistaken assertion. "
             "Do not invent authentication, new roles, or destructive data deletion "
             "from a generic usability or release requirement."
         )
@@ -1621,8 +1652,10 @@ class Phase3RepairMixin:
 
         # A fresh conversation: nothing read in an earlier round is in it.
         self.executor.forget_shown_results()
+        self.executor.keep_full_views()
         seeded = {} if verification_only else self._seed_named_files(
-            [rel for issue in sorted(blockers, key=self._repair_priority) for rel, _ in named.get(issue.message, [])])
+            [rel for issue in sorted(blockers, key=self._repair_priority)
+             for rel in [*(rel for rel, _ in named.get(issue.message, [])), *self._judged_files(issue)]])
         files_at = len(prompt_parts)
         if seeded:
             prompt_parts.extend(["", "The files these blockers name, as read_file returns them now (each read_id "
@@ -1750,7 +1783,7 @@ class Phase3RepairMixin:
                     lambda history: self._shrink_fix_history(history, opening, brief, prefix_tokens, list(seeded)))
             except InvalidApiKeyError:
                 # Same rule as Phase 2: an auth failure must PROPAGATE so the
-                # runner reports INVALID_KEY. Swallowed here it would read as
+                # runner names the key. Swallowed here it would read as
                 # "repair interrupted", which tells the user nothing about the
                 # one thing they can fix.
                 raise
@@ -1974,6 +2007,20 @@ class Phase3RepairMixin:
         return ["## Domain model detail of the classes these blockers name (read_model shows any other)",
                 to_prompt_json(details), ""] if details else []
 
+    def _judged_files(self, issue: ValidationIssue) -> list[str]:
+        """The files the judge cited or asked to read for a requirement blocker, where they exist.
+
+        Shown to the attempt, never added to its edit scope: for a missing screen they are
+        where the judge found nothing."""
+        status = requirement_status(issue.message)
+        if not status:
+            return []
+        return _requirements_ledger.resolved_focus_paths(
+            dict.fromkeys(self._workspace_file_list()),
+            [path for verdict in self._requirement_verdicts if verdict.get("id") == status[0]
+             for path in [*_requirements_ledger.cited_paths(verdict.get("evidence")),
+                          *verdict.get("inspection_paths", [])]])
+
     def _seed_named_files(self, paths: list[str]) -> dict[str, str]:
         """``{path: prompt block}``: the files the blockers name, in order, read through
         ``read_file`` so a re-read in this conversation is answered with a stub. A file
@@ -1986,7 +2033,7 @@ class Phase3RepairMixin:
             try:
                 if os.path.getsize(path) > budget:
                     continue
-                with open(path, encoding="utf-8") as handle:
+                with open_plain(path, root=self.output_dir, encoding="utf-8") as handle:
                     lines = handle.read().split("\n")
             except (OSError, UnicodeDecodeError):
                 continue
@@ -2026,7 +2073,7 @@ class Phase3RepairMixin:
             except ValueError:
                 continue
             try:
-                with open(path, "r", encoding="utf-8") as fh:
+                with open_plain(path, "r", root=workspace, encoding="utf-8") as fh:
                     lines = fh.read().splitlines()
             except (OSError, UnicodeError):
                 continue
@@ -2086,8 +2133,9 @@ class Phase3RepairMixin:
             # a rollback must never revert (see _ROLLBACK_PRESERVED).
             for item in os.listdir(self.output_dir):
                 src = os.path.join(self.output_dir, item)
-                # A planted link would be copied as its target's contents.
-                if item in _ROLLBACK_PRESERVED or not is_plain_entry(src):
+                # A planted link would be copied as its target's contents. Installed packages stay
+                # where they are, and a restore carries them over (``_carry_over_ignored_dirs``).
+                if item in _ROLLBACK_PRESERVED or item in _SNAPSHOT_IGNORED_DIRS or not is_plain_entry(src):
                     continue
                 dst = os.path.join(staging_path, item)
                 if os.path.isdir(src):
@@ -2104,6 +2152,7 @@ class Phase3RepairMixin:
             self._snapshot_calls = len(self.tool_calls_log)
             self._snapshot_task_writes = self.executor.task_writes()
             self._snapshot_check_credits = self.executor.check_credits()
+            self._snapshot_generated = (self._generator_options, self._screen_output)
             self._keep_workflows()
             # The snapshot copied the sealed records: a restore puts their seal back with them.
             keep_snapshot_seal(self.output_dir)
@@ -2181,6 +2230,8 @@ class Phase3RepairMixin:
                 call["rolled_back"] = True
             self.executor.restore_task_writes(self._snapshot_task_writes)
             self.executor.restore_check_credits(self._snapshot_check_credits)
+            # A component added since then is gone with its files.
+            self._generator_options, self._screen_output = self._snapshot_generated
             self._restore_workflows(*self._snapshot_workflows)
         logger.info("Restored from snapshot")
         return True

@@ -197,7 +197,7 @@ def test_valueless_radios_not_bound_to_an_enumeration_submit_their_label():
 
 
 def _export(components, class_json):
-    """The GUI JSON exported back from the B-UML project code of ``components``, and that code."""
+    """The GUI and class JSON read back from the B-UML project code of ``components``, and that code."""
     domain = process_class_diagram({"title": "Domain", "model": class_json})
     gui_json = {"pages": [{"id": "p", "name": "Tasks", "frames": [{"component": {
         "type": "wrapper", "components": components}}]}], "styles": []}
@@ -206,22 +206,22 @@ def _export(components, class_json):
     project_to_code(Project(name="p", models=[domain, gui], metadata=Metadata(description="d")), path)
     with open(path, encoding="utf-8") as handle:
         code = handle.read()
-    entry = project_to_json(code)["diagrams"]["GUINoCodeDiagram"]
-    return (entry[0] if isinstance(entry, list) else entry)["model"], code, domain
+    diagrams = project_to_json(code)["diagrams"]
+    return diagrams["GUINoCodeDiagram"][0]["model"], diagrams["ClassDiagram"][0]["model"], code
 
 
 def test_the_groups_and_their_option_values_survive_export_and_reimport():
-    class_json = _task_classes()
-    exported, code, domain = _export([_form(*STATUS_WRAPPED, *PRIORITY_WRAPPED)], class_json)
+    exported, class_json, code = _export([_form(*STATUS_WRAPPED, *PRIORITY_WRAPPED)], _task_classes())
     assert 'SelectOption(value="low", label="Low, when idle")' in code
 
     for _ in range(2):
+        domain = process_class_diagram({"title": "Domain", "model": class_json})
         status, priority = _radio_groups(_forms(process_gui_diagram(exported, class_json, domain))[0])
         assert _options(status) == [("Open", "Open"), ("Closed", "Closed")]
         assert status.required is True and status.label == "Status"
         assert status.data_binding.data_field.name == "status"
         assert _options(priority) == [("low", "Low, when idle"), ("high", "High")]
-        exported = _export(exported["pages"][0]["frames"][0]["component"]["components"], class_json)[0]
+        exported, class_json, _ = _export(exported["pages"][0]["frames"][0]["component"]["components"], class_json)
 
 
 def _tree(node):

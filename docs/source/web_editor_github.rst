@@ -24,6 +24,9 @@ The pieces
      - Every GitHub REST call: listings across pages, blobs, trees, commits,
        refs, merges, pull requests, tarballs. ``push_directory_to_repo`` and
        ``commit_tree`` hold the push and merge rules below.
+   * - ``backend/services/deployment/deploy_push.py``
+     - The push of a deploy: which commits it starts from, and what happens
+       when they are not known.
    * - ``backend/services/deployment/repo_model.py``
      - The layout of a BESSER repository, the ``BESSER-Origin`` trailer,
        credential redaction, ``ModelMerge``.
@@ -97,8 +100,9 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
   is, so a push with no other change makes no commit.
 - The ``besser`` topic on the repository, which is how the repo browser lists
   BESSER projects first.
-- Commits BESSER makes end with ``BESSER-Origin: editor`` or
-  ``BESSER-Origin: spec-driven-agent``; the history uses it to tell them from a
+- Commits BESSER makes end with ``BESSER-Origin: editor``,
+  ``BESSER-Origin: spec-driven-agent`` or, for ``besser push``,
+  ``BESSER-Origin: cli``; the history uses it to tell them from a
   person's commits.
 - A deploy push (``/deploy-webapp``) records its generator as a run push
   does: ``.besser_attribution.json`` and ``.agent-trace/<id>.json`` credit the
@@ -106,12 +110,14 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
   ``besser_push``, and the record's run section is ``{"kind": "generate",
   "run_id", "generator", "options", "besser_version", "at"}``. Its commit ends
   with ``BESSER-Run: <id>`` and ``BESSER-Origin: editor``. A deploy to an
-  existing repository, which keeps the repository's other files, builds on the
+  existing repository, which keeps the repository's other files and the ``README.md``,
+  ``.gitignore`` and ``.dockerignore`` files it already has, builds on the
   repository's attribution state and ``.agent-trace/`` folder: the state keeps
   the authors of the files the deploy does not write, and ``index.json`` lists
   every record. When GitHub cannot return them, the deploy still goes through
   but writes no record and no ``BESSER-Run`` trailer, leaving the repository's
-  records as they were.
+  records as they were. When someone changed them since the last deploy, it
+  adds only its own ``.agent-trace/<id>.json``.
 - A Spec-Driven Agent download (a ZIP) carries what a hand push of it needs:
   the model the run built from (``buml/`` and ``.besser/project.json``, as a
   push writes them), ``.besser/delivery.json`` (``{"run_id", "delivered_as",
@@ -143,13 +149,39 @@ written, by every path including ``/github/deploy-webapp``; the editor keeps the
 (``shared/utils/redactedSecrets.ts``). New repositories are private unless the
 user asks otherwise.
 
+``/github/deploy-webapp`` generates the code from the same redacted diagram, so
+no generated file holds a credential either. In the agent's ``config.yaml`` each
+one is an environment variable, named after its place there: ``nlp.openai.api_key``
+is ``${OPENAI_API_KEY}``, ``platforms.telegram.token`` ``${TELEGRAM_TOKEN}`` and the
+password of the database ``shop`` ``${SQL_SHOP_DB_PASSWORD}``. ``render.yaml`` lists
+them with ``sync: false``, so Render asks for the values when it creates the
+service (for an existing service they are entered on its Environment page), and
+its start command writes them into ``config.yaml`` there. Any other start (``python
+<agent_name>.py``, ``docker-compose up --build``) reads ``config.yaml`` as it is:
+write each value over its ``${NAME}`` first, and do not commit that. ``warnings`` of
+the answer names the settings of each service and says this, and so does the README of
+a new repository; ``config.yaml`` says it in its first lines. A credential in another place, such as the code of a tool, is
+``[REDACTED]`` in the generated file, which ``warnings`` names too. An agent without
+credentials is deployed with the ``config.yaml`` the user wrote.
+
+``/spec-driven/push-to-github`` with the code of a generator replaces the keys, tokens
+and passwords in its YAML files with ``[REDACTED]``, and ``warnings`` names the files.
+
 Sign-in and the session
 -----------------------
 
 ``/github/auth/login`` redirects to GitHub; the callback exchanges the code for
-a token, keeps the token server-side and returns to the editor with a session
-id in the URL fragment, which browsers never send to a server. The editor keeps
-that id in ``sessionStorage`` and sends it in the ``X-GitHub-Session`` header,
+a token, keeps the token server-side and returns to the editor with a one-time
+code in the URL fragment (``#github_code=...``). A sign-in belongs to the tab
+that started it: that tab keeps a random verifier in ``sessionStorage`` and
+sends its SHA-256 as ``challenge`` to ``/github/auth/login``, and
+``POST /github/auth/session`` gives the session id and the account name only for
+the code together with that verifier. The code lasts two minutes and works once.
+The editor ignores a session found in its URL. A login without a ``challenge``
+still returns the session in the fragment, for one release, for editor tabs
+loaded before the update; so deploy the backend before the editor.
+
+The editor keeps the session id in ``localStorage`` and sends it in the ``X-GitHub-Session`` header,
 never in a URL, where proxy and access logs would record it (logout takes it in
 its JSON body). The backend ignores a ``session_id`` query parameter: a request
 carrying only that is unauthenticated. Sessions live in the
@@ -199,8 +231,20 @@ commit the run started from, recorded in the run's
 
 - **The branch has not moved**: the branch is fast-forwarded.
 - **It has moved**: the commit is merged with the newer ones (next section).
+- **The base is not in the branch** (the run started from another branch): only what
+  the run changed since its base reaches the branch, as one commit, and ``warnings``
+  says so. The other commits of the branch it started from stay there, and the
+  README and the run records of the target branch are left as they are.
 - **The merge fails**: the commit stays on a ``besser/sync-<sha>`` branch and the
-  answer is ``status: "conflict"``. Nothing is overwritten.
+  answer is ``status: "conflict"``. Nothing is overwritten. When the base is not in the
+  branch, that commit starts where the two histories parted: each file on it is the
+  target branch's with the run's change merged in, and has the run's text only in the
+  lines that do not fit. Its pull request shows a conflict where the target branch
+  changed the same lines, and merging it takes nothing back. ``warnings`` names a file
+  that the run deleted or set back although the target branch got it on its own: a pull
+  request cannot show that.
+- **The branch does not exist (any more)**: an agent push answers 422 and names it.
+  Nothing is pushed to another branch in its place.
 - **The branch moves while committing** (someone pushed between reading the
   head and moving it, which GitHub refuses with 422): the commit is made again
   on the new head, once; a second race is reported as a conflict (HTTP 409).
@@ -238,6 +282,49 @@ compares the run's files with GitHub's recursive tree of the base commit:
   list and is still read), and a path missing from it (an ``export-ignore``
   file the archive left out, say) is kept;
 - a push that changes nothing makes no commit.
+
+A deploy to an existing repository (``/github/deploy-webapp``, for a web app and
+for a standalone chatbot) follows the same rules through
+``services/deployment/deploy_push.py``. The editor sends two bases: its last
+synced commit for the model, and the last deploy's own commit
+(``own_commit_sha``), which holds the code as BESSER generated it, for the
+generated files. An edit someone made to a generated file is therefore merged
+even after the editor synced it.
+
+When the editor remembers no deploy (an older project, another browser), the
+last one is found in the repository: the newest commit that changed
+``.agent-trace/`` (one page of history, ten deploys at most) whose
+``BESSER-Run`` record names the same generator and whose ``.besser/project.json``
+shares a diagram with the project. BESSER writes that record since 8.11.0.
+
+Seen from a deploy that holds a model change this editor never loaded, the
+editor's model reads as a decision to remove that change. So a deploy found this
+way is used as follows:
+
+* The editor sent a synced commit: a deploy holding any model commit that is not
+  part of it, whoever made it, is passed over for an older one, and the model
+  merge keeps the change. It is used after all when the editor's model already
+  holds everything that deploy changed since the synced commit: a deploy of this
+  project whose model was not saved to GitHub first.
+* The editor sent none: a deploy holding someone else's model commit is passed
+  over in the same way. For the account's own deploys nothing tells a removed
+  element from one added in another browser. When the deployed model has elements
+  the editor's lacks, compared by id, the deploy goes on a
+  ``besser/update-<id>`` branch with ``status: "conflict"``, and
+  ``missing_elements`` names them. Merging that branch removes them.
+
+A squash or rebase merge brings a deploy to the branch as another commit. A deploy
+the editor remembers is then found by its record: the commit that added
+``.agent-trace/<id>.json`` to the branch holds the code, and the editor's own
+commit stays the base of the model merge.
+
+The record also lists the files the deploy wrote, with their line hashes. A
+generated file that would replace one the deploy did not write, or one that no
+longer matches the record (a squash merge), may replace someone's work. Then,
+and when no deploy is found and a file with different content would be replaced,
+the deploy goes on a ``besser/update-<id>`` branch with ``status: "conflict"``,
+because without a base nothing tells a colleague's edit from older generated
+code.
 
 Merging
 -------
@@ -349,7 +436,8 @@ files; links and devices are skipped) and registers it as a run the next modify
 run seeds from. An import takes one of the ``BESSER_LLM_MAX_CONCURRENT_RUNS``
 slots for its duration and answers 429 when they are all taken. A repository
 with ``buml/diagrams.json`` opens with its model. For any other,
-``code_reverse.py`` reads SQLAlchemy, Django, Pydantic and dataclass models.
+``code_reverse.py`` reads SQLAlchemy, Django, Pydantic and dataclass models
+(what it keeps and leaves out: ``--from code`` in :doc:`cli`).
 When there are none (or only API shapes), ``ai_reverse.py`` can ask the
 server's model to read a digest of the code, whose first provider may be a
 third party, so only with the user's consent: without ``allow_ai_reading`` the
@@ -372,7 +460,8 @@ Coming back to a repository
 ---------------------------
 
 A finished run lives on the server only for ``BESSER_LLM_DOWNLOAD_TTL_SECONDS``
-(3 hours by default; its download stays for ``BESSER_LLM_ARCHIVE_TTL_SECONDS``). The repository is what lasts, so that is what a later
+(3 hours by default); its download stays for ``BESSER_LLM_ARCHIVE_TTL_SECONDS``, and a push or an
+edit starts from it once the workspace is gone. The repository is what lasts, so that is what a later
 request continues from.
 
 **The base of the next run.** When the project is linked to a repository and its
@@ -407,21 +496,63 @@ last run has expired, the editor imports the branch head before the run
   404 behind each screen, the records of each entity missing from the screens),
   which says how many more it stands for, so one cause cannot fill the eight
   items;
-- every push of a run with a recipe keeps a section in ``AGENTS.md``, for people
-  and for other coding tools. It sits between ``<!-- besser:begin -->`` and ``<!-- besser:end -->``,
-  and anything outside those markers stays as it is, also when the run never held
-  the file. A seeded run works without the section, and the push renders it again.
-  An ``AGENTS.md`` that is a link or not text, or that was added on GitHub after
-  the run started, is left alone, with a warning;
+- every push of a run with a recipe keeps BESSER's records in ``.besser/``, for
+  people and for other coding tools, and one fixed line in ``AGENTS.md`` that
+  points to them (see below);
 - the import and the push return it as ``recap``. The chat shows it when a
   repository opens or a run continues from one, and the editor sends it to the
   modeling agent with each message (``context.githubRepo``).
 
 A recipe and an ``AGENTS.md`` can be written by anyone with push access, and a
 public repository's by a stranger. So a recap value is one line, capped, free of
-credentials and unable to close the ``AGENTS.md`` section; the agent receives
+credentials and unable to write a block marker; the agent receives
 all of it labelled as a record and not as instructions, and ``AGENTS.md``
-quoted line by line and capped at 4,000 characters; the chat escapes it.
+(without BESSER's block) quoted line by line and capped at 4,000 characters; the
+chat escapes it.
+
+**The records in .besser/.** A push of a run with a recipe writes:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Path
+     - What
+   * - ``.besser/README.md``
+     - The index: what the folder holds, where the model is, the recent runs
+       (newest first) and what the last run left open. Rewritten on every push.
+   * - ``.besser/runs/<YYYYMMDDTHHMMSSZ>.md``
+     - One file per run, named by its time (UTC): the request, in the user's
+       words, and the files the run changed. Written from the recipe's history;
+       the newest 50 are kept, and a push that holds older ones deletes them.
+   * - ``.besser/previous-recap.md``
+     - Only in a repository pushed before the records moved here: the section
+       earlier versions kept in ``AGENTS.md``, moved once.
+   * - ``.besser/project.json``
+     - Which BESSER project the repository belongs to (written by every save).
+
+``AGENTS.md`` gets one line between ``<!-- besser:begin -->`` and
+``<!-- besser:end -->``, the same on every push, so the file never grows::
+
+   Project history, run recaps and the requests made to BESSER's agent: see `.besser/` (start with [`.besser/README.md`](.besser/README.md)).
+
+Anything outside the markers stays as it is, also when the run never held the
+file. A seeded run works without the line, and the push writes it again. An
+``AGENTS.md`` that is a link or not text, or that was added on GitHub after the
+run started, is left alone, with a warning. The ``besser`` command's guide block
+(``<!-- besser-guide:begin -->``, written by ``besser new`` and ``besser init``)
+has its own markers, so both can sit in one ``AGENTS.md``.
+
+Every value in the records goes through the recap's one-line filter, which
+redacts credentials, and the moved section is redacted too. The next run reads
+earlier runs from the recipe, and from ``.besser/README.md`` when the repository
+has no recipe; it never reads BESSER's block of ``AGENTS.md``.
+
+**Moving an older recap.** Repositories pushed by BESSER 8.9 hold a recap
+section between the same markers in ``AGENTS.md``. The next run seeded from such
+a repository, or failing that the next push, moves the section's text to
+``.besser/previous-recap.md`` and puts the pointer in its place; the rest of
+``AGENTS.md`` is left untouched.
 
 The commits since the last run are the ones after the last commit that changed
 the recipe. The import notes them on the imported recipe

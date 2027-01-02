@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Callable
+from urllib.parse import urlsplit
 
 from besser.spec_driven_agent.execution.process import _safe_subprocess_env, timeout_cause
 from besser.spec_driven_agent.validation.issues import required_check_unverified, required_dependency_setup
@@ -14,7 +16,79 @@ from besser.utilities.workspace_fs import walk_plain
 
 _EXCLUDED = {"node_modules", ".git", ".venv", "venv", "__pycache__", "dist", "build",
              ".next", "target", ".gradle"}
+# The build runs with no network: a web font or data it downloads cannot be fetched here.
+_DOWNLOAD_FAILED_RE = re.compile(r"\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH)\b|Failed to fetch [^\n]*Google Fonts")
+# Inspect every diagnostic, including errors from build scripts and plugins.
+# Only known download diagnostics and their build summaries can be discounted.
+_DIAGNOSTIC_RE = re.compile(
+    r"\b(?:\w*error\w*|fail(?:ed|ure)|cannot|can't|fatal)\b|(?-i:\bE[A-Z_]{3,}\b)"
+    r"|not (?:found|defined|exported)|Unexpected token", re.I)
+# So can lines that never state the error: a warning, a stack or code frame, and what npm adds at the end.
+_DOWNLOAD_CONTEXT_RE = re.compile(
+    r"(?:\w*Error: )?Failed to fetch .*|.*TypeError: fetch failed.*|.*next/font.*error:.*"
+    r"|.*Inlining of fonts failed\. .*"
+    r"|(?:Error: )?Module not found: Can't resolve '@vercel/turbopack-next/internal/font/[^']+'"
+    r"|Failed to compile\.?|(?:Error: )?(?:Turbopack )?[Bb]uild failed with \d+ errors?:?"
+    r"|> Build failed because of webpack errors|Error occurred prerendering page .*"
+    r"|.*Export encountered (?:an error|errors) on .*|> Build error occurred"
+    r"|\[?(?:Error: )?Failed to collect page data for .*"
+    r"|(?:\d+:\d+\s+)?[Ww]arn(?:ing)?\b.*|at \S.*|(?:> )?\d+ \|.*|npm (?:ERR!|error)(?: .*)?"
+)
 _APP_FRAMEWORKS = {"next", "nuxt", "@angular/core", "@sveltejs/kit"}
+
+
+def _only_download_errors(output: str, env: dict) -> bool:
+    """Whether every reported failure belongs to the unavailable download.
+
+    A refused connection is attributable to this check only when it names
+    the proxy passed to the build, rather than a service the app needs.
+    """
+    proxies = []
+    for name, value in env.items():
+        if name.upper() in {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"}:
+            try:
+                proxy = urlsplit(value)
+                if proxy.hostname and proxy.port:
+                    proxies.append(f"connect ECONNREFUSED {proxy.hostname}:{proxy.port}")
+            except ValueError:
+                pass
+    for line in output.splitlines():
+        line = line.strip()
+        if not _DIAGNOSTIC_RE.search(line):
+            continue
+        if (_DOWNLOAD_FAILED_RE.search(line) or _DOWNLOAD_CONTEXT_RE.fullmatch(line)
+                or any(message in line for message in proxies)
+                or (proxies and line.endswith("'ECONNREFUSED',"))):
+            continue
+        return False
+    return True
+
+
+def _has_html_entry(folder: str) -> bool:
+    return any(os.path.isfile(os.path.join(folder, path)) for path in ("index.html", "public/index.html"))
+
+
+def _is_framework_app(folder: str, manifest: dict) -> bool:
+    dependencies = {
+        name for key in ("dependencies", "devDependencies")
+        for name in (manifest.get(key) if isinstance(manifest.get(key), dict) else {})
+    }
+    return bool(dependencies & _APP_FRAMEWORKS) and any(
+        os.path.isdir(os.path.join(folder, path)) for path in ("app", "pages", "src", "server"))
+
+
+def is_web_app_manifest(path: str) -> bool:
+    """Whether the ``package.json`` at ``path`` is a web app's: one
+    :func:`collect_frontend_build_issues` builds, not a library or another Node program."""
+    folder = os.path.dirname(path)
+    if _has_html_entry(folder):
+        return True
+    try:
+        with open(path, encoding="utf-8-sig") as handle:
+            manifest = json.load(handle)
+    except (OSError, ValueError):
+        return False
+    return isinstance(manifest, dict) and _is_framework_app(folder, manifest)
 
 
 def install_markers(project_dir: str) -> tuple:
@@ -69,8 +143,7 @@ def collect_frontend_build_issues(
             continue
         rel = os.path.relpath(folder, workspace).replace("\\", "/")
         label = f"frontend build [{rel}]"
-        html_entry = any(os.path.isfile(os.path.join(folder, path))
-                         for path in ("index.html", "public/index.html"))
+        html_entry = _has_html_entry(folder)
         manifest_path = os.path.realpath(os.path.join(folder, "package.json"))
         try:
             if not contained(manifest_path):
@@ -85,14 +158,7 @@ def collect_frontend_build_issues(
             if html_entry:
                 issues.append(f"{label}: cannot read a valid package.json: {exc}")
             continue
-        dependencies = {
-            name for key in ("dependencies", "devDependencies")
-            for name in (manifest.get(key) if isinstance(manifest.get(key), dict) else {})
-        }
-        framework_app = bool(dependencies & _APP_FRAMEWORKS) and any(
-            os.path.isdir(os.path.join(folder, path))
-            for path in ("app", "pages", "src", "server"))
-        if not html_entry and not framework_app:
+        if not html_entry and not _is_framework_app(folder, manifest):
             continue  # libraries and unrelated Node packages are not web apps
         scripts = manifest.get("scripts") or {}
         build = scripts.get("build") if isinstance(scripts, dict) else None
@@ -125,9 +191,9 @@ def collect_frontend_build_issues(
             if build_verdicts[key]:
                 issues.append(build_verdicts[key])
             continue
-        env = _safe_subprocess_env()
-        env["CI"] = "true"
         try:
+            # Without ``CI``: with it Create React App fails the build on a lint warning, and a user's build does not.
+            env = _safe_subprocess_env()
             result = run_confined(
                 [npm, "run", "build"], workspace=output_dir, cwd=folder, env=env,
                 timeout=max(1, min(timeout, 120)),
@@ -146,8 +212,14 @@ def collect_frontend_build_issues(
             output = ((result.stdout or "") + "\n" + (result.stderr or "")).strip()
             finding = (f"{label}: configured npm run build failed (exit {result.returncode}): "
                        + (output[-2500:] or "no diagnostic output"))
+            if _DOWNLOAD_FAILED_RE.search(output):
+                if not _only_download_errors(output, env):
+                    finding += "\n(This check has no network: the failed downloads above are no fault of the app.)"
+                else:
+                    finding = required_check_unverified(
+                        label, "the build downloads a font or data, and this check has no network")
             issues.append(finding)
-            if unchanged:
+            if unchanged and finding.startswith(label):
                 build_verdicts[key] = finding
         elif not unchanged:
             issues.append(required_check_unverified(label, "source changed during build; rerun against the final files"))

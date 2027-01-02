@@ -16,6 +16,8 @@ import httpx
 import pytest
 from httpx._transports.asgi import ASGITransport
 
+from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
+from besser.generators.backend import BackendGenerator
 from besser.utilities.web_modeling_editor.backend.backend import app
 from besser.utilities.web_modeling_editor.backend.routers import spec_driven_router
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import github_sync
@@ -97,7 +99,8 @@ def test_a_frontend_that_ignores_the_api_url_is_flagged(tmp_path):
     (lambda r: (_web_app(r), _web_app(r, prefix="old/")), "more than one backend"),
     (lambda r: (_write(r, "backend/main_api.py", "print('no app')\n"), _write(r, "backend/requirements.txt")),
      "does not create a FastAPI app"),
-    (lambda r: _write(r, "README.md"), "No FastAPI backend"),
+    (lambda r: _write(r, "README.md"), "no app code yet"),
+    (lambda r: _write(r, "go.mod"), "this repository has none. What you saved stays"),
     # Seen on a real app tree: main_api.py with no dependency list beside it.
     (lambda r: _write(r, "app/backend/main_api.py", "app = FastAPI()\n"), "no requirements.txt"),
 ])
@@ -124,7 +127,7 @@ def test_render_files_follow_the_layout_and_skip_model_only_saves(tmp_path):
 
 def test_the_classic_deploy_writes_exactly_what_it_wrote_before(tmp_path):
     # Byte-for-byte output of _add_deployment_configs before it moved onto
-    # the shared service writer.
+    # the shared service writer, but for a comment that gave localhost addresses.
     os.makedirs(tmp_path / "frontend")
     _add_deployment_configs(str(tmp_path), "library_app", service_suffix="a1b2c3")
 
@@ -218,7 +221,51 @@ def test_a_repo_without_a_deployable_app_says_why(monkeypatch, tmp_path):
 
     r = _go_live(monkeypatch, _RepoGitHub(str(tmp_path)))
 
-    assert r.status_code == 422 and "Django" in r.json()["detail"]
+    assert r.status_code == 422 and "Django" in r.json()["detail"]["message"]
+    assert r.json()["detail"]["code"] == "not_fastapi"
+
+
+def test_an_app_whose_people_sign_in_does_not_go_live(monkeypatch, tmp_path):
+    """Render's free plan loses the accounts each time the app restarts."""
+    model = DomainModel(name="Library", types={Class(name="Book", attributes={Property(name="title", type=StringType)})})
+    BackendGenerator(model=model, output_dir=str(tmp_path / "backend"), accounts=True).generate()
+    fake = _RepoGitHub(str(tmp_path))
+
+    r = _go_live(monkeypatch, fake)
+
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "accounts"
+    assert "everybody would lose their account" in r.json()["detail"]["message"]
+    assert fake.commit is None
+
+
+def test_accounts_the_option_did_not_write_are_no_reason_to_refuse(monkeypatch, tmp_path):
+    _web_app(str(tmp_path))
+    _write(str(tmp_path), "web_app/backend/accounts.py", "class Account: ...\n")
+
+    assert _go_live(monkeypatch, _RepoGitHub(str(tmp_path))).status_code == 200
+
+
+def test_an_accounts_file_left_over_is_no_reason_to_refuse(monkeypatch, tmp_path):
+    _web_app(str(tmp_path))
+    _write(str(tmp_path), "web_app/backend/accounts.py", "TABLE = 'besser_account'\n")
+
+    assert _go_live(monkeypatch, _RepoGitHub(str(tmp_path))).status_code == 200
+
+
+@pytest.mark.parametrize("extra, code", [
+    ([], "no_app"),
+    ([".github/workflows/ci.yml", "LICENSE", "render.yaml"], "no_app"),
+    (["cmd/main.go"], "no_backend"),
+])
+@pytest.mark.parametrize("saved_at", ["buml/diagrams.json", "models/shop.json"])
+def test_a_repo_that_holds_only_the_saved_project_has_its_own_code(tmp_path, saved_at, extra, code):
+    """There the classic deploy, which generates the app from the diagrams, is the way on."""
+    _write(str(tmp_path), saved_at, '{"project": {"diagrams": {}}}')
+    for path in ["README.md", ".besser/project.json", ".agent-trace/trace.json", *extra]:
+        _write(str(tmp_path), path)
+    with pytest.raises(render_blueprint.LayoutRefused) as refused:
+        render_blueprint.detect_layout(str(tmp_path))
+    assert refused.value.reason == code
 
 
 def test_go_live_stays_off_until_the_server_turns_it_on(monkeypatch, tmp_path, route_settings):
@@ -248,6 +295,9 @@ class _PushGitHub:
 
     async def get_default_branch(self, owner, repo_name):
         return "main"
+
+    async def get_branch_head(self, owner, repo_name, branch):
+        return "a" * 40
 
     async def get_file_content(self, owner, repo_name, file_path, branch="main", ref=None):
         return {"content": self.render_yaml} if file_path == "render.yaml" and self.render_yaml else None
@@ -293,6 +343,22 @@ def test_an_agent_push_keeps_the_live_apps_deploy_files(monkeypatch, tmp_path):
     assert "staticPublishPath: web_app/frontend/build" in fake.files["render.yaml"]
     assert "room-booking-backend-fed456" in fake.files["render.yaml"]  # same services, same URLs
     assert "room-booking-backend-fed456" in fake.files["web_app/frontend/.env.production"]
+
+
+@pytest.mark.parametrize("render_yaml, status", [
+    (render_blueprint.MANAGED_MARKER + "\nservices: []\n", 422), ("services: []\n", 200), (None, 200)])
+def test_an_app_with_accounts_is_not_pushed_over_a_live_one(monkeypatch, tmp_path, render_yaml, status):
+    """Render publishes each push, and its database starts empty: the next to open the app became its administrator."""
+    _write(str(tmp_path / "run"), "web_app/backend/accounts.py", "TABLE = 'besser_account'\n")
+    _write(str(tmp_path / "run"), "web_app/backend/closed.py", "import accounts\naccounts.install(app)\n")
+    fake = _PushGitHub(render_yaml)
+
+    r = _push_run(monkeypatch, tmp_path, fake)
+
+    assert r.status_code == status, r.text
+    assert (fake.files is None) == (status == 422)
+    if status == 422:
+        assert "Nothing was pushed" in r.json()["detail"] and "save it to a new repository" in r.json()["detail"]
 
 
 def test_an_agent_push_leaves_a_repo_that_never_went_live_alone(monkeypatch, tmp_path):

@@ -1,55 +1,97 @@
 Spring Boot Generator
 =====================
 
-BESSER provides a code generator for `Spring Boot <https://spring.io/projects/spring-boot>`_
-backends. From a structural model it produces a complete, runnable Maven project:
-JPA entities, Spring Data repositories, a service layer, REST controllers, and a
-Maven wrapper, so the generated project builds and starts without any further setup.
+A Java backend for a :doc:`class diagram <../buml_language/model_types/structural>`: a complete `Spring Boot
+<https://spring.io/projects/spring-boot>`_ project that builds and starts as it is.
 
-**B-UML Model required**
+What you get
+------------
 
-- :doc:`../buml_language/model_types/structural`: the classes, attributes,
-  associations and enumerations that become the persistence and API layers.
+A Maven project with entities, repositories, services and REST controllers, a test for each controller, and a wrapper that
+fetches Maven. For ``Book`` the API is ``/api/book``.
 
-**Getting started**
+.. code-block:: java
+    :caption: output/src/main/java/com/example/entity/Book.java
 
-You can either use the :doc:`../web_editor` to draw the structural model and generate
-the code directly, or use the BESSER Python API as shown below. This example uses the
-:doc:`../examples/library_example` as input.
+    @Entity
+    @Table(name = "books")
+    public class Book {
+
+        @Id
+        @GeneratedValue(strategy = GenerationType.IDENTITY)
+        @Column(name = "id", nullable = false)
+        public Integer id;
+
+Smallest example
+----------------
 
 .. code-block:: python
 
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
     from besser.generators.spring import SpringBackendGenerator
 
-    generator: SpringBackendGenerator = SpringBackendGenerator(
-        model=library_model,
-        output_dir="output/library",
-        app_name="LibraryApplication",
-        package_name="com.example.library",
-    )
-    generator.generate()
+    book = Class(name="Book", attributes={Property(name="title", type=StringType),
+                                          Property(name="pages", type=IntegerType)})
+    library_model = DomainModel(name="Library", types={book})
 
-**Configuration Parameters**
+    SpringBackendGenerator(library_model).generate()
 
-Only ``model`` is required. Every other parameter is keyword-only and has a default,
-so the shortest useful call is ``SpringBackendGenerator(model, output_dir="...")``.
+Then start it as in `How to Run the Application`_.
 
-- ``model``: the structural model the backend is generated from.
-- ``output_dir``: the directory the project is written to. When omitted, the
-  generator writes to ``<cwd>/output``.
-- ``spring_boot_version``: the ``spring-boot-starter-parent`` version written to
-  the POM. Defaults to ``"3.4.4"``.
-- ``java_version``: the ``java.version`` property of the generated POM. Defaults
-  to ``"21"``.
-- ``app_name``: the application name, which is also the name of the generated main
-  class and of its test class. Defaults to ``"Application"``.
-- ``package_name``: the root Java package of the generated sources. It is validated
-  as a legal Java package name and determines the directory nesting under
-  ``src/main/java``. Defaults to ``"com.example"``.
-- ``group_id``: the Maven ``groupId`` of the generated project. Defaults to
-  ``"com.example"``.
-- ``description``: the Maven ``description`` of the generated project. Defaults to
-  an empty string.
+In the editor: **Generate > Web > Spring Project**. In a terminal: ``besser generate spring model.py -o out``.
+
+Options
+-------
+
+``model`` and ``output_dir`` can be given by position; all others are given by name.
+
+- ``model``: the class diagram.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
+- ``app_name``: the name of the application and of its main class. Default: ``"Application"``.
+- ``package_name``: the root Java package, which decides the folders under ``src/main/java``. Default: ``"com.example"``.
+- ``spring_boot_version``: the version of ``spring-boot-starter-parent``. Default: ``"3.4.4"``.
+- ``java_version``: the Java version of the project. Default: ``"21"``.
+- ``group_id``: the Maven ``groupId``. Default: ``"com.example"``.
+- ``description``: the Maven ``description``. Default: empty.
+
+What it does not do
+-------------------
+
+- **Enforce OCL constraints and value ranges.** The API accepts a value the model forbids.
+- **Translate methods.** A body in Python or in the action language is not turned into Java: the method throws
+  ``UnsupportedOperationException``, and ``GENERATION_WARNINGS.md`` lists it.
+- **Keep the data after a stop**, as delivered: the database is in memory until you set ``spring.datasource``.
+- **Create a frontend.**
+
+How to Run the Application
+--------------------------
+
+**Requirement**: a JDK matching the ``java_version`` the project was generated with
+(21 by default). Maven itself does not need to be installed — the generated project
+carries a Maven wrapper.
+
+Go to the project folder and run:
+
+.. code-block:: bash
+
+    # Start the application (use mvnw.cmd on Windows)
+    ./mvnw spring-boot:run
+
+    # Run the generated tests
+    ./mvnw test
+
+The REST API is then served at `http://localhost:8080 <http://localhost:8080>`_, with
+each class exposed under ``/api/<class>`` — for example
+`http://localhost:8080/api/book <http://localhost:8080/api/book>`_.
+
+The generated project is configured for an in-memory
+`H2 database <https://www.h2database.com/>`_ with ``spring.jpa.hibernate.ddl-auto=update``,
+so the schema is created at startup and no database has to be provisioned to try the
+application out. The data is discarded when the application stops. The H2 console is
+enabled at `http://localhost:8080/h2-console <http://localhost:8080/h2-console>`_.
+Names that are words of SQL, such as ``order`` or ``value``, are put in quotes
+(``auto_quote_keyword``). Point ``spring.datasource.*`` in ``src/main/resources/application.properties`` at a real
+database to persist beyond a run.
 
 What is Generated
 -----------------
@@ -62,21 +104,54 @@ What is Generated
   its root class receives an ``id`` of type ``int``, generated by the database (an existing
   attribute named ``id`` is promoted instead). The input model is not modified.
   An abstract class becomes a ``@MappedSuperclass``
-  instead, and generalizations are emitted as Java ``extends``.
+  instead, and generalizations are emitted as Java ``extends``. The subclasses of a class that is not
+  abstract are stored in its table (the ``SINGLE_TABLE`` strategy), so they have no ``@Table``.
+- **Attribute names**: characters Java does not accept become ``_``, and underscores at the start and end are left out.
+  A word Java reserves gets a ``_`` at the end (``class_``), and so does ``Class``, as every Java object has a
+  ``getClass()``.
+  When two attributes of an object then have the same field, JSON or column name (``hidden`` and ``_hidden``, ``aB`` and
+  ``a_b``), one of them gets a number, ``hidden2``, and ``GENERATION_WARNINGS.md`` says which.
+- **Default values**: the default of an attribute initialises its field, written as Java: ``9.99``,
+  ``LocalDate.of(2024, 1, 31)``, ``Duration.ofSeconds(5400)``. Dates and times are read from their ISO text
+  (``2024-01-31``, ``2024-01-31T08:30``, ``08:30``), a duration from ``1:30:00``, ``PT1H30M`` or a number of
+  seconds. A default that is no value of the attribute's type stops the generation with a message.
+- **Maximum length**: a ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) is
+  annotated ``@Column(name = "...", length = n)``, so Hibernate creates a ``VARCHAR(n)`` column. Without one the
+  column keeps JPA's default length of 255.
+- **Precision and scale**: a ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) is annotated
+  ``@Column(name = "...", columnDefinition = "DECIMAL(p, s)")``, so Hibernate creates a ``DECIMAL(p, s)`` column;
+  the Java type stays ``Double``, and the database rounds further digits. The generated controller test sends a value that fits the pair.
 - **Enumerations**: each enumeration becomes a Java ``enum``, and attributes typed by
-  it are annotated ``@Enumerated(EnumType.STRING)``.
+  it are annotated ``@Enumerated(EnumType.STRING)``. The column of a required one is
+  ``NOT NULL``.
 - **Associations**: the multiplicity of each end decides the JPA annotation —
   ``@OneToOne``, ``@OneToMany``, ``@ManyToOne`` or ``@ManyToMany`` — with
   ``@JoinColumn`` on the owning side, ``@JoinTable`` for many-to-many, and
   ``mappedBy`` on the inverse side. A non-navigable end produces no field.
+  A foreign key column is named after the role it stores, ``origin_id`` for the end
+  ``origin``, or ``origin_id_fk`` when the table already has that column. An end with at least one object is
+  mandatory (``optional = false``, ``nullable = false``), and a one-to-one is stored by the side that needs the other.
+  Three cases stay optional: one end of a circle of classes that require each other, an end of a subclass stored in
+  the table of its parent, and the key of a one-way list, which its elements cannot set.
+- **Links in JSON**: ``GET /api/customer/1`` shows the purchases of the customer, each without the links that can lead
+  back to a customer (``@JsonIgnoreProperties`` on the getter), so that the answer ends. Read ``GET /api/purchase/7``
+  for all of a purchase. One-way links that never lead back are shown whole.
+- **Association classes**: ``Enrollment`` on the association between ``Student`` and ``Course`` has a required
+  ``@ManyToOne`` to each of the two, named after the ends, and a ``@UniqueConstraint`` on the pair (on the one foreign key
+  when the opposite end holds one object). ``Student.enrollments`` is the ``@OneToMany`` side, deleted with the student,
+  and ``getCourse()`` is read from it; both are ``@JsonIgnore``. Link two objects with a ``POST`` of the association
+  class: ``{"grade": 5, "student": {"id": 1}, "course": {"id": 2}}``. The names follow the rules of the
+  :ref:`Python classes <python_association_classes>`.
 - **Repositories**: one ``I<Class>Repository extends JpaRepository`` per concrete
   class, with a derived finder for each simple attribute, plus a ``...Between``
-  finder for date and time attributes.
+  finder for date and time attributes. Where Spring Data would read the name of the finder as something else
+  (``web_page``, ``aB``, ``checkIn``, ``like``), the method has a ``@Query`` that compares with the attribute.
 - **Services**: an ``I<Class>Service`` interface and a ``<Class>Service``
   implementation per concrete class, providing CRUD over the repository.
 - **Controllers**: a ``@RestController`` per concrete class, mapped at
   ``/api/<class>``, exposing ``GET``, ``GET /{id}``, ``POST``, ``PUT /{id}`` and
-  ``DELETE /{id}``.
+  ``DELETE /{id}``. A ``POST`` with the identifier of a record that exists answers 409
+  and changes nothing; ``PUT`` changes a record.
 - **HTTP request files**: a ``.http`` file per concrete class under
   ``src/test/resources/http``, ready to run against the started application from an
   IDE or REST client.
@@ -84,7 +159,7 @@ What is Generated
   under ``src/test/java/<package>/controller``, run by ``./mvnw test``. Each one is a
   create, read, update, delete round trip on ``/api/<class>``: it posts a sample entity
   (every single-valued attribute set to a fixed value, inherited ones included; lists stay
-  empty), reads it back, updates a ``String`` attribute and checks the stored value, deletes
+  empty; the objects it requires are saved first), reads it back, updates a ``String`` attribute and checks the stored value, deletes
   it and checks that it is gone. The model's OCL constraints are not tested: the generator
   does not enforce them in the generated project, so there is nothing to test yet.
 
@@ -112,6 +187,10 @@ depends on how the method is implemented in the model:
   a guarded transition throws ``UnsupportedOperationException`` and a state body is left as a
   ``// TODO`` where the transition enters the state. A method that returns a value returns
   ``null`` after the transition.
+
+An operation with the name and the parameter types of a getter or setter of the entity is left out, with a warning when
+it has a body: the accessor keeps the value and its JSON name. A class with several parents extends the first by name,
+with a warning that names the others.
 
 A method that throws or fires a transition is marked ``@JsonIgnore``, so that serializing the
 entity in a REST response never calls it, whatever its name.
@@ -207,36 +286,7 @@ the repository and the services are regions of the attribute they search. The Ma
 and the copied Maven wrapper are file-level only. Recording traces does not change the generated project; see
 :doc:`traceable_generator`.
 
-How to Run the Application
---------------------------
-
-**Requirement**: a JDK matching the ``java_version`` the project was generated with
-(21 by default). Maven itself does not need to be installed — the generated project
-carries a Maven wrapper.
-
-Go to the project folder and run:
-
-.. code-block:: bash
-
-    # Start the application (use mvnw.cmd on Windows)
-    ./mvnw spring-boot:run
-
-    # Run the generated tests
-    ./mvnw test
-
-The REST API is then served at `http://localhost:8080 <http://localhost:8080>`_, with
-each class exposed under ``/api/<class>`` — for example
-`http://localhost:8080/api/book <http://localhost:8080/api/book>`_.
-
-The generated project is configured for an in-memory
-`H2 database <https://www.h2database.com/>`_ with ``spring.jpa.hibernate.ddl-auto=update``,
-so the schema is created at startup and no database has to be provisioned to try the
-application out. The data is discarded when the application stops. The H2 console is
-enabled at `http://localhost:8080/h2-console <http://localhost:8080/h2-console>`_.
-Point ``spring.datasource.*`` in ``src/main/resources/application.properties`` at a real
-database to persist beyond a run.
-
-.. note::
-
-   The :doc:`../web_editor` offers this generator in the **Web** group of the
-   **Generate** menu, and returns the project as a ZIP archive.
+.. versionchanged:: 9.1.0
+   The foreign keys of association classes are new; the join table or foreign key that stored such an association
+   without its class is no longer used. ``ddl-auto=update`` moves no data and cannot add a required column to a table
+   that has rows: copy the links of a database you keep into the table of the association class first.

@@ -1,21 +1,21 @@
 BPMN Generator
 ==============
 
-This code generator produces a vendor-neutral **BPMN 2.0 XML** file from a
-:doc:`../buml_language/model_types/bpmn`. The output is plain BPMN 2.0, so it
-can be opened by every BPMN-aware tool: Camunda 7/8, Flowable,
-bpmn-js, and others.
+A BPMN 2.0 file for a :doc:`process model <../buml_language/model_types/bpmn>`, for any tool that reads BPMN, such as Camunda, Flowable
+and bpmn-js.
 
-Engine-specific execution semantics are not emitted; an opened file renders the
-process structure (flow nodes, sequence flows, gateways, events, pools / lanes,
-data objects / stores, sub-processes) and round-trips through any conformant
-modeller.
+What you get
+------------
 
-Usage
------
+One file, ``bpmn_diagram.bpmn``, with the tasks, events, gateways, flows, pools, lanes and data of the process.
 
-Create a ``BPMNGenerator`` object, provide a :ref:`bpmn-metamodel` instance,
-and call ``generate``:
+.. code-block:: xml
+    :caption: output/bpmn_diagram.bpmn
+
+    <bpmn:userTask id="Task_1" name="Review order">
+
+Smallest example
+----------------
 
 .. code-block:: python
 
@@ -34,11 +34,23 @@ and call ``generate``:
     )
     model = BPMNModel(name="OrderReview", processes={process})
 
-    generator = BPMNGenerator(model=model, output_dir="output")
-    generator.generate()
+    BPMNGenerator(model).generate()
 
-The ``bpmn_diagram.bpmn`` file with the BPMN 2.0 XML representation will be
-generated in the ``output/`` folder.
+In the editor, open a BPMN diagram and choose **Generate > BPMN 2.0 XML**. In a terminal: ``besser generate bpmn model.py -o out``.
+
+Options
+-------
+
+- ``model``: the process model.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
+- ``file_name``: the name of the file. Default: ``bpmn_diagram.bpmn``.
+
+What it does not do
+-------------------
+
+- **Say how an engine runs the process.** The file has the structure of the process, without settings for one engine.
+- **Place the elements** of a model written in Python. The tool that opens the file arranges them. A diagram from the editor
+  keeps its layout.
 
 Output structure
 ----------------

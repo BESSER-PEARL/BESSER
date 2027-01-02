@@ -1,21 +1,197 @@
 {#- Django model template generator #}
 {%- import "django_fields.py.j2" as django_fields -%}
 {%- import "method_body.py.j2" as method_body -%}
-{%- set ns_re = namespace(uses_re=false) %}
+{%- set ns_re = namespace(uses_re=false, checks=false, dates=false) %}
 {%- for cls_constraints in (constraints_map or {}).values() %}
 {%- for constraint in cls_constraints %}
-{%- if constraint.python_expression is defined and 're.match(' in constraint.python_expression %}
+{%- if constraint.uses_re %}
 {%- set ns_re.uses_re = true %}
+{%- endif %}
+{%- if "_datetime." in constraint.model_expression | default("") %}
+{%- set ns_re.dates = true %}
+{%- endif %}
+{%- if constraint.notice is not defined %}
+{%- set ns_re.checks = true %}
 {%- endif %}
 {%- endfor %}
 {%- endfor %}
-{%- if ns_re.uses_re %}
+{#- Method annotations stay unevaluated: they may name a class defined further down, or a field's name. #}
+from __future__ import annotations
+
+{% if lists %}
+import json as _json
+{% endif %}
+{% if ns_re.uses_re %}
 import re
+{% endif %}
+{% if ns_re.uses_re or lists %}
+
+{% endif %}
+{% if has_temporal_default(model) or ns_re.dates %}
+import datetime as _datetime
+{% endif %}
+{% if signature_types(model) %}
+from datetime import {{ signature_types(model) | join(", ") }}
+{% endif %}
+{% if has_temporal_default(model) or ns_re.dates or signature_types(model) %}
 
 {% endif %}
 from django.db import models
-{% if constraints_map %}
+{% if ns_re.checks or lists or has_decimals %}
 from django.core.exceptions import ValidationError
+{% endif %}
+{% if has_decimals %}
+from django.core.management.base import CommandError as _CommandError
+{% endif %}
+{% if lists %}
+from django.core.serializers.json import DjangoJSONEncoder
+{% endif %}
+{% if lists or has_decimals %}
+from django.db.migrations import AlterField as _AlterField
+from django.db.models.signals import pre_migrate as _pre_migrate
+{% endif %}
+{% if lists %}
+from django.utils.deconstruct import deconstructible
+
+
+@deconstructible
+class _ListOf:
+    """Checks a JSON list: how many values it holds, and each value as ``field`` does."""
+
+    def __init__(self, field, least=0, most=None):
+        self.field, self.least, self.most = field, least, most
+
+    def __call__(self, values):
+        if not isinstance(values, list):
+            raise ValidationError("Enter a list, for example [1, 2] or [\"a\", \"b\"].")
+        if len(values) < self.least or (self.most is not None and len(values) > self.most):
+            raise ValidationError(f"Enter at least {self.least} values." if len(values) < self.least
+                                  else f"Enter at most {self.most} values.")
+        for value in values:
+            self.field.clean(value, None)
+
+
+class _ListField(models.JSONField):
+    """Several values, as a JSON list."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("encoder", DjangoJSONEncoder)
+        super().__init__(*args, **kwargs)
+
+    def save_form_data(self, instance, data):
+        super().save_form_data(instance, [] if data is None else data)  # an emptied input
+
+    def deconstruct(self):
+        """What a migration writes: nothing of this file, where it is gone once no attribute has several values."""
+        name, _, args, kwargs = super().deconstruct()
+        kwargs.pop("validators", None)
+        if "default" in kwargs:
+            kwargs["default"] = self.get_default()
+        return name, "django.db.models.JSONField", args, kwargs
+
+
+class _ValueToList(_AlterField):
+    """Turns a column that holds one value, as BESSER 9.0 and earlier made it, into a list with that value."""
+
+    def database_forwards(self, app_label, schema_editor, from_state, to_state):
+        model = from_state.apps.get_model(app_label, self.model_name)
+        database = schema_editor.connection.alias
+        if (isinstance(model._meta.get_field(self.name), models.JSONField)
+                or not self.allow_migrate_model(database, model)):
+            super().database_forwards(app_label, schema_editor, from_state, to_state)
+            return
+        values = list(model._base_manager.using(database).values_list("pk", self.name))
+        if isinstance(model._meta.get_field(self.name), models.DecimalField):
+            values = [(key, None if value is None else float(value)) for key, value in values]
+        # Through a text column: the old one may have no room for a list, and the new one takes nothing else.
+        as_text = _AlterField(self.model_name, self.name, models.TextField(null=True))
+        text_state = from_state.clone()
+        as_text.state_forwards(app_label, text_state)
+        as_text.database_forwards(app_label, schema_editor, from_state, text_state)
+        records = text_state.apps.get_model(app_label, self.model_name)._base_manager.using(database)
+        for key, value in values:
+            text = _json.dumps([] if value in (None, "") else [value], cls=DjangoJSONEncoder)
+            records.filter(pk=key).update(**{self.name: text})
+        if schema_editor.connection.vendor == "postgresql":
+            # It refuses to change a table while the check of a foreign key waits for the end of the migration.
+            schema_editor.connection.check_constraints()
+        super().database_forwards(app_label, schema_editor, text_state, to_state)
+
+
+def _keep_values(plan=(), **kwargs):
+    """``migrate`` calls this with the migrations it is about to run."""
+    for migration, _ in plan:
+        migration.operations = [
+            _ValueToList(operation.model_name, operation.name, operation.field, operation.preserve_default)
+            if type(operation) is _AlterField and migration.app_label == __package__
+            and getattr(operation.field, "encoder", None) is DjangoJSONEncoder else operation
+            for operation in migration.operations]
+
+
+_pre_migrate.connect(_keep_values, dispatch_uid=f"{__name__}._keep_values")
+
+# An attribute of the model may be called "list".
+_empty_list = list
+
+{% endif %}
+{% if has_decimals %}
+
+class _DecimalField(models.DecimalField):
+    """A number of ``max_digits`` digits, ``decimal_places`` of them after the point, that is a float in Python: methods
+    and rules compute with it and compare it with other floats."""
+
+    def from_db_value(self, value, expression, connection):
+        return None if value is None else float(value)
+
+    def to_python(self, value):
+        # The 15 digits that a float keeps: 19.99, not 19.9899..., and 0.3 for 0.1 + 0.2.
+        return super().to_python(f"{value:.15g}" if isinstance(value, float) else value)
+
+    def clean(self, value, instance):
+        value = super().clean(value, instance)
+        return None if value is None else float(value)
+
+    def deconstruct(self):
+        """What a migration writes: not this class, which is gone once no attribute has a precision."""
+        name, _, args, kwargs = super().deconstruct()
+        return name, "django.db.models.DecimalField", args, kwargs
+
+
+class _ToDecimal(_AlterField):
+    """Refuses to give a column fewer digits than one of its values has: PostgreSQL would round the value, and SQLite
+    keep one that Django then cannot read."""
+
+    def database_forwards(self, app_label, schema_editor, from_state, to_state):
+        connection = schema_editor.connection
+        old, new = (state.apps.get_model(app_label, self.model_name) for state in (from_state, to_state))
+        field = new._meta.get_field(self.name)
+        if isinstance(field, models.DecimalField) and self.allow_migrate_model(connection.alias, new):
+            digits = _DecimalField(max_digits=field.max_digits, decimal_places=field.decimal_places)
+            column, table = map(connection.ops.quote_name, (old._meta.get_field(self.name).column, old._meta.db_table))
+            with connection.cursor() as cursor:  # the values as they are stored
+                cursor.execute(f"SELECT {column} FROM {table} WHERE {column} IS NOT NULL")
+                for value, in cursor:
+                    try:
+                        digits.clean(value.normalize() if hasattr(value, "normalize") else value, None)
+                    except ValidationError as exc:
+                        raise _CommandError(
+                            f"{old.__name__}.{self.name} holds {value}, which does not fit {field.max_digits} digits with "
+                            f"{field.decimal_places} after the point. The column was not changed: correct the value in the "
+                            "database, or give the attribute its old digits back and delete the new migration.") from exc
+        super().database_forwards(app_label, schema_editor, from_state, to_state)
+
+
+def _keep_digits(plan=(), **kwargs):
+    """``migrate`` calls this with the migrations it is about to run."""
+    for migration, _ in plan:
+        migration.operations = [
+            _ToDecimal(operation.model_name, operation.name, operation.field, operation.preserve_default)
+            if type(operation) is _AlterField and migration.app_label == __package__ else operation
+            for operation in migration.operations]
+
+
+_pre_migrate.connect(_keep_digits, dispatch_uid=f"{__name__}._keep_digits")
+
 {% endif %}
 
 {# Enumeration definition -#}
@@ -24,7 +200,7 @@ from django.core.exceptions import ValidationError
 class {{ enum.name }}(models.TextChoices):
     {% for literal in sort_by_timestamp(enum.literals) %}
     {% trace literal, "literal" %}
-    {{ literal.name }} = '{{ literal.name }}', '{{ literal.name }}'
+    {{ literal_member(literal.name, enum) }} = '{{ literal.name }}', '{{ literal.name }}'
     {% endtrace %}
     {% endfor %}
 {% endtrace %}
@@ -43,13 +219,25 @@ class {{ enum.name }}(models.TextChoices):
     {%- set ext_key, ext_key_name = (external_id_keys or {}).get(class_obj.name, ([], none)) %}
     {%- set own_unique = (unique_fields or {}).get(class_obj.name, []) %}
 {% trace class_obj, "class" %}
+{% for attr in sort_by_timestamp(class_obj.attributes) if attr is many_valued and default_source(attr) %}
+def {{ list_default_name(attr) }}():
+    return {{ default_source(attr, prefix="_datetime.") }}
+
+
+{% endfor %}
 class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
     """
     Represents a {{ class_obj.name[0].lower() + class_obj.name[1:] }} in the system.
     """
+{% if own_key(class_obj) %}
+    {{ own_key(class_obj) }} = models.BigAutoField(primary_key=True)
+{% endif %}
+{% for name, parent, has_reverse in parent_links(class_obj) %}
+    {{ name }} = models.OneToOneField({{ parent.name }}, on_delete=models.CASCADE, parent_link=True{{ ", related_name='+'" if not has_reverse }})
+{% endfor %}
 {% for attr in sort_by_timestamp(class_obj.attributes) %}
 {% trace attr, "attribute" %}
-    {{ attr.name }} = {{ django_fields.get_field(attr.type, model.get_enumerations(), attr.is_id, ext_key == [attr.name] or attr.name in own_unique) }}
+    {{ attr.name }} = {{ django_fields.get_field(attr, class_obj.name ~ '.' ~ attr.name, ext_key == [attr.name] or attr.name in own_unique) }}
 {% endtrace %}
 {% endfor %}
     {%- for end in class_obj.association_ends()|sort(attribute='name') -%}
@@ -60,7 +248,7 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
             {%- endif %}
         {%- endfor %}
     {# ManyToManyField in Django #}
-    {%- if class_obj.name == many_to_many.get(end.owner.name) %}
+    {%- if class_obj.name == many_to_many.get(end.owner.name) and end is not only_reverse %}
     {% trace end.owner, "many_to_many" %}
     {{ end.name.replace(' ', '_') }} = models.ManyToManyField(
         '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}'{%- if end.multiplicity.min == 0 %}, blank=True{%- endif %})
@@ -70,16 +258,28 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
     {%- if class_obj.name == fkeys.get(end.owner.name) and end.multiplicity.max <= 1 %}
     {% trace end.owner, "foreign_key" %}
     {{ end.name.replace(' ', '_') }} = models.ForeignKey(
-        '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}', on_delete=models.{% if end.is_composite %}CASCADE
+        '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}', on_delete=models.{% if end.is_composite %}CASCADE{% if end.multiplicity.min == 0 %}, blank=True, null=True{% endif %}
                 {%- elif end.multiplicity.min == 0%}SET_NULL, blank=True, null=True{% else %}PROTECT{% endif %})
     {% endtrace %}
     {% endif -%}
     {# OneToOneField in Django #}
-    {%- if class_obj.name == one_to_one.get(end.owner.name) %}
+    {%- if class_obj.name == one_to_one.get(end.owner.name) and end is not only_reverse %}
     {% trace end.owner, "one_to_one" %}
     {{ end.name.replace(' ', '_') }} = models.OneToOneField(
-        '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}', on_delete=models.{% if end.is_composite %}CASCADE
+        '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}', on_delete=models.{% if end.is_composite %}CASCADE{% if end.multiplicity.min == 0 %}, blank=True, null=True{% endif %}
                 {%- elif end.multiplicity.min == 0%}SET_NULL, blank=True, null=True{% else %}PROTECT{% endif %})
+    {% endtrace %}
+    {% endif -%}
+    {%- endfor %}
+    {# ManyToManyField through an association class, from one end of a self association only #}
+    {%- for link in linked_rows(class_obj) %}
+        {%- set other = link.other %}
+        {%- if class_obj.name == (through or {}).get(link.link_class.association.name)
+               and (other.end.type is not sameas class_obj or link.role.name < other.role.name) %}
+    {% trace link.link_class.association, "many_to_many" %}
+    {{ other.end.name }} = models.ManyToManyField(
+        '{{ other.end.type.name }}', related_name='{{ link.end.name }}', through='{{ link.link_class.name }}',
+        through_fields=('{{ link.role.name }}', '{{ other.role.name }}'), blank=True)
     {% endtrace %}
     {% endif -%}
     {%- endfor %}
@@ -87,20 +287,17 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
     class Meta:
         verbose_name = "{{ class_obj.name[0].upper() + class_obj.name[1:] }}"
         verbose_name_plural = "{{ class_obj.name[0].upper() + class_obj.name[1:] }}s"
-    {%- if ext_key | length > 1 %}
+    {%- set unique_keys = ([(ext_key, ext_key_name)] if ext_key | length > 1 else []) + (link_keys or {}).get(class_obj.name, []) %}
+    {%- if unique_keys %}
 
         constraints = [
-            models.UniqueConstraint(fields=[{% for name in ext_key %}"{{ name }}"{{ ", " if not loop.last }}{% endfor %}], name="{{ ext_key_name }}"),
+        {% for key, key_name in unique_keys %}
+            models.UniqueConstraint(fields=[{% for name in key %}"{{ name }}"{{ ", " if not loop.last }}{% endfor %}], name="{{ key_name }}"),
+        {% endfor %}
         ]
     {%- endif %}
 
-    {%- set attr_primitive_data_type = [] %}
-        {%- for attr in sort_by_timestamp(class_obj.attributes) %}
-            {%- if attr.type is is_primitive_data_type %}
-              {%- set _ = attr_primitive_data_type.append(attr) %}
-            {%- endif %}
-        {%- endfor %}
-    {# External-id attributes drive __str__ so ForeignKey dropdowns, admin list    #}
+    {#- External-id attributes drive __str__ so ForeignKey dropdowns, admin list    #}
     {# views, and {{ object }} template rendering show a human-meaningful label   #}
     {# instead of the primary key (addresses BESSER#225 / #230).                   #}
     {%- set external_id_attrs = [] %}
@@ -124,19 +321,27 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
             ))
         {%- endif %}
 
-    {%- elif attr_primitive_data_type %}
-    {%- set first_attr = attr_primitive_data_type[0] %}
+    {#- An external id of a parent is what the __str__ of the parent returns. #}
+    {%- elif label_attribute(class_obj) and not class_obj.inherited_attributes() | selectattr("is_external_id") | list %}
 
     def __str__(self):
         """
         Returns a string representation of the {{ class_obj.name[0].lower() + class_obj.name[1:] }}
         """
-        return str(self.{{ first_attr.name }})
+        return str(self.{{ label_attribute(class_obj) }})
 
     {%- endif %}
 
     {# OCL Constraint Validators #}
-    {%- if constraints_map and class_obj.name in constraints_map %}
+    {%- set rules = (constraints_map or {}).get(class_obj.name, []) %}
+    {%- for rule in rules if rule.notice is defined %}
+
+    {% for line in rule.notice %}
+    {{ line }}
+    {% endfor %}
+    {%- endfor %}
+    {%- set rules = rules | selectattr("notice", "undefined") | list %}
+    {%- if rules %}
 
     def clean(self):
         """
@@ -147,7 +352,15 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
         """
         super().clean()
         errors = {}
-        {% for constraint in constraints_map[class_obj.name] %}
+        {% for constraint in rules %}
+        {% if constraint.model_expression is defined %}
+        try:
+            holds = {{ constraint.model_expression }}
+        except TypeError:  # An empty field cannot be ordered or computed with: the rule does not apply.
+            holds = True
+        if not holds:
+            errors.setdefault('__all__', []).append({{ constraint.message_repr }})
+        {% else %}
         {# An empty field has no value to check; a required one is refused by the field's own validation. #}
         if self.{{ constraint.property }} is not None:
             {% if constraint.python_expression is defined %}
@@ -158,14 +371,16 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
             if not (self.{{ constraint.property }} {{ constraint.python_operator }} {{ constraint.value_repr }}):
                 errors.setdefault('{{ constraint.property }}', []).append({{ constraint.message_repr }})
             {% endif %}
+        {% endif %}
         {%- endfor %}
         if errors:
             raise ValidationError(errors)
 
     {% endif %}
 
-    {#- Generate methods with code #}
-    {%- for method in sort_by_timestamp(class_obj.methods) %}
+    {#- Generate methods with code. One without code or inferred body that Django has too, such as save(), is Django's. #}
+    {%- for method in sort_by_timestamp(class_obj.methods) if method.code or not is_model_member(method.name)
+            or not method_body.infer_body(class_obj, method).startswith("raise ") %}
     {%- if method.code %}
     {#- If method has code, use it directly (it should contain the full function definition) #}
 {% trace method, "method" %}

@@ -1,0 +1,349 @@
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { ApiError } from "../api/generated/client";
+import { AccountForm, Field, NewPasswordForm, Problem, UserNameField, useRequest } from "./AccountForm";
+import { Account, Invitation, ListedAccount, Role, accountsApi } from "./accountsApi";
+import { invitationLink, isOnlyHere } from "./links";
+{% if login_providers %}
+import { OfferedProvider, ProviderToSetUp, offeredProviders, providersToSetUp } from "./providers";
+{% endif %}
+
+/** The browser's own modal dialog: it keeps the focus inside, and gives it back to what had it before. */
+const Dialog: React.FC<{ title: string; busy: boolean; onClose: () => void; children: React.ReactNode }> = ({ title, busy, onClose, children }) => {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    element.querySelector<HTMLElement>("input:not([hidden])")?.focus();
+    return () => element.close();
+  }, []);
+
+  // What had the focus can be gone, as a form that was sent or an account that was removed: go on from the top
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (busy) return undefined;
+    const later = window.setTimeout(() => { // after useRequest has given it back where it can
+      if (document.activeElement === document.body) heading.current?.focus();
+    });
+    return () => window.clearTimeout(later);
+  });
+
+  return (
+    <dialog
+      ref={dialog}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      className="bsr-runtime accounts-dialog"
+      onCancel={(event) => {
+        event.preventDefault(); // Escape: closed by leaving it out of the page
+        onClose();
+      }}
+    >
+      <header>
+        <h2 id={titleId} ref={heading} tabIndex={-1}>{title}</h2>
+        <button type="button" className="accounts-button" onClick={onClose}>Close</button>
+      </header>
+      {children}
+    </dialog>
+  );
+};
+
+export const ChangePassword: React.FC<{ account: Account; onClose: () => void }> = ({ account, onClose }) => {
+  const { busy, problem, setProblem, run } = useRequest();
+  const [changed, setChanged] = useState("");
+
+  const change = async (values: Record<string, string>) => {
+    const done = await run(async () => {
+      try {
+        await accountsApi.changePassword(values.current, values.password);
+      } catch (err) {
+        // The current password is wrong, or the session has ended: where it has, this ends it here, too
+        if (err instanceof ApiError && err.status === 401) await accountsApi.own();
+        throw err;
+      }
+    });
+    if (!done) return;
+    setChanged("Your password is changed.");
+    // The API ends the sessions of an account whose password changes: go on with a new one
+    accountsApi.signIn(account.username, values.password).catch(
+      () => setChanged("Your password is changed. Sign in again with the new one."));
+  };
+
+  return (
+    <Dialog title="Change password" busy={busy} onClose={onClose}>
+      {changed ? <p role="status">{changed}</p> : (
+        <NewPasswordForm username={account.username} label="New password" submitLabel="Change password" busy={busy}
+          problem={problem} setProblem={setProblem} onPassword={change}>
+          <Field label="Current password" name="current" type="password" autoComplete="current-password" maxLength={128} />
+        </NewPasswordForm>
+      )}
+    </Dialog>
+  );
+};
+
+/** The link an administrator sends to the person of an account. It is shown once: the app keeps only its digest. */
+const InvitationLink: React.FC<{ username: string; invitation: Invitation }> = ({ username, invitation }) => {
+  const field = useRef<HTMLInputElement>(null);
+  const [copied, setCopied] = useState(false);
+  const day = new Date(invitation.expires_at).toLocaleDateString(undefined, { dateStyle: "long" });
+
+  const copy = async () => {
+    field.current!.select();
+    try {
+      await navigator.clipboard.writeText(field.current!.value);
+      setCopied(true);
+    } catch {
+      setCopied(document.execCommand("copy")); // without https a browser has no clipboard for a page
+    }
+  };
+
+  return (
+    <section className="accounts-link" aria-label={`Link for ${username}`}>
+      <p><strong>Send this link to {username}.</strong> There they choose their own password. It works once, until {day}.</p>
+      <div className="accounts-password">
+        <input ref={field} className="bsr-control" readOnly value={invitationLink(invitation.invitation)}
+          aria-label={`Link for ${username}`} onFocus={(event) => event.target.select()} />
+        <button type="button" className="bsr-submit" autoFocus onClick={copy}>{copied ? "Copied" : "Copy link"}</button>
+      </div>
+      {isOnlyHere() && (
+        <p className="accounts-hint">
+          It opens only on this computer, as you opened the app at {window.location.host}. For somebody at another one, open
+          the app at its address in the network and make a new link there.
+        </p>
+      )}
+    </section>
+  );
+};
+
+const RoleOptions: React.FC = () => (
+  <>
+    <option value="member">Member</option>
+    <option value="administrator">Administrator</option>
+  </>
+);
+
+{% if login_providers %}
+const EmailField: React.FC<{ label?: string; providers: string; value?: string }> = ({ label = "E-mail address", providers, value }) => (
+  <Field label={label} name="email" type="email" autoComplete="off" maxLength={254} defaultValue={value} autoFocus
+    hint={`The one this person uses with ${providers}.`} />
+);
+
+{% endif %}
+/** For an administrator: the accounts of the app. */
+export const ManageAccounts: React.FC<{ own: Account; onOwnChanged: () => void; onClose: () => void }> = ({ own, onOwnChanged, onClose }) => {
+  const { busy, problem, run } = useRequest();
+{% if login_providers %}
+  const [toSetUp, setToSetUp] = useState<ProviderToSetUp[]>([]);
+  const [offered, setOffered] = useState<OfferedProvider[]>([]);
+  const providers = offered.map(({ label }) => label).join(" or ");
+  // The first sign-in ties the account to the person at that provider
+  const onlyFirst = offered.length > 1 ? " Whichever is used first stays the only one." : "";
+  // The form that is open: to add an account or a person, or for the address of the account with this id
+  const [form, setForm] = useState<"add" | "person" | `email-${number}` | null>(null);
+{% else %}
+  const [form, setForm] = useState<"add" | null>(null); // the form that is open
+{% endif %}
+  const [accounts, setAccounts] = useState<ListedAccount[]>();
+  const [link, setLink] = useState<{ username: string; invitation: Invitation }>();
+  const [done, setDone] = useState("");
+  const roleId = useId();
+
+{% if login_providers %}
+  const load = async () => {
+    const [found, missing, listed] = await Promise.all([offeredProviders(), providersToSetUp(), accountsApi.list()]);
+    setOffered(found);
+    setToSetUp(missing);
+    setAccounts(listed);
+  };
+{% else %}
+  const load = async () => setAccounts(await accountsApi.list());
+{% endif %}
+  useEffect(() => {
+    run(load);
+  }, []);
+
+  const open = (next: typeof form) => {
+    setDone("");
+    setLink(undefined);
+    setForm(next);
+  };
+
+  /** Makes a change, then shows the accounts as they are now. */
+  const change = async (request: () => Promise<unknown>, said: string) => {
+    setDone("");
+    setLink(undefined);
+    const succeeded = await run(async () => {
+      await request();
+      await load();
+    });
+    if (succeeded) {
+      setForm(null);
+      setDone(said);
+    }
+  };
+
+  /** Makes a link for a person, then shows it. */
+  const invite = (username: string, request: () => Promise<Invitation>, said: string) =>
+    change(async () => setLink({ username, invitation: await request() }), said);
+
+  /** A change of one's own account can take away the right to manage accounts, or the account itself. */
+  const changeOwn = async (warning: string, request: () => Promise<unknown>) => {
+    if (window.confirm(warning) && await run(request)) {
+      onOwnChanged();
+      onClose();
+    }
+  };
+
+  const changeRole = (account: Account, role: Role) => {
+    open(null);
+    const request = () => accountsApi.changeRole(account.id, role);
+    if (account.id === own.id) changeOwn("You will no longer be able to manage accounts. Continue?", request);
+    else change(request, `${account.username} is now ${role === "administrator" ? "an administrator" : "a member"}.`);
+  };
+
+{% if login_providers %}
+  const changeEmail = (account: ListedAccount, email: string) => {
+    if (account.email_used && !window.confirm(
+      `Somebody signs in to the account ${account.username} with ${account.email}. That ends, and the next person to sign in with ${email} gets the account. Continue?`)) return;
+    change(() => accountsApi.changeEmail(account.id, email), `${account.username} can now sign in with ${providers} as ${email}.${onlyFirst}`);
+  };
+
+{% endif %}
+  const remove = (account: Account) => {
+    open(null);
+    const request = () => accountsApi.remove(account.id);
+    if (account.id === own.id) changeOwn("Remove your own account? You will not be able to sign in with it any more.", request);
+    else if (window.confirm(`Remove the account ${account.username}? This person will not be able to sign in any more.`)) {
+      change(request, `The account ${account.username} is removed.`);
+    }
+  };
+
+  if (!accounts) {
+    return (
+      <Dialog title="Accounts" busy={busy} onClose={onClose}>
+        {problem ? (
+          <>
+            <Problem text={problem} />
+            <button type="button" className="bsr-submit" onClick={() => run(load)}>Try again</button>
+          </>
+        ) : <p role="status">Loading...</p>}
+      </Dialog>
+    );
+  }
+
+  return (
+    <Dialog title="Accounts" busy={busy} onClose={onClose}>
+      {form === null && <Problem text={problem} />}
+      <p role="status" className="accounts-done">{done}</p>
+      <ul className="accounts-list">
+        {accounts.map((account) => (
+          <li key={account.id}>
+            <span className="accounts-who">{account.username}{account.id === own.id && " (you)"}</span>
+            {account.waiting && <span className="accounts-hint accounts-line">has not chosen a password yet</span>}
+{% if login_providers %}
+            {account.email && (
+              <span className="accounts-email">
+                {account.email !== account.username && `${account.email}, `}
+                {account.email_used ? "has signed in with this address" : "has not signed in with this address yet"}
+              </span>
+            )}
+{% endif %}
+            <select className="bsr-control" aria-label={`Role of ${account.username}`} value={account.role} disabled={busy}
+              onChange={(event) => changeRole(account, event.target.value as Role)}>
+              <RoleOptions />
+            </select>
+            {account.id !== own.id && (
+              <button type="button" className="accounts-button" aria-label={`New password link for ${account.username}`}
+                disabled={busy} onClick={() => {
+                  open(null);
+                  invite(account.username, () => accountsApi.inviteAgain(account.id), "");
+                }}>
+                New password link
+              </button>
+            )}
+{% if login_providers %}
+            {providers && (
+              <button type="button" className="accounts-button" aria-label={`E-mail address of ${account.username}`}
+                aria-expanded={form === `email-${account.id}`} disabled={busy}
+                onClick={() => open(form === `email-${account.id}` ? null : `email-${account.id}`)}>
+                E-mail address
+              </button>
+            )}
+{% endif %}
+            <button type="button" className="accounts-button" aria-label={`Remove ${account.username}`} disabled={busy}
+              onClick={() => remove(account)}>
+              Remove
+            </button>
+            {link?.username === account.username && <InvitationLink key={link.invitation.invitation} {...link} />}
+{% if login_providers %}
+            {form === `email-${account.id}` && (
+              <AccountForm submitLabel="Save address" busy={busy} problem={problem} onCancel={() => open(null)}
+                onSubmit={({ email }) => changeEmail(account, email)}>
+                <EmailField label={`E-mail address of ${account.username}`} providers={providers} value={account.email ?? ""} />
+              </AccountForm>
+            )}
+{% endif %}
+          </li>
+        ))}
+      </ul>
+      {form === "add" ? (
+        <section>
+          <h3>Add an account</h3>
+          <AccountForm submitLabel="Add account" busy={busy} problem={problem} onCancel={() => open(null)}
+            onSubmit={({ username, role }) => change(async () => {
+              const added = await accountsApi.add(username, role as Role);
+              setLink({ username: added.username, invitation: added });
+            }, `The account ${username} is added.`)}>
+            <UserNameField isNew autoFocus />
+            <div className="bsr-field">
+              <label className="bsr-label" htmlFor={roleId}>Role</label>
+              <select id={roleId} name="role" className="bsr-control">
+                <RoleOptions />
+              </select>
+            </div>
+          </AccountForm>
+        </section>
+{% if login_providers %}
+      ) : form === "person" ? (
+        <section>
+          <h3>Add a person by e-mail</h3>
+          <AccountForm submitLabel="Add person" busy={busy} problem={problem} onCancel={() => open(null)}
+            onSubmit={({ email, role }) => change(() => accountsApi.addByEmail(email, role as Role),
+              `${email} can now sign in with ${providers}.${onlyFirst}`)}>
+            <EmailField providers={providers} />
+            <div className="bsr-field">
+              <label className="bsr-label" htmlFor={roleId}>Role</label>
+              <select id={roleId} name="role" className="bsr-control">
+                <RoleOptions />
+              </select>
+            </div>
+          </AccountForm>
+        </section>
+      ) : (
+        <div className="accounts-actions">
+          {providers && (
+            <button type="button" className="bsr-submit" disabled={busy} onClick={() => open("person")}>Add person by e-mail</button>
+          )}
+          <button type="button" className={providers ? "accounts-button" : "bsr-submit"} disabled={busy} onClick={() => open("add")}>
+            Add account{providers && " with a password"}
+          </button>
+        </div>
+      )}
+      {toSetUp.map(({ id, label, missing, redirect_address }) => (
+        <section key={id} className="accounts-set-up">
+          <h3>Sign-in with {label} is not set up</h3>
+          <p>
+            Set {missing.join(", ")} where the backend runs, then start it again. At {label}, register the redirect
+            address <code>{redirect_address}</code>. The README of the app says where to find each.
+          </p>
+        </section>
+      ))}
+{% else %}
+      ) : <button type="button" className="bsr-submit" disabled={busy} onClick={() => open("add")}>Add account</button>}
+{% endif %}
+    </Dialog>
+  );
+};
+

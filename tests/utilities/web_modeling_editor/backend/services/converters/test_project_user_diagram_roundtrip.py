@@ -174,7 +174,9 @@ def test_user_diagram_round_trips(tmp_path):
     class_names = {node["data"]["name"]: node["data"]["className"] for node in model["nodes"]}
     assert class_names["personal_Information_1"] == "Personal_Information"
     assert {edge["type"] for edge in model["edges"]} == {"UserModelLink"}
-    assert len(model["edges"]) == 4
+    # The Competence box is one the editor hides: its languages link to the User directly.
+    assert "Competence" not in class_names.values()
+    assert len(model["edges"]) == 3
 
     # JSON -> B-UML again yields the same user model.
     reimported = json_to_buml_project(ProjectInput(**imported))

@@ -11,39 +11,19 @@ Django itself because the backend tests should stay lightweight. The field
 calls are introspected as plain strings.
 """
 
-import os
-
 import pytest
-from besser.utilities.generation_trace import traced_environment
 
 from besser.BUML.metamodel.structural import (
-    Class, DomainModel, Enumeration, IntegerType, PrimitiveDataType, Property,
-    StringType,
+    Class, DomainModel, IntegerType, Property, StringType,
 )
 from besser.generators.django import DjangoGenerator
-from besser.utilities import sort_by_timestamp
 
 
 @pytest.fixture
 def render_models():
     """Return a render() function bound to the Django models template."""
-    templates_path = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__))))),
-        "besser", "generators", "django", "templates",
-    )
-    env = traced_environment(
-        templates_path,
-        trim_blocks=True,
-        lstrip_blocks=True,
-        extensions=["jinja2.ext.do"],
-    )
-    env.tests["is_primitive_data_type"] = lambda v: isinstance(v, PrimitiveDataType)
-    env.tests["is_enumeration"] = lambda v: isinstance(v, Enumeration)
-    env.globals["sort_by_timestamp"] = sort_by_timestamp
-    tpl = env.get_template("models.py.j2")
-
     def _render(model: DomainModel) -> str:
+        tpl = DjangoGenerator(model, project_name="site", app_name="shop").env.get_template("models.py.j2")
         return tpl.render(
             model=model, one_to_one={}, fkeys={}, many_to_many={},
             external_id_keys=DjangoGenerator.get_external_id_keys(model, {}, {}),

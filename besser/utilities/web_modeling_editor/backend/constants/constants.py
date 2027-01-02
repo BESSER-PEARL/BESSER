@@ -3,12 +3,6 @@ from besser.BUML.metamodel.uml_component import Locality as ComponentLocality
 from besser.BUML.metamodel.uml_deployment import NodeKind
 from besser.llm import DEFAULT_OPENAI_MODEL
 from besser.BUML.notations.kg_to_buml.consistency import DEFAULT_CONSISTENCY_TIMEOUT_SECONDS
-from besser.generators.spring.spring_backend_generator import (
-    DEFAULT_JAVA_VERSION as _SPRING_DEFAULT_JAVA_VERSION,
-    DEFAULT_SPRING_APP_NAME as _SPRING_DEFAULT_APP_NAME,
-    DEFAULT_SPRING_BOOT_VERSION as _SPRING_DEFAULT_BOOT_VERSION,
-    DEFAULT_SPRING_PACKAGE_NAME as _SPRING_DEFAULT_PACKAGE_NAME,
-)
 
 # API Configuration
 API_VERSION = "1.0.0"
@@ -90,25 +84,9 @@ OUTPUT_DIR_NAME = "output"
 AGENT_MODEL_FILENAME = "agent_model.py"
 AGENT_OUTPUT_FILENAME = "agent_output.zip"
 
-# Generator defaults
-# Not "standard": SQLGenerator passes this straight through as
-# SQLAlchemyGenerator's `dbms`, so every /generate-output for `sql` without an
-# explicit config.dialect raised "Invalid DBMS".
-DEFAULT_SQL_DIALECT = "sqlite"
-DEFAULT_DBMS = "sqlite"
-DEFAULT_JSONSCHEMA_MODE = "regular"
-DEFAULT_QISKIT_BACKEND = "aer_simulator"
-DEFAULT_QISKIT_SHOTS = 1024
-DEFAULT_QISKIT_PROVIDER = "ibm"
+# Generator defaults: the others are in the generator's registry entry.
 DEFAULT_DJANGO_PROJECT_NAME = "myproject"
 DEFAULT_DJANGO_APP_NAME = "myapp"
-DEFAULT_SUPABASE_USER_ROOT = "User"
-# Owned by the generator (generators must not depend on the web backend), and
-# re-exported here so the API layer has a single place to read them from.
-DEFAULT_SPRING_BOOT_VERSION = _SPRING_DEFAULT_BOOT_VERSION
-DEFAULT_JAVA_VERSION = _SPRING_DEFAULT_JAVA_VERSION
-DEFAULT_SPRING_APP_NAME = _SPRING_DEFAULT_APP_NAME
-DEFAULT_SPRING_PACKAGE_NAME = _SPRING_DEFAULT_PACKAGE_NAME
 # Only the web editor wraps the generated sources in a named project folder.
 DEFAULT_SPRING_PROJECT_NAME = "springproject"
 
@@ -127,16 +105,28 @@ DEFAULT_CORS_ORIGINS = [
 VALID_PRIMITIVE_TYPES = {
     "str": "str",
     "string": "str",
+    "text": "str",
+    "char": "str",
     "int": "int",
     "integer": "int",
+    "long": "int",
+    "short": "int",
     "float": "float",
     "double": "float",
+    "real": "float",
+    "number": "float",
+    "decimal": "float",
     "bool": "bool",
     "boolean": "bool",
     "date": "date",
+    "localdate": "date",
     "datetime": "datetime",
+    "localdatetime": "datetime",
+    "timestamp": "datetime",
     "time": "time",
+    "localtime": "time",
     "timedelta": "timedelta",
+    "duration": "timedelta",
     "any": "any"
 }
 

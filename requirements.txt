@@ -12,10 +12,9 @@ pydantic-settings>=2.4,<3
 SQLAlchemy>=2.0.29
 # The Docker Compose generator writes YAML; the BAF generator reads it.
 PyYAML>=6.0
-# Upper bound deliberate: httpx 0.28 removed the `app=` shortcut that
-# starlette's TestClient passes through, so an unbounded install breaks
-# every test written the legacy way with a TypeError at collection.
-httpx>=0.27.0,<0.28
+# The Spec-Driven Agent's API probes. Not capped at a 0.x minor: besser has to
+# share an environment with packages that need httpx 0.28 or newer.
+httpx>=0.27.0,<1
 # RDF graph handling for the Knowledge Graph metamodel and its OWL/TTL
 # importers, which are part of the library surface (besser.BUML.metamodel.kg).
 # pyshacl, which only the KG consistency check needs, is the optional

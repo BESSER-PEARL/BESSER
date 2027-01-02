@@ -8,6 +8,7 @@ Usage: python .github/scripts/check_wheel.py
 import pkgutil
 from importlib import import_module
 from importlib.resources import files
+from pathlib import Path
 
 import besser
 import besser.generators
@@ -26,4 +27,11 @@ for path in (
     assert root.joinpath(path).is_file(), f"missing from the wheel: {path}"
 templates = list(root.joinpath("generators/django/templates").iterdir())
 assert templates, "generator templates missing from the wheel"
+# The prompt files of the mockup importers, as their config modules name them.
+for package in ("mockup_to_buml", "mockup_to_structural"):
+    config = import_module(f"besser.BUML.notations.{package}.config")
+    paths = [value for name, value in vars(config).items() if name.endswith("_path")]
+    assert paths, f"no *_path in {package}/config.py"
+    missing = [path for path in paths if not Path(path).is_file()]
+    assert not missing, f"missing from the wheel: {missing}"
 print("wheel OK:", besser.__file__)

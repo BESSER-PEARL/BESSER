@@ -1,5 +1,12 @@
 {% import "helpers.py.j2" as helper -%}
+{#- An attribute of several values ("tags: str [0..*]") is one column of the type _Several. -#}
+{% set ns = namespace(several=false) -%}
+{% for class in classes + asso_classes if class.attributes | select("many_valued") | list %}{% set ns.several = true %}{% endfor -%}
+{% set several = ns.several -%}
 import enum
+{%- if several %}
+import json
+{%- endif %}
 import os
 # Both spellings are bound on purpose. Generated code uses the trailing-
 # underscore aliases so a modelled class named List, Optional or DateTime
@@ -15,25 +22,38 @@ import os
 from typing import List, Optional, List as List_, Optional as Optional_
 from sqlalchemy import (
     create_engine, Enum, UniqueConstraint as _UniqueConstraint, event as _sa_event,
+    text as _text, true as _sa_true, false as _sa_false, literal as _sa_literal,
 {%- if check_constraints %}
     CheckConstraint as _CheckConstraint, and_ as _sa_and, column as _sa_column,
 {%- endif %}
-    Boolean, Column, Date, DateTime, Float, ForeignKey, Integer, Interval,
+    Boolean, Column, Date, DateTime,{% if has_floats %} Double,{% endif %} Float, ForeignKey, Integer, Interval,
     PickleType, String, Table, Text, Time,
     Column as Column_, ForeignKey as ForeignKey_, Table as Table_,
     Text as Text_, Boolean as Boolean_, String as String_, Date as Date_,
-    Time as Time_, DateTime as DateTime_, Float as Float_, Integer as Integer_,
-    Interval as Interval_, PickleType as PickleType_,
+    Time as Time_, DateTime as DateTime_,{% if not has_floats %} Float as Float_,{% endif %} Integer as Integer_,
+    Interval as Interval_, PickleType as PickleType_,{% if has_decimals %} DECIMAL as _DECIMAL,{% endif %}
 )
 {%- if classes | selectattr("is_abstract") | list | length > 0 %}
 from sqlalchemy.ext.declarative import AbstractConcreteBase
 {%- endif %}
+{%- if several %}
+from sqlalchemy.ext.mutable import MutableList as _MutableList
+{%- endif %}
 from sqlalchemy.orm import (
     column_property, DeclarativeBase, Mapped, Mapped as Mapped_, mapped_column,
-    relationship
+    relationship{% if deep_unions.values() | selectattr("elsewhere") | list %}, Mapper as {{ mapper_name }}{% endif %}
 )
+from sqlalchemy.sql.elements import Grouping as _sa_Grouping
+{%- if several or has_decimals %}
+from sqlalchemy.types import TypeDecorator as _TypeDecorator
+{%- endif %}
 from datetime import datetime as dt_datetime, time as dt_time, date as dt_date, timedelta as dt_timedelta
 from uuid import uuid4 as _uuid4
+{%- if has_floats %}
+
+# FLOAT keeps 7 digits on MySQL and MariaDB, and all 15 of a Python float on the other databases.
+Float_ = Float().with_variant(Double(), "mysql", "mariadb")
+{%- endif %}
 
 
 def _new_str_id() -> str:
@@ -63,6 +83,90 @@ def _configure_sqlite_engine(engine):
                     connection.autocommit = previous_autocommit
 
 
+{% if has_decimals -%}
+class _Decimal(_TypeDecorator):
+    """A number of ``precision`` digits, ``scale`` of them after the point, that is a float in Python. SQLite would
+    keep every digit it is given and hand out 12.00 as the whole number 12."""
+
+    impl = _DECIMAL
+    cache_ok = True
+    python_type = float
+
+    def __init__(self, precision, scale):
+        super().__init__(precision, scale, asdecimal=False)
+        self.precision, self.scale = precision, scale
+
+    def process_bind_param(self, value, dialect):
+        return None if value is None else round(value, self.scale)
+
+    def process_result_value(self, value, dialect):
+        return None if value is None else float(value)
+
+    def coerce_compared_value(self, op, value):
+        return self.impl.coerce_compared_value(op, value)  # the 1.055 of price * 1.055 keeps its digits
+
+
+{% endif -%}
+{% if several -%}
+class _Several(_TypeDecorator):
+    """A column that holds several values of the Python type ``of``, as the text of a JSON list."""
+
+    impl = Text
+    cache_ok = True
+
+    def __init__(self, of):
+        super().__init__()
+        self.of = of
+
+    def process_bind_param(self, value, dialect):
+        return None if value is None else json.dumps([self._written(one) for one in value], ensure_ascii=False)
+
+    def _written(self, one):
+        if issubclass(self.of, enum.Enum):
+            return self.of[getattr(one, "name", one)].name
+        if not isinstance(one, (int, float) if self.of is float else self.of):
+            raise TypeError(f"{one!r} is not of type {self.of.__name__}")
+        if isinstance(one, dt_timedelta):
+            return one.total_seconds()
+        return one.isoformat() if isinstance(one, (dt_date, dt_time)) else one
+
+    def process_result_value(self, value, dialect):
+        if value is None:
+            return []
+        try:
+            values = json.loads(value)
+        except (TypeError, ValueError):
+            values = value
+        if not isinstance(values, list):  # saved while the attribute held one value
+            values = [value if self.of is str else values]
+        return [self._read(one) for one in values]
+
+    def _read(self, one):
+        if issubclass(self.of, enum.Enum):
+            return self.of[one]
+        if self.of is bool and one in (0, 1):
+            return bool(one)  # a single one was saved as 0 or 1
+        if self.of is dt_timedelta:
+            return self._duration(one) if isinstance(one, str) else dt_timedelta(seconds=one)
+        return self.of.fromisoformat(one) if hasattr(self.of, "fromisoformat") else one
+
+    @staticmethod
+    def _duration(text):
+        """A single one was saved as the moment that long after 1970, or by PostgreSQL as "2 days 01:30:00"."""
+        try:
+            return dt_datetime.fromisoformat(text) - dt_datetime(1970, 1, 1)
+        except ValueError:
+            days, _, clock = (f"{text} 00:00:00" if text.endswith(("day", "days")) else text).rpartition(" ")
+            hours, minutes, seconds = clock.lstrip("+-").split(":")
+            time = dt_timedelta(hours=int(hours), minutes=int(minutes), seconds=float(seconds))
+            return dt_timedelta(days=int(days.split()[0]) if days else 0) + (-time if clock[0] == "-" else time)
+
+
+# An attribute of the model may be called "list".
+_empty_list = list
+
+
+{% endif -%}
 class Base(DeclarativeBase):
     pass
 {%- for association in associations|sort(attribute='name') if association.ends|length > 2 %}
@@ -70,10 +174,13 @@ class Base(DeclarativeBase):
 {%- endfor %}
 
 {% if enumerations %}# Definitions of Enumerations{% endif %}
-{%- for enum in enumerations|sort(attribute='name') %}{% trace enum, "enumeration" %}
-class {{ enum.name }}(enum.Enum):
-    {%- for literal in sort(enum.literals) %}
-    {{ literal.name }} = "{{ literal.name }}"
+{%- for enum in enumerations|sort(attribute='name')|locals_last %}{% trace enum, "enumeration" %}
+{#- The members of an enumeration that types a key equal their names, which requests and links carry. #}
+class {{ enum.name }}({% if enum.name in pk_types.values() %}str, {% endif %}enum.Enum):
+    {%- for literal in sort(enum.literals) | locals_last %}
+    {%+ if literal.name is python_keyword %}locals()["{{ literal.name }}"]{% else %}{{ literal.name }}{% endif %} = "{{ literal.name }}"
+    {%- else %}
+    pass
     {%- endfor %}
 {% endtrace %}{% endfor %}
 
@@ -92,11 +199,11 @@ class {{ enum.name }}(enum.Enum):
 {%- endif %}
 {%- endfor %}
 {%- if ns.many_to_many == True and not ns.has_association_class %}{% trace association, "association_table" %}
-{{ association.name.lower() }} = Table_(
-    "{{ association.name.lower() }}",
+{{ association.name | table_variable }} = Table_(
+    "{{ association.name | table_name }}",
     Base.metadata,
     {%- for end in association.ends|sort(attribute='name') %}
-    Column_("{{ end.name }}", ForeignKey_("{{ end.type.name.lower() }}.{{ids.get(end.type.name, 'id')}}"), primary_key=True),
+    Column_("{{ end.name | column }}", ForeignKey_("{{ end.type.name.lower() }}.{{ids.get(end.type.name, 'id') | column}}"){% if (end.name | column) != end.name %}, key="{{ end.name }}"{% endif %}, primary_key=True{% if not loop.first and has_free_index_name(association.name | table_name, end.name | column) %}, index=True{% endif %}),
     {%- endfor %}
 ){% endtrace %}
 {%- endif %}
@@ -111,17 +218,66 @@ class {{ class.name }}(
             {{parent.name}}{{ ", " if not loop.last else "):" }}
     {% endfor -%}
     {% else -%}
-    {% if class.name in concrete_parents and class.specializations() -%}
+    {% if class.name in concrete_parents -%}
     AbstractConcreteBase, Base):
     {% else -%}
         Base):
     {% endif -%}
     {% endif -%}
-    {%- if class.name in concrete_parents and not class.specializations() -%}
-    # No class specializes it yet: a polymorphic union over no table would fail every mapper.
-    __abstract__ = True
-    {%- elif class.name in concrete_parents -%}
+    {%- if class.name in concrete_parents -%}
     strict_attrs = True
+    {%- if class | discriminator_name != "type" %}
+    _concrete_discriminator_name = "{{ class | discriminator_name }}"
+    {%- endif %}
+    {%- if not class.specializations() | reject("in", asso_classes) | list %}
+
+    # No class of the model has a table with its records: SQLAlchemy cannot make a union of none, so a query
+    # reads these columns without a row. A subclass added by hand is read as usual.
+    @classmethod
+    def _create_polymorphic_union(cls, mappers, discriminator_name="type"):
+        if mappers:
+            return super()._create_polymorphic_union(mappers, discriminator_name)
+        import sqlalchemy as sa
+        from sqlalchemy.orm import MappedColumn
+        columns = [value.column for value in vars(cls).values() if isinstance(value, MappedColumn)]
+        # As text for an enumeration: PostgreSQL has the type only when a table uses it.
+        empty = [sa.type_coerce(sa.cast(sa.null(), sa.String() if isinstance(column.type, sa.Enum) else column.type),
+                                column.type).label(column.key) for column in columns]
+        kind = sa.cast(sa.null(), sa.String()).label(discriminator_name)
+        rows = sa.select(*empty, kind).where(sa.false()).subquery("pjoin")
+        for column in columns:
+            if column.primary_key:
+                rows.c[column.key].primary_key = True
+                rows.primary_key.add(rows.c[column.key])
+        return rows
+{# A blank line before the columns #}
+    {%- elif class.name in deep_unions %}
+    {%- set specialized = deep_unions[class.name].specialized %}
+
+    # SQLAlchemy would add the table of every descendant. A record of a deeper subclass has its row in the table
+    # of a direct one{% if specialized %}, whose type_spec names its class{% endif %}.
+    @classmethod
+    def _create_polymorphic_union(cls, mappers, discriminator_name="type"):
+        {%- if specialized %}
+        from sqlalchemy import case, select
+        {%- endif %}
+        from sqlalchemy.orm import polymorphic_union
+        tables = {mapper.polymorphic_identity: mapper.local_table
+                  for mapper in mappers if cls in mapper.class_.__bases__}
+        rows = polymorphic_union(tables, discriminator_name, "{{ "each_table" if specialized else "pjoin" }}")
+        {%- if specialized %}
+        kind = case({name: rows.c.type_spec for name in {{ specialized }}},
+                    value=rows.c[discriminator_name], else_=rows.c[discriminator_name])
+        rows = select(*(kind.label(column.key) if column.key == discriminator_name else column
+                        for column in rows.c)).subquery("pjoin")
+        {%- endif %}
+        {%- if deep_unions[class.name].elsewhere %}
+        rows.c[discriminator_name].primary_key = True  # two plain {{ class.name }} records can have the same id
+        rows.primary_key.add(rows.c[discriminator_name])
+        {%- endif %}
+        return rows
+{# A blank line before the columns #}
+    {%- endif %}
     {%- else -%}
     __tablename__ = "{{class.name.lower()}}"
     {%- if check_constraints.get(class.name) or composite_keys.get(class.name) %}
@@ -140,7 +296,8 @@ class {{ class.name }}(
     {%- endif -%}
     {%- for parent in sort(class.parents()) %}
     {%- if parent.name not in concrete_parents %}
-    id: Mapped_[{{ pk_types.get(parent.name, 'int') }}] = mapped_column(ForeignKey_("{{ parent.name.lower() }}.{{ids.get(parent.name, 'id')}}"), primary_key=True)
+    {%- set key_column, key_type = table_keys[parent.name] %}
+    id: Mapped_[{{ helper.mapped_type(key_type) }}] = mapped_column(ForeignKey_("{{ parent.name.lower() }}.{{ key_column | column }}"{{ on_delete_of_parent(parent) }}), primary_key=True)
     {%- endif %}
     {%- endfor %}
     {%- if (class.parents() | rejectattr("name", "in", concrete_parents) | list | length == 0) 
@@ -184,23 +341,30 @@ class {{ class.name }}(
                 get_deferred_fk_associations in structural_utils.py. #}
             {%- if [class.name, end.name] == fkeys.get(end.owner.name) %}{% trace end.owner, "foreign_key" %}
             {%- set deferred = end.owner.name in deferred_fks %}
-    {{end.name}}_id: Mapped_[{% if deferred %}Optional_[{{ pk_types.get(end.type.name, 'int') }}]{% else %}{{ pk_types.get(end.type.name, 'int') }}{% endif %}] = mapped_column(ForeignKey_("{{end.type.name.lower()}}.{{ids.get(end.type.name, 'id')}}"{% if deferred %}, use_alter=True, name="fk_{{class.name.lower()}}_{{end.name.lower()}}"{% endif %})
+    {{end.name}}_id: Mapped_[{% if deferred %}Optional_[{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}]{% else %}{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}{% endif %}] = mapped_column({{ helper.column_name(end.name ~ '_id') }}ForeignKey_("{{end.type.name.lower()}}.{{ids.get(end.type.name, 'id') | column}}"{% if deferred %}, use_alter=True, name="fk_{{class.name.lower()}}_{{end.name.lower()}}"{% endif %}{{ on_delete(end) }})
             {%- if deferred or end.multiplicity.min == 0 %}, nullable=True{%- endif %}
-            {%- if ns.end_own.multiplicity.max == 1 %}, unique=True{% endif %}){% endtrace %}{% endif %}
+            {%- if ns.end_own.multiplicity.max == 1 %}, unique=True{% elif has_free_index_name(class.name.lower(), (end.name ~ '_id') | column) %}, index=True{% endif %}){% endtrace %}{% endif %}
         {%- endif %}
     {%- endfor %}
 
     {#- Polymorphic configuration #}
+    {#- An association between the class and an ancestor is a second foreign key between their tables. #}
+    {%- set inherit_condition %}{% for parent in class.parents() if class.name in linked_to_ancestor and parent.name not in concrete_parents %}
+
+        "inherit_condition": id == {{ parent.name }}.{{ table_keys[parent.name][0] | orm }},{% endfor %}{% endset %}
     {%- if (class.specializations()|length > 0
        and class.name not in concrete_parents) %}
     type_spec: Mapped_[str] = mapped_column(String_(50))
     __mapper_args__ = {
         "polymorphic_identity": "{{ class.name.lower() }}",
-        "polymorphic_on": "type_spec",
+        "polymorphic_on": "type_spec",{{ inherit_condition }}
+        {%- if class.parents() and class.parents() | rejectattr("name", "in", concrete_parents) | list | length == 0 %}
+        "concrete": True,
+        {%- endif %}
     }
     {%- elif (class.parents() | rejectattr("name", "in", concrete_parents) | list | length > 0) %}
     __mapper_args__ = {
-        "polymorphic_identity": "{{ class.name.lower() }}",
+        "polymorphic_identity": "{{ class.name.lower() }}",{{ inherit_condition }}
     }
     {%- elif class.parents() | selectattr("name", "in", concrete_parents) | list | length > 0 %}
     __mapper_args__ = {
@@ -210,15 +374,24 @@ class {{ class.name }}(
     {%- endif %}
 {#- The methods the class declares belong on the class: a body that calls another
     method of the same object (self.calculate_price()) only resolves if they do.
-    A method named after a column is skipped rather than emitted - defining both
+    A method named after a column, or __init__ (which SQLAlchemy writes), is skipped rather than emitted - defining both
     would leave the column unreadable, so self.check_out - self.check_in would
     subtract two methods instead of two dates. #}
     {%- set column_names = class.all_attributes() | map(attribute='name') | list
-                         + class.association_ends() | map(attribute='name') | list %}
+                         + class.association_ends() | map(attribute='name') | list
+                         + ['__init__', 'id'] %}
     {%- for method in class.methods|sort(attribute='name') if methods and method.code and method.name not in column_names %}{% trace method, "method" %}
 
 {{ normalize_code(method.code, method.name) | indent(4, first=true) }}{% endtrace %}
     {%- endfor %}
+{%- if deep_unions.get(class.name, {}).elsewhere %}
+
+@_sa_event.listens_for({{ mapper_name }}, "after_configured")
+def _{{ class.name.lower() }}_rows():
+    # These also extend a class with a table, and SQLAlchemy maps a class below one parent only:
+    # a query for {{ class.name }} reads their rows as plain {{ class.name }} records.
+    {{ class.name }}.__mapper__.polymorphic_map.update(dict.fromkeys({{ deep_unions[class.name].elsewhere }}, {{ class.name }}.__mapper__))
+{%- endif %}
 {% endtrace %}{% endfor %}
 
 {#- Association Classes #}
@@ -231,7 +404,7 @@ class {{ asso_class.name }}(Base):
     # surrogate id) is the primary key; the endpoint pair remains unique
     # because the generated relationship API addresses links by that pair.
     {%- endif %}
-    {%- set unique_pair %}_UniqueConstraint({% for end in asso_class.association.ends|sort(attribute='name') %}"{{ end.name }}_id"{{ ", " if not loop.last else "" }}{% endfor %}){% endset %}
+    {%- set unique_pair %}_UniqueConstraint({% for end in asso_class.association.ends|sort(attribute='name') %}"{{ (end.name ~ '_id') | column }}"{{ ", " if not loop.last else "" }}{% endfor %}){% endset %}
     {%- if check_constraints.get(asso_class.name) or composite_keys.get(asso_class.name) %}
     {%- if check_constraints.get(asso_class.name) %}
     # CHECK constraints translated from the model's OCL invariants
@@ -258,14 +431,15 @@ class {{ asso_class.name }}(Base):
     {%- for other_end in asso_class.association.ends if other_end != end %}
         {%- set ns.other_end_max = other_end.multiplicity.max %}
     {%- endfor %}
-    {{ end.name }}_id: Mapped_[{{ pk_types.get(end.type.name, 'int') }}] = mapped_column(ForeignKey_("{{ end.type.name.lower() }}.{{ids.get(end.type.name, 'id')}}"){% if not own_key %}, primary_key=True{% endif %}
-    {%- if ns.other_end_max == 1 %}, unique=True{% endif %})
+    {{ end.name }}_id: Mapped_[{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}] = mapped_column({{ helper.column_name(end.name ~ '_id') }}ForeignKey_("{{ end.type.name.lower() }}.{{ids.get(end.type.name, 'id') | column}}"){% if not own_key %}, primary_key=True{% endif %}
+    {%- if ns.other_end_max == 1 %}, unique=True{% elif not loop.first and has_free_index_name(asso_class.name.lower(), (end.name ~ '_id') | column) %}, index=True{% endif %})
     {%- endfor %}
     {#- Foreign keys of the OTHER associations this link takes part in (e.g. each
         OrderLine belongs to one MenuItem), by the same rule as regular classes. #}
     {%- for end in asso_class.association_ends()|sort(attribute='name') if end.owner.ends|length == 2 and end.owner.name != asso_class.association.name %}
         {%- if [asso_class.name, end.name] == fkeys.get(end.owner.name) %}
-    {{ end.name }}_id: Mapped_[{% if end.multiplicity.min == 0 %}Optional_[{{ pk_types.get(end.type.name, 'int') }}]{% else %}{{ pk_types.get(end.type.name, 'int') }}{% endif %}] = mapped_column(ForeignKey_("{{ end.type.name.lower() }}.{{ ids.get(end.type.name, 'id') }}"){% if end.multiplicity.min == 0 %}, nullable=True{% endif %})
+        {%- set deferred = end.owner.name in deferred_fks %}
+    {{ end.name }}_id: Mapped_[{% if deferred or end.multiplicity.min == 0 %}Optional_[{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}]{% else %}{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}{% endif %}] = mapped_column({{ helper.column_name(end.name ~ '_id') }}ForeignKey_("{{ end.type.name.lower() }}.{{ ids.get(end.type.name, 'id') | column }}"{{ on_delete(end) }}{% if deferred %}, use_alter=True, name="fk_{{ asso_class.name.lower() }}_{{ end.name.lower() }}"{% endif %}){% if deferred or end.multiplicity.min == 0 %}, nullable=True{% endif %}{% if has_free_index_name(asso_class.name.lower(), (end.name ~ '_id') | column) %}, index=True{% endif %})
         {%- endif %}
     {%- endfor %}
     {{- helper.render_attributes(asso_class, enumerations, types, ids, sort, external_id_keys.get(asso_class.name, []), unique_attributes.get(asso_class.name, []))}}
@@ -306,14 +480,15 @@ class {{ asso_class.name }}(Base):
 {%- for asso_class in asso_classes %}
 #--- Relationships for association class {{ asso_class.name }}
     {#- A link that takes part in other associations can hold a second foreign
-        key to one of its ends, so its own relationships name their column. #}
-    {%- set pin = asso_class.name in referenced_asso %}
+        key to one of its ends, and ends of related classes are in one table, so
+        its own relationships name their column. #}
+    {%- set pin = asso_class.name in referenced_asso or share_objects(asso_class.association) %}
     {%- for end in asso_class.association.ends|sort(attribute='name') %}
-{{ asso_class.name }}.{{ end.name }}: Mapped_["{{ end.type.name }}"] = relationship("{{ end.type.name }}", back_populates="{{ asso_class.name.lower() }}s"{% if pin %}, foreign_keys=[{{ asso_class.name }}.{{ end.name }}_id]{% endif %})
+{{ asso_class.name }}.{{ end.name }}: Mapped_["{{ end.type.name }}"] = relationship("{{ end.type.name }}", back_populates="{{ asso_class.name | link_rows(end.name) }}"{% if pin %}, foreign_keys=[{{ asso_class.name }}.{{ end.name }}_id]{% endif %})
 {#- The link rows are owned by the linked entities: deleting one must delete its
     links (the FK is part of the link's composite primary key, so SQLAlchemy cannot
     null it out - without the cascade a delete fails with an AssertionError). #}
-{{ end.type.name }}.{{ asso_class.name.lower() }}s: Mapped_[List_["{{ asso_class.name }}"]] = relationship("{{ asso_class.name }}", back_populates="{{ end.name }}", cascade="all, delete-orphan"{% if pin %}, foreign_keys=[{{ asso_class.name }}.{{ end.name }}_id]{% endif %})
+{{ end.type.name }}.{{ asso_class.name | link_rows(end.name) }}: Mapped_[List_["{{ asso_class.name }}"]] = relationship("{{ asso_class.name }}", back_populates="{{ end.name }}", cascade="all, delete-orphan"{% if pin %}, foreign_keys=[{{ asso_class.name }}.{{ end.name }}_id]{% endif %})
     {%- endfor %}
 {#- The association ends are also reachable directly, under the names the model gives
     them, so that method bodies and OCL constraints written against the diagram (for

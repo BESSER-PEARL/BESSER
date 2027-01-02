@@ -1,0 +1,87 @@
+// The account routes of the API (accounts.py of the backend).
+import axios from "axios";
+import { apiRequest, apiUrl } from "../api/generated/client";
+import { endSession, getToken, setSession } from "./session";
+
+export type Role = "administrator" | "member";
+
+export interface Account {
+  id: number;
+  username: string;
+  role: Role;
+{% if login_providers %}
+  /** Whether it has no password: its owner signs in with a provider. */
+  provider_only: boolean;
+{% endif %}
+}
+
+/** With its token, the person of an account chooses a password. */
+export interface Invitation {
+  invitation: string;
+  expires_at: string;
+}
+
+export interface ListedAccount extends Account {
+  /** Whether its person has yet to choose the first password. */
+  waiting: boolean;
+{% if login_providers %}
+  /** Who signs in to it with a provider: the person with this address. */
+  email: string | null;
+  /** Whether that person has done so. */
+  email_used: boolean;
+{% endif %}
+}
+
+interface SignedIn {
+  access_token: string;
+  expires_at: string;
+  account: Account;
+}
+
+const start = async (path: string, body: Record<string, string>): Promise<void> => {
+  const answer = await apiRequest<SignedIn>("POST", path, { body });
+  setSession(answer.access_token, answer.expires_at);
+};
+
+export const accountsApi = {
+  /** Whether the first account is still to be made. */
+  isSignUpOpen: async (): Promise<boolean> =>
+    (await apiRequest<{ sign_up_open: boolean }>("GET", "/auth/status")).sign_up_open,
+  signUp: (username: string, password: string, setup_code: string): Promise<void> =>
+    start("/auth/sign-up", { username, password, setup_code }),
+  signIn: (username: string, password: string): Promise<void> => start("/auth/sign-in", { username, password }),
+  /** The user name of the person who was given this link. */
+  invited: async (token: string): Promise<string> =>
+    (await apiRequest<{ username: string }>("POST", "/auth/invitation", { body: { token } })).username,
+  accept: (token: string, password: string): Promise<void> => start("/auth/invitation/accept", { token, password }),
+  signOut: async (): Promise<void> => {
+    const token = getToken();
+    endSession(); // at once, and whatever the API says: somebody may walk away from the screen
+    try {
+      await axios.request({ method: "POST", url: apiUrl("/auth/sign-out"), headers: { Authorization: `Bearer ${token}` } });
+    } catch {
+      // The error holds the request, with the token of the session: it is not logged
+      console.warn("[accounts] The API did not confirm the sign-out.");
+    }
+  },
+  own: (): Promise<Account> => apiRequest<Account>("GET", "/auth/account"),
+  changePassword: async (current: string, next: string): Promise<void> => {
+    await apiRequest("POST", "/auth/password", { body: { current_password: current, new_password: next } });
+  },
+  list: (): Promise<ListedAccount[]> => apiRequest<ListedAccount[]>("GET", "/auth/accounts"),
+{% if login_providers %}
+  addByEmail: (email: string, role: Role): Promise<ListedAccount> =>
+    apiRequest<ListedAccount>("POST", "/auth/accounts/by-email", { body: { email, role } }),
+  changeEmail: (id: number, email: string): Promise<ListedAccount> =>
+    apiRequest<ListedAccount>("PUT", `/auth/accounts/${id}/email`, { body: { email } }),
+{% endif %}
+  add: (username: string, role: Role): Promise<Account & Invitation> =>
+    apiRequest<Account & Invitation>("POST", "/auth/accounts", { body: { username, role } }),
+  inviteAgain: (id: number): Promise<Invitation> => apiRequest<Invitation>("POST", `/auth/accounts/${id}/invitation`),
+  changeRole: (id: number, role: Role): Promise<Account> =>
+    apiRequest<Account>("PUT", `/auth/accounts/${id}`, { body: { role } }),
+  remove: async (id: number): Promise<void> => {
+    await apiRequest("DELETE", `/auth/accounts/${id}`);
+  },
+};
+

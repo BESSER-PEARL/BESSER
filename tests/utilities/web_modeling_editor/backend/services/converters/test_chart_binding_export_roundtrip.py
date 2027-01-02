@@ -116,6 +116,18 @@ def test_nested_field_paths_round_trip():
     assert binding.data_field_path == "measure.value"
 
 
+@pytest.mark.parametrize("component_type", ["metric-card", "bar-chart"])
+def test_a_field_picked_after_a_round_trip_wins_over_the_stored_path(component_type):
+    """The export stores the field of a related record as a path, which stayed beside the field picked next."""
+    attrs = {"id": "picked", "data-source": "Task", "label-field": "attr-Task-status", "data-field": "attr-Task-hours",
+             "label-field-path": "owner.name", "data-field-path": "measure.value"}
+    binding = _import(component_type, attrs).data_binding
+    assert (binding.data_field.name, binding.data_field_path) == ("hours", None)
+    assert (binding.label_field.name, binding.label_field_path) == ("status", None)
+    del attrs["data-field"]
+    assert _import(component_type, attrs).data_binding.data_field_path == "measure.value"
+
+
 def test_a_chart_with_series_keeps_no_chart_level_binding():
     series = {"name": "Tasks", "data-source": "cls-Task", "label-field": "attr-Task-status"}
     attrs = {"id": "plain", "chart-title": "Plain", "series": [series]}

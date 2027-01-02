@@ -153,7 +153,7 @@ def test_validate_reports_two_inherited_ends_of_one_name():
 
     errors = model.validate(raise_exception=False)["errors"]
 
-    assert errors == ["Class 'Child' has more than one association end named 'hasPart'."]
+    assert errors == ["Class 'Child' has more than one association end named 'hasPart'. Rename all but one."]
 
 
 # --- Unchanged behaviour ------------------------------------------------------

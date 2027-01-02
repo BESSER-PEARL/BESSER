@@ -147,12 +147,13 @@ every v3 model through
 - A project exported as B-UML (`project_to_code`) records the editor ids in
   its `PROJECT DEFINITION` section: one `# diagram-id <ModelType>: "<id>"`
   and one `# diagram-title <ModelType>: "<title>"` line per diagram, in
-  section order per type, a `# diagram-references ObjectDiagram: {...}` line
-  per object diagram (the class diagram its objects resolve against), and one
+  section order per type, a `# diagram-references <ModelType>: {...}` line per
+  object and GUI diagram (the class diagram it refers to), and one
   `# class-ids {"<class diagram id>": {"<class name>": "<node id>"}}` line.
   `project_to_json` restores them, so cross-diagram references (object
   `classId`, component `realizes` / `processModelRefs` / `agentModelRef`,
-  agent `a2a` refs) stay valid after a `.py` round trip. Files without the
+  agent `a2a` refs) stay valid after a `.py` round trip. The GUI's references to
+  attributes and methods get the ids of the imported class diagram. Files without the
   lines (or whose sections no longer line up with them) get fresh ids.
 - A project name that is not a B-UML identifier (spaces, hyphens, ...) is
   exported with each such character replaced by `_`; the editor's name is
@@ -230,6 +231,18 @@ type ClassifierMember = {
   // writes them as B-UML Property.min_value / max_value (see `uml-v4` and the structural docs).
   minValue?: number;
   maxValue?: number;
+  // Attribute rows only: optional maximum number of characters, allowed on 'str' attributes only
+  // (a whole number >= 1). Absent when there is no limit. The backend reads and writes it as
+  // B-UML Property.max_length; a length on another type, or a bad value, is a ConversionError.
+  maxLength?: number;
+  // Attribute rows only: optional exact number of digits, allowed on 'float' attributes only.
+  // `precision` is the total number of digits (a whole number >= 1), `scale` the number after the
+  // decimal point (a whole number from 0 to `precision`; 0 when only `precision` is given). A scale
+  // without a precision is refused. Absent when unset; the backend writes both when a precision is set.
+  // It reads and writes them as B-UML Property.precision / scale; a bad value, or one on another
+  // type, is a ConversionError.
+  precision?: number;
+  scale?: number;
   // Method rows only — structured signature (the inspector mirrors
   // returnType onto attributeType; 'any' means "no explicit return type":
   // the backend reads it as an untyped method (Method.type = None), and
@@ -395,6 +408,7 @@ legacy lowercase data). Map v3 element `type`:
 type ObjectNodeData = {
   name: string;                              // e.g. "myInstance: Customer"
   classId?: string;                          // link to ClassDiagram class
+  className?: string;                        // its name, used when classId is not in the class diagram
   attributes: ObjectAttribute[];
   methods: ObjectAttribute[];
   fillColor?: string; strokeColor?: string; textColor?: string;
@@ -434,6 +448,9 @@ type ObjectAttribute = {
   owning object's node as `data.icon: string`. Do not emit a separate v4
   node.
 - `ObjectLink.associationId` survives end-to-end on `edge.data.associationId`.
+  A link imported from B-UML whose name is not that of the end it leads to also has
+  `associationEnd`, the name of that end: it finds the association in a project whose
+  class diagram has other ids.
 
 ---
 
@@ -1364,9 +1381,9 @@ Model `type` on the wire and project bucket key: **`"DeploymentDiagram"`**
 - An artifact's `name` carries its replica count as a suffix: `"Coder [3]"`
   is three replicas (the multiplicity of its `DeploymentRelation`).
 - Containment is `parentId`: nested `deploymentNode`s and artifacts on a
-  node. An artifact parented by a node is deployed on it (a
-  `DeploymentRelation`), with or without an explicit `DeploymentAssociation`
-  edge between them.
+  node. An artifact parented by a node is deployed on it, with or without an
+  explicit `DeploymentAssociation` edge between them; without one it gets a
+  `DeploymentRelation` only for a replica count in its name.
 - `agentModelRef` on an artifact selects the AgentDiagram whose BAF agent is
   baked into that artifact's Docker build context.
 

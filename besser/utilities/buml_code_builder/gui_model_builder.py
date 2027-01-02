@@ -5,15 +5,20 @@ This module generates Python code from BUML GUI models.
 It creates executable Python code that can recreate the GUI model programmatically.
 """
 
+import inspect
 import os
+from collections.abc import Iterable
+from enum import Enum
 from besser.BUML.metamodel.gui import GUIModel
-from besser.utilities.utils import display_order_key, sort_by_timestamp
+from besser.utilities.gui_forms import form_inputs
+from besser.utilities.utils import display_order_key, sort_by_timestamp, sort_screens
 from besser.utilities.buml_code_builder.common import (
-    _comment_safe, _escape_python_string, attribute_var_name, buml_header, identifier_part, method_var_name,
-    safe_class_name, safe_var_name,
+    _comment_safe, _escape_python_string, assigned_names, attribute_var_name, buml_header, identifier_part, method_var_name,
+    safe_class_name, safe_var_name, NameDispenser,
 )
 from besser.BUML.metamodel.gui.graphical_ui import (
     ViewContainer,
+    RecordDetails,
     Button,
     Text,
     Image,
@@ -27,10 +32,16 @@ from besser.BUML.metamodel.gui.graphical_ui import (
 )
 from besser.BUML.metamodel.gui.dashboard import (
     LineChart, BarChart, PieChart, RadarChart, RadialBarChart, Table, AgentComponent,
-    FieldColumn, LookupColumn, ExpressionColumn, Map, MetricCard
+    LoginComponent, login_components, FieldColumn, LookupColumn, ExpressionColumn, Map, MetricCard
 )
+from besser.BUML.metamodel.gui.style import Color, Position, Size
 from besser.BUML.metamodel.gui.events_actions import Transition, Create, Read, Update, Delete
 from besser.utilities.buml_code_builder.domain_model_builder import domain_model_to_code
+
+
+# The functions of ``common`` the written code calls.
+_HELPERS = ("bind_association_end", "bind_class_members", "bind_data_source", "bind_domain_class", "bind_domain_field",
+            "build_data_binding")
 
 
 def _escape_string(value: str | None) -> str:
@@ -45,89 +56,32 @@ def _get_attr_name(element) -> str | None:
     return getattr(element, "name", None) if element is not None else None
 
 
+def _style_part_expr(part) -> str:
+    """The constructor call of a Size, Position, Color or Layout, with every setting that is not its default."""
+    params = []
+    for name, parameter in inspect.signature(type(part)).parameters.items():
+        value = getattr(part, name)
+        if value is None or value == "" or value == parameter.default:
+            continue
+        if isinstance(value, Enum):
+            params.append(f"{name}={type(value).__name__}.{value.name}")
+        elif isinstance(value, str):
+            params.append(f'{name}="{_escape_string(value)}"')
+        else:
+            params.append(f"{name}={value!r}")
+    return f'{type(part).__name__}({", ".join(params)})'
+
+
 def _build_styling_expr(styling):
     """Build an inline Styling(...) expression string. Returns None if no meaningful styles."""
     if not styling:
         return None
-
-    parts = []
-
-    # Size
-    size = getattr(styling, 'size', None)
-    if size:
-        size_params = []
-        for attr in ('width', 'height', 'padding', 'margin', 'font_size', 'line_height',
-                      'font_weight', 'font_family', 'font_style', 'text_decoration', 'text_transform',
-                      'letter_spacing', 'word_spacing', 'white_space', 'word_break',
-                      'min_width', 'max_width', 'min_height', 'max_height',
-                      'padding_top', 'padding_right', 'padding_bottom', 'padding_left',
-                      'margin_top', 'margin_right', 'margin_bottom', 'margin_left'):
-            val = getattr(size, attr, None)
-            if val:
-                size_params.append(f'{attr}="{_escape_string(val)}"')
-        if getattr(size, 'unit_size', None):
-            size_params.append(f'unit_size=UnitSize.{size.unit_size.name}')
-        if size_params:
-            parts.append(f'size=Size({", ".join(size_params)})')
-
-    # Position
-    pos = getattr(styling, 'position', None)
-    if pos:
-        pos_params = []
-        if getattr(pos, 'p_type', None):
-            pos_params.append(f'p_type=PositionType.{pos.p_type.name}')
-        if getattr(pos, 'alignment', None):
-            alignment_val = pos.alignment
-            if hasattr(alignment_val, 'name'):
-                pos_params.append(f'alignment=Alignment.{alignment_val.name}')
-        for attr in ('top', 'left', 'right', 'bottom'):
-            val = getattr(pos, attr, None)
-            if val:
-                pos_params.append(f'{attr}="{_escape_string(val)}"')
-        if getattr(pos, 'z_index', None) is not None:
-            pos_params.append(f'z_index={pos.z_index}')
-        for attr in ('display', 'overflow', 'overflow_x', 'overflow_y', 'visibility',
-                      'cursor', 'box_sizing', 'transform', 'transition', 'animation', 'filter'):
-            val = getattr(pos, attr, None)
-            if val:
-                pos_params.append(f'{attr}="{_escape_string(val)}"')
-        if pos_params:
-            parts.append(f'position=Position({", ".join(pos_params)})')
-
-    # Color
-    color = getattr(styling, 'color', None)
-    if color:
-        color_params = []
-        for attr in ('background_color', 'text_color', 'border_color', 'opacity',
-                      'line_color', 'bar_color', 'color_palette', 'primary_color',
-                      'border_radius', 'border_width', 'border_style', 'border',
-                      'border_top', 'border_right', 'border_bottom', 'border_left',
-                      'box_shadow', 'text_shadow',
-                      'background_image', 'background_size', 'background_position', 'background_repeat'):
-            val = getattr(color, attr, None)
-            if val:
-                color_params.append(f'{attr}="{_escape_string(val)}"')
-        if color_params:
-            parts.append(f'color=Color({", ".join(color_params)})')
-
-    # Layout
-    layout = getattr(styling, 'layout', None)
-    if layout:
-        layout_params = []
-        if getattr(layout, 'layout_type', None):
-            layout_params.append(f'layout_type=LayoutType.{layout.layout_type.name}')
-        for attr in ('flex_direction', 'justify_content', 'align_items', 'flex_wrap',
-                      'grid_template_columns', 'grid_template_rows', 'grid_gap', 'gap',
-                      'flex', 'flex_grow', 'flex_shrink', 'flex_basis', 'order', 'align_self'):
-            val = getattr(layout, attr, None)
-            if val:
-                layout_params.append(f'{attr}="{_escape_string(val)}"')
-        if layout_params:
-            parts.append(f'layout=Layout({", ".join(layout_params)})')
-
-    if not parts:
-        return None
-    return f'Styling({", ".join(parts)})'
+    parts = [(name, _style_part_expr(part)) for name in ("size", "position", "color", "layout")
+             if (part := getattr(styling, name))]
+    parts = [f"{name}={expr}" for name, expr in parts if not expr.endswith("()")]
+    if styling.other_css:
+        parts.append(f"other_css={styling.other_css!r}")
+    return f'Styling({", ".join(parts)})' if parts else None
 
 
 def _build_metadata_kwargs(component):
@@ -136,6 +90,8 @@ def _build_metadata_kwargs(component):
     cid = getattr(component, 'component_id', None)
     if cid:
         params.append(f'component_id="{_escape_string(cid)}"')
+    if component.component_type:
+        params.append(f'component_type="{_escape_string(component.component_type)}"')
     tag = getattr(component, 'tag_name', None)
     if tag:
         params.append(f'tag_name="{_escape_string(tag)}"')
@@ -181,7 +137,8 @@ def _write_constructor(f, var_name, class_name, params, component):
         f.write(')\n')
 
 
-def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_var_name: str = "gui_model"):
+def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_var_name: str = "gui_model",
+                      reserved_names: Iterable[str] = (), domain_model_var: str = "domain_model"):
     """
     Generates Python code for a BUML GUI model and writes it to a specified file.
 
@@ -190,6 +147,10 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
         file_path (str): The path where the generated code will be saved
         domain_model (DomainModel, optional): Structural model to emit before the GUI so that
             data bindings can reference the same `domain_model` variable.
+        reserved_names (Iterable[str], optional): Variables the same file already uses, which no page,
+            module or component may take.
+        domain_model_var (str, optional): The variable of the structural model the GUI refers to, when the
+            file holds several.
 
     Outputs:
         A Python file containing the code representation of the BUML GUI model
@@ -200,6 +161,8 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
         os.makedirs(output_dir)
     if domain_model is not None:
         domain_model_to_code(domain_model, output_path)
+        with open(output_path, encoding='utf-8') as f:
+            reserved_names = {*reserved_names, *assigned_names(f.read())}
         file_mode = 'a'
     else:
         file_mode = 'w'
@@ -222,40 +185,49 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
         f.write("    Button, ButtonType, ButtonActionType,\n")
         f.write("    Text, Image, Link, InputField, InputFieldType, SelectOption,\n")
         f.write("    Alert, AlertSeverity,\n")
-        f.write("    Form, Menu, MenuItem, DataList,\n")
+        f.write("    Form, Menu, MenuItem, DataList, RecordDetails,\n")
         f.write("    DataSource, DataSourceElement, EmbeddedContent,\n")
         f.write("    Styling, Size, Position, Color, Layout, LayoutType,\n")
-        f.write("    UnitSize, PositionType, Alignment\n")
+        f.write("    UnitSize, PositionType, Alignment, JustificationType\n")
         f.write(")\n")
         f.write("from besser.BUML.metamodel.gui.dashboard import (\n")
         f.write("    LineChart, BarChart, PieChart, RadarChart, RadialBarChart, Table, AgentComponent,\n")
         f.write("    Column, FieldColumn, LookupColumn, ExpressionColumn,\n")
         f.write("    Map, MapLayer, MapLayerType, WorldMap, LocationMap, MetricCard, Series\n")
         f.write(")\n")
+        if login_components(model):
+            f.write("from besser.BUML.metamodel.gui.dashboard import LoginComponent\n")
         f.write("from besser.BUML.metamodel.gui.events_actions import (\n")
         f.write("    Event, EventType, Transition, Create, Read, Update, Delete, Parameter\n")
         f.write(")\n")
         f.write("from besser.BUML.metamodel.gui.binding import DataBinding\n")
-        f.write("from besser.utilities.buml_code_builder.common import (\n")
-        f.write("    bind_association_end, bind_data_source, bind_domain_field, build_data_binding\n")
-        f.write(")\n")
+        f.write(f"from besser.utilities.buml_code_builder.common import (\n    {', '.join(_HELPERS)}\n)\n")
         f.write("\n")
 
+        if domain_model_var != "domain_model":
+            f.write(f"# The classes this GUI refers to\ndomain_model = {domain_model_var}\n\n")
+
+        modules = sorted(model.modules, key=lambda m: m.name)
+        # Screens and modules get their variables first: other elements refer to
+        # them, so no component may take one of these names.
+        reserved = {model_var_name, "domain_model", "set", *_HELPERS, *reserved_names}
+        names = NameDispenser(reserved=reserved)
+        screen_vars = {id(screen): names.unique(safe_var_name(screen.name))
+                       for module in modules for screen in sort_screens(module.screens)}
+        module_vars = [names.unique(safe_var_name(module.name)) for module in modules]
+
         # Track created variables to avoid duplicates
-        created_vars = set()
-        # Track pending button events to write after all screens are defined
+        created_vars = {*reserved, *screen_vars.values(), *module_vars}
+        # Track pending button and form events to write after all screens are defined
         pending_button_events = []
 
         # Process each module
-        for module_idx, module in enumerate(sorted(model.modules, key=lambda m: m.name)):
+        for module, module_var in zip(modules, module_vars):
             f.write(f"# Module: {_comment_safe(module.name)}\n")
 
             # Process each screen in the module
-            for screen_idx, screen in enumerate(sorted(module.screens, key=lambda s: s.name)):
-                screen_var = safe_var_name(screen.name)
-                if screen_var in created_vars:
-                    screen_var = f"{screen_var}_{screen_idx}"
-                created_vars.add(screen_var)
+            for screen in sort_screens(module.screens):
+                screen_var = screen_vars[id(screen)]
 
                 f.write(f"\n# Screen: {_comment_safe(screen.name)}\n")
 
@@ -274,7 +246,13 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
                 if hasattr(screen, 'screen_size') and screen.screen_size:
                     screen_params.append(f'screen_size="{_escape_string(screen.screen_size)}"')
 
+                if screen.display_order is not None:
+                    screen_params.append(f'display_order={screen.display_order}')
+
                 f.write(f"{screen_var} = Screen({', '.join(screen_params)})\n")
+                if screen.record_class is not None:
+                    _write_guarded(f, f"{screen_var}.record_class = bind_domain_class(domain_model, "
+                                      f'"{_escape_string(screen.record_class.name)}")')
 
                 # Write screen styling if present
                 if screen.styling:
@@ -310,42 +288,35 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
 
                 f.write("\n")
 
-            # Write deferred button events after all screens are defined
-            if pending_button_events:
+            # Write deferred events after the screens of all modules are defined
+            if pending_button_events and module is modules[-1]:
                 f.write("# Button events and transitions (written after all screens defined to avoid forward references)\n")
                 for button_var, button in pending_button_events:
                     # Write targetScreen assignment (deferred because target screen may be defined later)
                     if hasattr(button, 'targetScreen') and button.targetScreen:
-                        target_var = safe_var_name(button.targetScreen.name)
-                        f.write(f"{button_var}.targetScreen = {target_var}\n")
+                        f.write(f"{button_var}.targetScreen = {_screen_ref(button.targetScreen, screen_vars)}\n")
+                    for reference in _SCREEN_REFERENCES:
+                        if getattr(button, reference, None):
+                            f.write(f"{button_var}.{reference} = {_screen_ref(getattr(button, reference), screen_vars)}\n")
                     if hasattr(button, 'events') and button.events:
                         for event_idx, event in enumerate(button.events):
                             event_var = f"{button_var}_event_{event_idx}"
-                            _write_event(f, event_var, event, created_vars, button_var)
+                            _write_event(f, event_var, event, created_vars, screen_vars, button_var)
                             if event_idx == 0:
                                 f.write(f"{button_var}.events = {{{event_var}}}\n")
                             else:
                                 f.write(f"{button_var}.events.add({event_var})\n")
                 f.write("\n")
-                # Clear the pending events for next module
-                pending_button_events.clear()
 
             # Create module with screens
-            module_var = safe_var_name(module.name)
-            if module_var in created_vars:
-                module_var = f"{module_var}_{module_idx}"
-            created_vars.add(module_var)
-
-            screen_vars = [safe_var_name(s.name) for s in sorted(module.screens, key=lambda s: s.name)]
+            module_screens = [screen_vars[id(s)] for s in sort_screens(module.screens)]
             f.write(f"{module_var} = Module(\n")
             f.write(f'    name="{_escape_string(module.name)}",\n')
-            f.write(f'    screens={{{", ".join(screen_vars)}}}\n')
+            f.write(f'    screens={{{", ".join(module_screens)}}}\n')
             f.write(")\n\n")
 
         # Create GUI model
         f.write("# GUI Model\n")
-        module_vars = [safe_var_name(m.name) for m in sorted(model.modules, key=lambda m: m.name)]
-
         # style_entries is only used for the editor round-trip (GrapesJS),
         # not by any code generator. Skipping it from the export.
         # style_entries = getattr(model, 'style_entries', None) or []
@@ -369,12 +340,14 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
             for line in stylesheet.splitlines(keepends=True):
                 f.write(f'        "{_escape_string(line)}"\n')
             f.write("    )")
+        if model.currency != "USD":
+            f.write(f',\n    currency="{model.currency}"')
         f.write("\n)\n")
 
     print(f"GUI model code saved to {file_path}")
 
 
-def _write_component(f, component, created_vars, parent_var="", pending_button_events=None):
+def _write_component(f, component, created_vars, parent_var="", pending_button_events=None, variables=None):
     """
     Write code for a GUI component.
 
@@ -384,6 +357,7 @@ def _write_component(f, component, created_vars, parent_var="", pending_button_e
         created_vars: Set of created variable names
         parent_var: Parent variable name (optional)
         pending_button_events: List to collect buttons with events for deferred writing
+        variables: Dictionary that receives the variable name of each written component (optional)
 
     Returns:
         Variable name of the created component
@@ -397,6 +371,8 @@ def _write_component(f, component, created_vars, parent_var="", pending_button_e
         comp_var = f"{base_var}_{counter}"
         counter += 1
     created_vars.add(comp_var)
+    if variables is not None:
+        variables[component] = comp_var
 
     # Determine component type and write creation code
     if isinstance(component, Button):
@@ -414,7 +390,9 @@ def _write_component(f, component, created_vars, parent_var="", pending_button_e
     elif isinstance(component, Menu):
         _write_menu(f, comp_var, component, created_vars)
     elif isinstance(component, DataList):
-        _write_data_list(f, comp_var, component, created_vars)
+        _write_data_list(f, comp_var, component, created_vars, pending_button_events)
+    elif isinstance(component, RecordDetails):
+        _write_record_details(f, comp_var, component)
     elif isinstance(component, EmbeddedContent):
         _write_embedded_content(f, comp_var, component)
     elif isinstance(component, Alert):
@@ -430,15 +408,17 @@ def _write_component(f, component, created_vars, parent_var="", pending_button_e
     elif isinstance(component, RadialBarChart):
         _write_radial_bar_chart(f, comp_var, component, created_vars)
     elif isinstance(component, Table):
-        _write_table(f, comp_var, component)
+        _write_table(f, comp_var, component, pending_button_events)
     elif isinstance(component, MetricCard):
         _write_metric_card(f, comp_var, component)
     elif isinstance(component, Map):
         _write_map(f, comp_var, component, created_vars)
     elif isinstance(component, AgentComponent):
         _write_agent_component(f, comp_var, component)
+    elif isinstance(component, LoginComponent):
+        _write_login_component(f, comp_var, component)
     elif isinstance(component, ViewContainer):
-        _write_container(f, comp_var, component, created_vars, pending_button_events)
+        _write_container(f, comp_var, component, created_vars, pending_button_events, variables)
         # Metadata already written by _write_container
         return comp_var
     else:
@@ -517,6 +497,13 @@ def _write_button(f, var_name, button, created_vars, pending_button_events):
     if hasattr(button, 'confirmation_message') and button.confirmation_message:
         params.append(f'confirmation_message="{_escape_string(button.confirmation_message)}"')
 
+    if button.target_url:
+        params.append(f'target_url="{_escape_string(button.target_url)}"')
+
+    if button.content:
+        parts = [_write_component(f, part, created_vars, var_name, pending_button_events) for part in button.content]
+        params.append(f'content=[{", ".join(parts)}]')
+
     # Don't write targetScreen here - deferred to after all screens are defined
     # to avoid forward reference issues
 
@@ -529,7 +516,39 @@ def _write_button(f, var_name, button, created_vars, pending_button_events):
         pending_button_events.append((var_name, button))
 
 
-def _write_event(f, var_name, event, created_vars, triggered_by_var=None):
+# What refers to a screen besides a button's targetScreen: written once every screen exists.
+_SCREEN_REFERENCES = ("row_screen", "success_screen")
+
+
+def _write_guarded(f, statement):
+    """Write a statement that needs the domain model; a GUI model loaded on its own skips it."""
+    f.write(f"try:\n    {statement}\nexcept NameError:\n    pass\n")
+
+
+def _write_domain_fields(f, var_name, component, attributes):
+    """Write the ``attributes`` of a component that hold an attribute of the domain model."""
+    for attribute in attributes:
+        field = getattr(component, attribute)
+        if field is not None:
+            owner = getattr(field.owner, "name", None) or component.data_binding.domain_concept.name
+            _write_guarded(f, f"{var_name}.{attribute} = bind_domain_field(domain_model, "
+                              f'"{_escape_string(owner)}", "{_escape_string(field.name)}")')
+
+
+def _association_end_expr(end, end_name) -> str:
+    """The call that finds an association end again: by its name and the class it starts from, which is
+    the type of the opposite end (two classes may each have an end of the same name)."""
+    opposite = end.opposite_end() if hasattr(end, "opposite_end") else None
+    start = f', "{_escape_string(opposite.type.name)}"' if opposite is not None else ""
+    return f'bind_association_end(domain_model, "{_escape_string(end_name)}"{start})'
+
+
+def _screen_ref(screen, screen_vars) -> str:
+    """The variable of ``screen``, or the one its name gives when no module has it."""
+    return screen_vars.get(id(screen), safe_var_name(screen.name))
+
+
+def _write_event(f, var_name, event, created_vars, screen_vars, triggered_by_var=None):
     """Write code for an Event."""
     created_vars.add(var_name)
 
@@ -538,7 +557,7 @@ def _write_event(f, var_name, event, created_vars, triggered_by_var=None):
     if hasattr(event, 'actions') and event.actions:
         for action_idx, action in enumerate(event.actions):
             action_var = f"{var_name}_action_{action_idx}"
-            _write_action(f, action_var, action, created_vars)
+            _write_action(f, action_var, action, created_vars, screen_vars)
             action_vars.append(action_var)
 
     # Write event
@@ -552,7 +571,7 @@ def _write_event(f, var_name, event, created_vars, triggered_by_var=None):
             f.write(f'{a_var}.triggered_by = {triggered_by_var}\n')
 
 
-def _write_action(f, var_name, action, created_vars):
+def _write_action(f, var_name, action, created_vars, screen_vars):
     """Write code for an Action."""
     created_vars.add(var_name)
 
@@ -571,7 +590,7 @@ def _write_action(f, var_name, action, created_vars):
 
     if isinstance(action, Transition):
         if hasattr(action, 'target_screen') and action.target_screen:
-            target_screen = safe_var_name(action.target_screen.name)
+            target_screen = _screen_ref(action.target_screen, screen_vars)
         else:
             # The note must sit on its own line: inlined, the ``#`` would
             # comment out the rest of the constructor call.
@@ -694,6 +713,10 @@ def _write_input_field(f, var_name, input_field):
         params.append(f'step={input_field.step}')
     if getattr(input_field, 'multiple', False):
         params.append('multiple=True')
+    if input_field.rows is not None:
+        params.append(f'rows={input_field.rows}')
+    if input_field.accept:
+        params.append(f'accept="{_escape_string(input_field.accept)}"')
     if hasattr(input_field, 'validationRules') and input_field.validationRules:
         params.append(f'validationRules="{_escape_string(input_field.validationRules)}"')
     _write_constructor(f, var_name, 'InputField', params, input_field)
@@ -703,33 +726,36 @@ def _write_input_field(f, var_name, input_field):
 
 def _write_form(f, var_name, form, created_vars, pending_button_events):
     """Write code for a Form component."""
-    # Write input fields first
-    field_vars = []
-    if hasattr(form, 'inputFields') and form.inputFields:
-        for field in form.inputFields:
-            field_var = _write_component(f, field, created_vars, var_name, pending_button_events)
-            if field_var:
-                field_vars.append(field_var)
+    # Write the content first: it holds the input fields, however deep
+    variables = {}
+    child_vars = [
+        _write_component(f, element, created_vars, var_name, pending_button_events, variables)
+        for element in sorted(form.view_elements, key=lambda e: (*display_order_key(e), e.name))
+    ]
+    field_vars = [
+        variables.get(field) or _write_component(f, field, created_vars, var_name, pending_button_events)
+        for field in form_inputs(form)
+    ]
 
     fields_str = f'{{{", ".join(field_vars)}}}' if field_vars else '{}'
     params = [f'name="{_escape_string(form.name)}"', f'description="{_escape_string(form.description or "")}"', f'inputFields={fields_str}']
+    if child_vars:
+        params.append(f'view_elements={{{", ".join(child_vars)}}}')
     if getattr(form, 'title', None):
         params.append(f'title="{_escape_string(form.title)}"')
     if getattr(form, 'submit_label', 'Submit') != 'Submit':
         params.append(f'submit_label="{_escape_string(form.submit_label)}"')
+    if form.mode != "create":
+        params.append(f'mode="{form.mode}"')
+    if form.success_message:
+        params.append(f'success_message="{_escape_string(form.success_message)}"')
     _write_constructor(f, var_name, 'Form', params, form)
     if getattr(form, 'data_binding', None):
         _write_data_binding_assignment(f, var_name, form.data_binding)
 
-    # Write form events (e.g. OnSubmit)
-    if hasattr(form, 'events') and form.events:
-        for event_idx, event in enumerate(form.events):
-            event_var = f"{var_name}_event_{event_idx}"
-            _write_event(f, event_var, event, created_vars, var_name)
-            if event_idx == 0:
-                f.write(f"{var_name}.events = {{{event_var}}}\n")
-            else:
-                f.write(f"{var_name}.events.add({event_var})\n")
+    # Form events (e.g. OnSubmit) can name a screen written later, like button events.
+    if (hasattr(form, 'events') and form.events) or form.success_screen:
+        pending_button_events.append((var_name, form))
 
 
 def _write_menu(f, var_name, menu, created_vars):
@@ -756,7 +782,19 @@ def _write_menu(f, var_name, menu, created_vars):
     _write_constructor(f, var_name, 'Menu', params, menu)
 
 
-def _write_data_list(f, var_name, data_list, created_vars):
+def _write_record_details(f, var_name, details):
+    """Write code for a RecordDetails component."""
+    params = [f'name="{_escape_string(details.name)}"', f'description="{_escape_string(details.description or "")}"']
+    _write_constructor(f, var_name, 'RecordDetails', params, details)
+    if details.data_binding:
+        _write_data_binding_assignment(f, var_name, details.data_binding)
+        if details.fields:
+            _write_guarded(f, f"{var_name}.fields = bind_class_members(domain_model, "
+                              f'"{_escape_string(details.data_binding.domain_concept.name)}", '
+                              f"{[field.name for field in details.fields]!r})")
+
+
+def _write_data_list(f, var_name, data_list, created_vars, pending_button_events):
     """Write code for a DataList component."""
     # Write data sources first
     source_vars = []
@@ -769,9 +807,22 @@ def _write_data_list(f, var_name, data_list, created_vars):
             _update_data_source_element(f, source_var, source)
             source_vars.append(source_var)
 
-    sources_str = f'{{{", ".join(source_vars)}}}' if source_vars else '{}'
-    params = [f'name="{_escape_string(data_list.name)}"', f'description="{_escape_string(data_list.description or "")}"', f'list_sources={sources_str}']
+    params = [f'name="{_escape_string(data_list.name)}"', f'description="{_escape_string(data_list.description or "")}"']
+    if source_vars:
+        params.append(f'list_sources={{{", ".join(source_vars)}}}')
+    if data_list.layout != "cards":
+        params.append(f'layout="{data_list.layout}"')
+    if data_list.searchable:
+        params.append('searchable=True')
+    if data_list.sort_direction != "asc":
+        params.append(f'sort_direction="{data_list.sort_direction}"')
     _write_constructor(f, var_name, 'DataList', params, data_list)
+    if data_list.data_binding:
+        _write_data_binding_assignment(f, var_name, data_list.data_binding)
+    _write_domain_fields(f, var_name, data_list,
+                         ("title_field", "subtitle_field", "badge_field", "image_field", "sort_field"))
+    if data_list.row_screen:
+        pending_button_events.append((var_name, data_list))
 
 
 def _write_line_chart(f, var_name, chart, created_vars=None):
@@ -784,7 +835,7 @@ def _write_line_chart(f, var_name, chart, created_vars=None):
     params = [f'name="{_escape_string(chart.name)}"']
     if series_vars:
         params.append(f'series=[{", ".join(series_vars)}]')
-    if hasattr(chart, 'title') and chart.title:
+    if chart.title is not None:
         params.append(f'title="{_escape_string(chart.title)}"')
     if hasattr(chart, 'primary_color') and chart.primary_color:
         params.append(f'primary_color="{_escape_string(chart.primary_color)}"')
@@ -823,7 +874,7 @@ def _write_bar_chart(f, var_name, chart, created_vars=None):
     params = [f'name="{_escape_string(chart.name)}"']
     if series_vars:
         params.append(f'series=[{", ".join(series_vars)}]')
-    if hasattr(chart, 'title') and chart.title:
+    if chart.title is not None:
         params.append(f'title="{_escape_string(chart.title)}"')
     if hasattr(chart, 'primary_color') and chart.primary_color:
         params.append(f'primary_color="{_escape_string(chart.primary_color)}"')
@@ -862,7 +913,7 @@ def _write_pie_chart(f, var_name, chart, created_vars=None):
     params = [f'name="{_escape_string(chart.name)}"']
     if series_vars:
         params.append(f'series=[{", ".join(series_vars)}]')
-    if hasattr(chart, 'title') and chart.title:
+    if chart.title is not None:
         params.append(f'title="{_escape_string(chart.title)}"')
     if hasattr(chart, 'primary_color') and chart.primary_color:
         params.append(f'primary_color="{_escape_string(chart.primary_color)}"')
@@ -899,7 +950,7 @@ def _write_radar_chart(f, var_name, chart, created_vars=None):
     params = [f'name="{_escape_string(chart.name)}"']
     if series_vars:
         params.append(f'series=[{", ".join(series_vars)}]')
-    if hasattr(chart, 'title') and chart.title:
+    if chart.title is not None:
         params.append(f'title="{_escape_string(chart.title)}"')
     if hasattr(chart, 'primary_color') and chart.primary_color:
         params.append(f'primary_color="{_escape_string(chart.primary_color)}"')
@@ -934,7 +985,7 @@ def _write_radial_bar_chart(f, var_name, chart, created_vars=None):
     params = [f'name="{_escape_string(chart.name)}"']
     if series_vars:
         params.append(f'series=[{", ".join(series_vars)}]')
-    if hasattr(chart, 'title') and chart.title:
+    if chart.title is not None:
         params.append(f'title="{_escape_string(chart.title)}"')
     if hasattr(chart, 'primary_color') and chart.primary_color:
         params.append(f'primary_color="{_escape_string(chart.primary_color)}"')
@@ -958,10 +1009,10 @@ def _write_radial_bar_chart(f, var_name, chart, created_vars=None):
         _write_data_binding_assignment(f, var_name, chart.data_binding)
 
 
-def _write_table(f, var_name, chart):
+def _write_table(f, var_name, chart, pending_button_events):
     """Write code for a Table component."""
     params = [f'name="{_escape_string(chart.name)}"']
-    if hasattr(chart, 'title') and chart.title:
+    if chart.title is not None:
         params.append(f'title="{_escape_string(chart.title)}"')
     if hasattr(chart, 'primary_color') and chart.primary_color:
         params.append(f'primary_color="{_escape_string(chart.primary_color)}"')
@@ -975,6 +1026,10 @@ def _write_table(f, var_name, chart):
         params.append(f'rows_per_page={chart.rows_per_page}')
     if hasattr(chart, 'action_buttons'):
         params.append(f'action_buttons={chart.action_buttons}')
+    if not chart.searchable:
+        params.append('searchable=False')
+    if chart.sort_direction != "asc":
+        params.append(f'sort_direction="{chart.sort_direction}"')
     # Write column objects before the Table constructor
     column_var_names = []
     if hasattr(chart, 'columns') and chart.columns:
@@ -982,6 +1037,8 @@ def _write_table(f, var_name, chart):
             if not col:
                 continue
             col_var = f'{var_name}_col_{i}'
+            value_format = getattr(col, 'format', 'auto')
+            format_param = f', format="{value_format}"' if value_format != 'auto' else ''
             if isinstance(col, FieldColumn):
                 field_ref = col.field.name if hasattr(col.field, 'name') else str(col.field)
                 # Reference the Property variable from the domain model.
@@ -1000,7 +1057,7 @@ def _write_table(f, var_name, chart):
                 else:
                     # Fallback: reference the property variable by bare name
                     field_var = identifier_part(field_ref)
-                f.write(f'{col_var} = FieldColumn(label="{_escape_string(col.label)}", field={field_var})\n')
+                f.write(f'{col_var} = FieldColumn(label="{_escape_string(col.label)}", field={field_var}{format_param})\n')
             elif isinstance(col, LookupColumn):
                 # path is an association end Property (defined inline in BinaryAssociation)
                 # field is a Property on the target class
@@ -1021,10 +1078,10 @@ def _write_table(f, var_name, chart):
                 # Path property lives inside a BinaryAssociation's ends, not as a standalone variable.
                 # Generate a runtime lookup via domain_model.
                 path_var = f'{col_var}_path'
-                f.write(f'{path_var} = bind_association_end(domain_model, "{_escape_string(path_name)}")\n')
-                f.write(f'{col_var} = LookupColumn(label="{_escape_string(col.label)}", path={path_var}, field={field_ref})\n')
+                f.write(f'{path_var} = {_association_end_expr(col.path, path_name)}\n')
+                f.write(f'{col_var} = LookupColumn(label="{_escape_string(col.label)}", path={path_var}, field={field_ref}{format_param})\n')
             elif isinstance(col, ExpressionColumn):
-                f.write(f'{col_var} = ExpressionColumn(label="{_escape_string(col.label)}", expression="{_escape_string(col.expression)}")\n')
+                f.write(f'{col_var} = ExpressionColumn(label="{_escape_string(col.label)}", expression="{_escape_string(col.expression)}"{format_param})\n')
             elif isinstance(col, str):
                 # Legacy string columns — keep as-is
                 column_var_names.append(f'"{_escape_string(col)}"')
@@ -1040,9 +1097,12 @@ def _write_table(f, var_name, chart):
     _write_constructor(f, var_name, 'Table', params, chart)
     if hasattr(chart, 'data_binding') and chart.data_binding:
         _write_data_binding_assignment(f, var_name, chart.data_binding)
+    _write_domain_fields(f, var_name, chart, ("sort_field",))
+    if chart.row_screen:
+        pending_button_events.append((var_name, chart))
 
 
-def _write_container(f, var_name, container, created_vars, pending_button_events):
+def _write_container(f, var_name, container, created_vars, pending_button_events, variables=None):
     """Write code for a ViewContainer component."""
     # Write child elements first - preserve original order
     child_vars = []
@@ -1050,7 +1110,7 @@ def _write_container(f, var_name, container, created_vars, pending_button_events
         # Sort by display_order first (JSON order), then by name
         sorted_children = sorted(container.view_elements, key=lambda e: (*display_order_key(e), e.name))
         for child in sorted_children:
-            child_var = _write_component(f, child, created_vars, var_name, pending_button_events)
+            child_var = _write_component(f, child, created_vars, var_name, pending_button_events, variables)
             if child_var:
                 child_vars.append(child_var)
 
@@ -1077,136 +1137,13 @@ def _write_styling_object(f, styling_var, styling, created_vars):
     size_var = f"{styling_var}_size"
     pos_var = f"{styling_var}_pos"
     color_var = f"{styling_var}_color"
-
-    # Size
-    if hasattr(styling, 'size') and styling.size:
-        size_params = []
-        if hasattr(styling.size, 'width') and styling.size.width:
-            size_params.append(f'width="{_escape_string(styling.size.width)}"')
-        if hasattr(styling.size, 'height') and styling.size.height:
-            size_params.append(f'height="{_escape_string(styling.size.height)}"')
-        if hasattr(styling.size, 'padding') and styling.size.padding:
-            size_params.append(f'padding="{_escape_string(styling.size.padding)}"')
-        if hasattr(styling.size, 'margin') and styling.size.margin:
-            size_params.append(f'margin="{_escape_string(styling.size.margin)}"')
-        if hasattr(styling.size, 'font_size') and styling.size.font_size:
-            size_params.append(f'font_size="{_escape_string(styling.size.font_size)}"')
-        if hasattr(styling.size, 'line_height') and styling.size.line_height:
-            size_params.append(f'line_height="{_escape_string(styling.size.line_height)}"')
-        if hasattr(styling.size, 'unit_size') and styling.size.unit_size:
-            size_params.append(f'unit_size=UnitSize.{styling.size.unit_size.name}')
-        # Typography
-        for attr in ('font_weight', 'font_family', 'font_style', 'text_decoration', 'text_transform',
-                      'letter_spacing', 'word_spacing', 'white_space', 'word_break'):
-            val = getattr(styling.size, attr, None)
-            if val:
-                size_params.append(f'{attr}="{_escape_string(val)}"')
-        # Min/max dimensions
-        for attr in ('min_width', 'max_width', 'min_height', 'max_height'):
-            val = getattr(styling.size, attr, None)
-            if val:
-                size_params.append(f'{attr}="{_escape_string(val)}"')
-        # Per-side padding/margin
-        for attr in ('padding_top', 'padding_right', 'padding_bottom', 'padding_left',
-                      'margin_top', 'margin_right', 'margin_bottom', 'margin_left'):
-            val = getattr(styling.size, attr, None)
-            if val:
-                size_params.append(f'{attr}="{_escape_string(val)}"')
-
-        if size_params:
-            f.write(f'{size_var} = Size({", ".join(size_params)})\n')
-        else:
-            f.write(f'{size_var} = Size()\n')
-    else:
-        f.write(f'{size_var} = Size()\n')
-
-    # Position
-    if hasattr(styling, 'position') and styling.position:
-        pos_params = []
-        if hasattr(styling.position, 'alignment') and styling.position.alignment:
-            alignment_val = styling.position.alignment
-            if hasattr(alignment_val, 'name'):
-                pos_params.append(f'alignment=Alignment.{alignment_val.name}')
-            elif isinstance(alignment_val, str):
-                if 'Alignment.' in alignment_val:
-                    enum_name = alignment_val.split('.')[-1]
-                    pos_params.append(f'alignment=Alignment.{enum_name}')
-                else:
-                    alignment_map = {
-                        'center': 'CENTER',
-                        'left': 'LEFT',
-                        'right': 'RIGHT',
-                        'top': 'TOP',
-                        'bottom': 'BOTTOM'
-                    }
-                    mapped = alignment_map.get(alignment_val.lower())
-                    if mapped:
-                        pos_params.append(f'alignment=Alignment.{mapped}')
-                    else:
-                        pos_params.append(f'alignment="{_escape_string(alignment_val)}"')
-        if hasattr(styling.position, 'top') and styling.position.top:
-            pos_params.append(f'top="{_escape_string(styling.position.top)}"')
-        if hasattr(styling.position, 'left') and styling.position.left:
-            pos_params.append(f'left="{_escape_string(styling.position.left)}"')
-        if hasattr(styling.position, 'right') and styling.position.right:
-            pos_params.append(f'right="{_escape_string(styling.position.right)}"')
-        if hasattr(styling.position, 'bottom') and styling.position.bottom:
-            pos_params.append(f'bottom="{_escape_string(styling.position.bottom)}"')
-        if hasattr(styling.position, 'z_index') and styling.position.z_index is not None:
-            pos_params.append(f'z_index={styling.position.z_index}')
-        if hasattr(styling.position, 'p_type') and styling.position.p_type:
-            pos_params.append(f'p_type=PositionType.{styling.position.p_type.name}')
-        # Display, overflow, effects
-        for attr in ('display', 'overflow', 'overflow_x', 'overflow_y', 'visibility',
-                      'cursor', 'box_sizing', 'transform', 'transition', 'animation', 'filter'):
-            val = getattr(styling.position, attr, None)
-            if val:
-                pos_params.append(f'{attr}="{_escape_string(val)}"')
-
-        if pos_params:
-            f.write(f'{pos_var} = Position({", ".join(pos_params)})\n')
-        else:
-            f.write(f'{pos_var} = Position()\n')
-    else:
-        f.write(f'{pos_var} = Position()\n')
-
-    # Color
-    if hasattr(styling, 'color') and styling.color:
-        color_params = []
-        if hasattr(styling.color, 'background_color') and styling.color.background_color:
-            color_params.append(f'background_color="{_escape_string(styling.color.background_color)}"')
-        if hasattr(styling.color, 'text_color') and styling.color.text_color:
-            color_params.append(f'text_color="{_escape_string(styling.color.text_color)}"')
-        if hasattr(styling.color, 'border_color') and styling.color.border_color:
-            color_params.append(f'border_color="{_escape_string(styling.color.border_color)}"')
-        if hasattr(styling.color, 'opacity') and styling.color.opacity:
-            color_params.append(f'opacity="{_escape_string(styling.color.opacity)}"')
-        if hasattr(styling.color, 'line_color') and styling.color.line_color:
-            color_params.append(f'line_color="{_escape_string(styling.color.line_color)}"')
-        if hasattr(styling.color, 'bar_color') and styling.color.bar_color:
-            color_params.append(f'bar_color="{_escape_string(styling.color.bar_color)}"')
-        if hasattr(styling.color, 'color_palette') and styling.color.color_palette:
-            color_params.append(f'color_palette="{_escape_string(styling.color.color_palette)}"')
-        if hasattr(styling.color, 'primary_color') and styling.color.primary_color:
-            color_params.append(f'primary_color="{_escape_string(styling.color.primary_color)}"')
-        # Border, shadow, background extras
-        for attr in ('border_radius', 'border_width', 'border_style', 'border',
-                      'border_top', 'border_right', 'border_bottom', 'border_left',
-                      'box_shadow', 'text_shadow',
-                      'background_image', 'background_size', 'background_position', 'background_repeat'):
-            val = getattr(styling.color, attr, None)
-            if val:
-                color_params.append(f'{attr}="{_escape_string(val)}"')
-
-        if color_params:
-            f.write(f'{color_var} = Color({", ".join(color_params)})\n')
-        else:
-            f.write(f'{color_var} = Color()\n')
-    else:
-        f.write(f'{color_var} = Color()\n')
+    f.write(f'{size_var} = {_style_part_expr(styling.size or Size())}\n')
+    f.write(f'{pos_var} = {_style_part_expr(styling.position or Position())}\n')
+    f.write(f'{color_var} = {_style_part_expr(styling.color or Color())}\n')
 
     # Styling
-    f.write(f'{styling_var} = Styling(size={size_var}, position={pos_var}, color={color_var})\n')
+    other_css = f', other_css={styling.other_css!r}' if styling.other_css else ''
+    f.write(f'{styling_var} = Styling(size={size_var}, position={pos_var}, color={color_var}{other_css})\n')
 
     # Set layout if present
     if hasattr(styling, 'layout') and styling.layout:
@@ -1230,6 +1167,8 @@ def _write_map_layer(f, layer_var, layer_comp, created_vars):
     lt = getattr(layer_comp, "layer_type", None)
     if lt is not None:
         params.append(f"layer_type=MapLayerType.{lt.name}")
+    if layer_comp.label:
+        params.append(f'label="{_escape_string(layer_comp.label)}"')
 
     f.write(f"{layer_var} = MapLayer({', '.join(params)})\n")
     created_vars.add(layer_var)
@@ -1273,7 +1212,7 @@ def _write_map_layer(f, layer_var, layer_comp, created_vars):
 def _write_map(f, var_name, map_comp, created_vars):
     """Write code for a Map component and its layers."""
     params = [f'name="{_escape_string(map_comp.name)}"']
-    if hasattr(map_comp, "title") and map_comp.title:
+    if map_comp.title is not None:
         params.append(f'title="{_escape_string(map_comp.title)}"')
     if hasattr(map_comp, "center_latitude") and map_comp.center_latitude is not None:
         params.append(f"center_latitude={map_comp.center_latitude}")
@@ -1281,6 +1220,8 @@ def _write_map(f, var_name, map_comp, created_vars):
         params.append(f"center_longitude={map_comp.center_longitude}")
     if hasattr(map_comp, "zoom") and map_comp.zoom is not None:
         params.append(f"zoom={map_comp.zoom}")
+    if map_comp.fit_to_data is not None:
+        params.append(f"fit_to_data={map_comp.fit_to_data}")
 
     # Preserve the concrete subclass (WorldMap / LocationMap) on round-trip
     _write_constructor(f, var_name, type(map_comp).__name__, params, map_comp)
@@ -1311,10 +1252,22 @@ def _write_agent_component(f, var_name, agent):
     _write_constructor(f, var_name, 'AgentComponent', params, agent)
 
 
+def _write_login_component(f, var_name, login):
+    """Write code for a LoginComponent."""
+    params = [f'name="{_escape_string(login.name)}"', f'description="{_escape_string(login.description or "")}"']
+    if login.providers:
+        params.append(f'providers={login.providers!r}')
+    if not login.password:
+        params.append('password=False')
+    if login.title is not None:
+        params.append(f'title="{_escape_string(login.title)}"')
+    _write_constructor(f, var_name, 'LoginComponent', params, login)
+
+
 def _write_metric_card(f, var_name, card):
     """Write code for a MetricCard component."""
     params = [f'name="{_escape_string(card.name)}"']
-    if hasattr(card, 'metric_title') and card.metric_title:
+    if card.metric_title is not None:
         params.append(f'metric_title="{_escape_string(card.metric_title)}"')
     if hasattr(card, 'format') and card.format:
         params.append(f'format="{_escape_string(card.format)}"')
@@ -1408,6 +1361,10 @@ def _write_data_binding(f, binding_var, binding):
     endpoint = binding.endpoint
     if endpoint:
         binding_params.append(f'endpoint="{_escape_string(endpoint)}"')
+    if binding.context_end is not None:
+        binding_params.append(f"context_end={_association_end_expr(binding.context_end, binding.context_end.name)}")
+    if binding.group_by:
+        binding_params.append(f'group_by="{binding.group_by}"')
     f.write(f"{binding_var} = None\n")
     f.write("try:\n")
     f.write(f"    {binding_var} = build_data_binding(domain_model, {', '.join(binding_params)})\n")
@@ -1478,34 +1435,6 @@ def _write_layout(f, layout, created_vars, layout_var):
         return layout_var
     created_vars.add(layout_var)
 
-    params = []
-    if hasattr(layout, 'layout_type') and layout.layout_type:
-        params.append(f'layout_type=LayoutType.{layout.layout_type.name}')
-    if hasattr(layout, 'flex_direction') and layout.flex_direction:
-        params.append(f'flex_direction="{_escape_string(layout.flex_direction)}"')
-    if hasattr(layout, 'justify_content') and layout.justify_content:
-        params.append(f'justify_content="{_escape_string(layout.justify_content)}"')
-    if hasattr(layout, 'align_items') and layout.align_items:
-        params.append(f'align_items="{_escape_string(layout.align_items)}"')
-    if hasattr(layout, 'flex_wrap') and layout.flex_wrap:
-        params.append(f'flex_wrap="{_escape_string(layout.flex_wrap)}"')
-    if hasattr(layout, 'grid_template_columns') and layout.grid_template_columns:
-        params.append(f'grid_template_columns="{_escape_string(layout.grid_template_columns)}"')
-    if hasattr(layout, 'grid_template_rows') and layout.grid_template_rows:
-        params.append(f'grid_template_rows="{_escape_string(layout.grid_template_rows)}"')
-    if hasattr(layout, 'grid_gap') and layout.grid_gap:
-        params.append(f'grid_gap="{_escape_string(layout.grid_gap)}"')
-    if hasattr(layout, 'gap') and layout.gap:
-        params.append(f'gap="{_escape_string(layout.gap)}"')
-    # Flex item properties
-    for attr in ('flex', 'flex_grow', 'flex_shrink', 'flex_basis', 'order', 'align_self'):
-        val = getattr(layout, attr, None)
-        if val:
-            params.append(f'{attr}="{_escape_string(val)}"')
-
-    if params:
-        f.write(f'{layout_var} = Layout({", ".join(params)})\n')
-    else:
-        f.write(f'{layout_var} = Layout()\n')
+    f.write(f'{layout_var} = {_style_part_expr(layout)}\n')
 
     return layout_var

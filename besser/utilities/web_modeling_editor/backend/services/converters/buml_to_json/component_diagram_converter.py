@@ -32,12 +32,14 @@ from besser.BUML.metamodel.uml_component import (
     Tool,
     validate_agentic_edges,
 )
+from besser.BUML.metamodel.structural import Metadata
 from besser.BUML.metamodel.uml_component._stereotypes import tokenise_component_stereotype
 from besser.utilities.utils import sort_by_timestamp
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     COMPONENT_REQUIRED_INTERFACE_EDGE_TYPES,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._node_builders import (
+    add_comments,
     envelope_size,
     layout_unplaced_nodes,
     make_positions_parent_relative,
@@ -53,6 +55,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.component_
     legacy_edge_successor,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import element_id_taker
+from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 from besser.utilities.web_modeling_editor.backend.services.converters.stereotype_tokens import (
     format_agentic_edge_stereotype,
     format_component_stereotype,
@@ -116,6 +119,7 @@ def component_object_to_json(model: ComponentModel) -> dict:
 
     edges = [_relationship_edge(rel, id_for) for rel in sort_by_timestamp(model.relationships)]
 
+    add_comments(nodes, edges, model, {node_id: obj for obj, node_id in id_map.items()}, new_id)
     return {
         "version": "4.0.0",
         "type": "ComponentDiagram",
@@ -233,6 +237,7 @@ def component_buml_to_json(content: str, warnings: Optional[list] = None) -> dic
         "InterfaceRequired": InterfaceRequired,
         "LLM": LLM,
         "Locality": Locality,
+        "Metadata": Metadata,
         "RAG": RAG,
         "Skill": Skill,
         "Subsystem": Subsystem,

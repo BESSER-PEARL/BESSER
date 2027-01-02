@@ -7,6 +7,9 @@
 // the backend, nginx's way, and index.html for any other path the build does not hold; when the
 // delivery is unknown, index.html for page navigations and the backend for any other path), opens
 // every screen in a fresh tab and prints the report so far, prefixed with MARKER, after each screen.
+// Then it submits the screens' create forms (ui_probe_forms.mjs), in a browser context of their own.
+// In an app with BESSER's accounts (cfg.backend.sign_in) all of that is done signed in, after one look at
+// the first screen as somebody who is not.
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -14,11 +17,19 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 
+import { tryForms } from "./ui_probe_forms.mjs";
+
 const MARKER = "BESSER_SCREEN_REPORT:";
 const QUIET_MS = 500;
 const RECHECK_MS = 250;
 // How long a page that is still empty once idle is looked at again: a late first render.
 const LATE_RENDER_MS = 3000;
+// A phone's window, and how long a page gets to settle in it: a script can redraw it for the new width.
+const PHONE = { width: 390, height: 844, deviceScaleFactor: 1, mobile: false };
+const PHONE_SETTLE_MS = 100;
+const PHONE_RECHECK_MS = 400;
+// A page that hangs or opens a dialog when its window changes is not waited for as long as a load is.
+const PHONE_ANSWER_MS = 2000;
 // The browser's start is given at least this long, and then whatever the check has left that still
 // leaves one screen its time: on a loaded machine a start has taken more than 30 seconds.
 const BROWSER_START_MS = 30000;
@@ -61,6 +72,39 @@ const RENDERED_JS = (markers) => `(() => {
   };
 })()`;
 
+// The controls whose larger part lies right of the window's edge. Not meant: one in a box of its own that scrolls
+// sideways (a wide table's; an area with the page's h1 is the page itself, which scrolls only by accident), and
+// one put outside on purpose, a closed drawer or a carousel's next slide: placed outside a box that cuts it off
+// (the page itself too), or marked as not there (inert, aria-hidden, invisible). The left edge is not looked at.
+const OFF_SCREEN_JS = `(() => {
+  const width = document.documentElement.clientWidth;
+  const shown = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    && !el.closest("[inert], [aria-hidden=true]");
+  const outside = (el) => {
+    let placed = false;
+    for (let box = el; box && box !== document.body; box = box.parentElement) {
+      const style = getComputedStyle(box);
+      const { left, right } = box.getBoundingClientRect();
+      if (box !== el && style.overflowX !== "visible" && right <= width + 1
+        && (/auto|scroll/.test(style.overflowX) ? !box.matches("main") && !box.querySelector("h1") : placed)) return false;
+      if (style.position === "fixed") return left < width - 1;
+      placed ||= style.position === "absolute" || style.transform !== "none";
+    }
+    return !(placed && [document.body, document.documentElement]
+      .some((root) => /hidden|clip/.test(getComputedStyle(root).overflowX)));
+  };
+  const name = (el) => [el.getAttribute("aria-label"), el.labels?.[0]?.innerText, el.innerText, el.title,
+    el.placeholder, el.name, el.type === "submit" && el.value, el.tagName.toLowerCase()]
+    .map((text) => (text || "").trim().replace(/\\s+/g, " ")).find(Boolean).slice(0, 40);
+  const off = Array.from(document.querySelectorAll("a[href], button, input, select, textarea, [role=button]"))
+    .filter((el) => {
+      const box = el.getBoundingClientRect();
+      return box.width > 1 && box.height > 1 && (box.left + box.right) / 2 > width && shown(el) && outside(el);
+    });
+  return { controls: [...new Set(off.map(name))].slice(0, 20),
+    wider: Math.max(0, document.documentElement.scrollWidth - width) };
+})()`;
+
 const cfg = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 // The check ends at the time of day its launcher set (cfg.deadline_at_ms), so a process that starts
 // late has that much less time and still reports before it is stopped from outside. What is left is
@@ -73,10 +117,11 @@ const deadline = startedAt + left;
 const lateSeconds = Math.max(0, Math.round((startedAt - (endsAt - cfg.total_ms)) / 1000));
 const startedLate = `the check's process started ${lateSeconds} s after it was launched`;
 const children = [];
-const report = { backend: null, screens: [], unvisited: [], timed_out: false, error: null };
+const report = { backend: null, screens: [], unvisited: [], forms: [], forms_cut: false, forms_ms: 0, timed_out: false, error: null };
 let backendLog = "";
 let browserProcess = null;
 let finished = false;
+let submitting = false;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const cut = (text) => String(text ?? "").slice(0, MAX_TEXT);
@@ -100,7 +145,9 @@ function finish(code = 0) {
 }
 
 setTimeout(() => {
-  report.timed_out = true;
+  // Once the forms are being submitted, every screen was read.
+  if (submitting) report.forms_cut = true;
+  else report.timed_out = true;
   finish();
 }, left + 2000).unref();
 
@@ -156,30 +203,50 @@ async function declaredRoutes(backend) {
   }
 }
 
-// The bundle may name several local API addresses (a build-time one and a fallback): each
-// free one forwards to the backend.
-async function forward(ports, backendPort) {
-  for (const port of ports) {
-    if (port === backendPort || !(await portFree(port))) continue;
-    const server = net.createServer((socket) => {
-      const upstream = net.connect(backendPort, "127.0.0.1");
-      socket.pipe(upstream).pipe(socket);
-      socket.on("error", () => upstream.destroy());
-      upstream.on("error", () => socket.destroy());
-    });
-    await new Promise((resolve) => {
-      server.once("error", resolve);
-      server.listen(port, "127.0.0.1", resolve);
-    });
+// A session in an app with BESSER's accounts. The create probe's records come with this account; without them it is made
+// here, as the first one. null when the app lets neither in.
+async function signIn(backend) {
+  for (const step of ["/auth/sign-in", "/auth/sign-up"]) {
+    try {
+      const answer = await fetch(`http://127.0.0.1:${backend.port}${step}`, { method: "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify(backend.sign_in),
+        signal: AbortSignal.timeout(10000) });
+      const { access_token: token, expires_at } = answer.ok ? await answer.json() : {};
+      if (token) return { token, expires_at };
+    } catch { /* not signed in: the report says so */ }
   }
+  return null;
 }
 
-// Whether the API lists each record created before the backend started: its list route,
-// unauthenticated, must return the record's text for a screen to be able to show it.
-function listed(port, seed) {
+// Passes everything both ways between ``socket`` and a port of this machine.
+function tunnel(socket, port) {
+  const upstream = net.connect(port, "127.0.0.1");
+  socket.pipe(upstream).pipe(socket);
+  socket.on("error", () => upstream.destroy());
+  upstream.on("error", () => socket.destroy());
+}
+
+// The bundle may name several local API addresses (a build-time one and a fallback): each
+// free one forwards to the backend. Returns the ports that lead to it: a busy one is another program's.
+async function forward(ports, backendPort) {
+  const bound = [backendPort];
+  for (const port of ports) {
+    if (port === backendPort || !(await portFree(port))) continue;
+    const server = net.createServer((socket) => tunnel(socket, backendPort));
+    await new Promise((resolve) => {
+      server.once("error", resolve);
+      server.listen(port, "127.0.0.1", () => { bound.push(port); resolve(); });
+    });
+  }
+  return bound;
+}
+
+// Whether the API lists each record created before the backend started: its list route must return
+// the record's text, to whoever the screens are opened as, for one to be able to show it.
+function listed(port, seed, session) {
   return new Promise((resolve) => {
     const request = http.get({ host: "127.0.0.1", port, path: seed.path, timeout: 10000,
-      headers: { accept: "application/json" } }, (response) => {
+      headers: { accept: "application/json", ...(session && { authorization: `Bearer ${session.token}` }) } }, (response) => {
       let body = "";
       response.on("data", (chunk) => { body = (body + chunk).slice(0, 2000000); });
       response.on("end", () => {
@@ -288,6 +355,37 @@ function staticServer(site, base, backendPort, serving) {
   });
 }
 
+// The proxy every request of the forms' browser context goes through, whichever tab, window or worker sends
+// it: one to ``ports`` on this machine passes, any other is dropped. So is a service worker's script.
+async function formGate(ports) {
+  const gate = { passed: 0 };
+  const allowed = (address) => {
+    const url = URL.canParse(address) ? new URL(address) : null;
+    return url && isLocal(url) && ports.includes(Number(url.port)) ? url : null;
+  };
+  const server = http.createServer((request, response) => {
+    const url = allowed(request.url);
+    if (!url || request.headers["service-worker"]) {
+      request.socket.destroy();
+      return;
+    }
+    gate.passed += 1;
+    proxy(request, response, Number(url.port), url.pathname + url.search, url.host);
+  });
+  // A WebSocket asks for a connection to its server ("localhost:8000") and speaks through that.
+  server.on("connect", (request, socket) => {
+    const url = allowed(`http://${request.url}`);
+    if (!url) {
+      socket.destroy();
+      return;
+    }
+    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    tunnel(socket, Number(url.port));
+  });
+  gate.address = `http://127.0.0.1:${await listen(server)}`;
+  return gate;
+}
+
 function listen(server) {
   return new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -307,6 +405,8 @@ async function launchBrowser() {
     "--disable-web-security",
     // Same result with or without a network: nothing outside this machine is reached.
     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE *.localhost, EXCLUDE 127.0.0.1",
+    // WebRTC sends UDP past the forms' proxy: the headless shell knows the first name, a full browser the second.
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--window-size=1280,800", ...cfg.browser_args, "about:blank",
   ];
   const child = spawn(cfg.browser, args, { stdio: ["ignore", "ignore", "pipe"] });
@@ -403,12 +503,16 @@ function shownPath(url) {
   }
 }
 
-async function visit(cdp, url, ownPorts) {
+// ``prepare``: a script that runs in the page before its own ("" for none).
+async function visit(cdp, url, ownPorts, prepare) {
   const screen = {
     url, exceptions: [], console_errors: [], requests: [], calls: [], rendered: null, error_page: null,
     found: [], idle: false, loaded: false, ms: 0, links: [], error: null, request_count: 0, backend_log: "",
     // Data requests the delivered server answered with index.html; requests that reached the backend.
     fallbacks: [], routed: 0, dev_proxied: [],
+    // The page in a phone's window: how many pixels wider than it, and the controls beyond its edge;
+    // unanswered when it was opened there and gave no answer in time.
+    phone: null, phone_ms: 0, phone_unanswered: false,
   };
   const started = Date.now();
   const logFrom = backendLog.length;
@@ -505,6 +609,7 @@ async function visit(cdp, url, ownPorts) {
   };
   cdp.listeners.add(listener);
   let targetId = null;
+  let browserContextId;
   const end = Math.min(started + cfg.screen_ms, deadline - 1000);
   const look = async () => {
     const evaluated = await cdp.send("Runtime.evaluate",
@@ -515,10 +620,26 @@ async function visit(cdp, url, ownPorts) {
     screen.links = value.links || [];
     screen.found = value.found || [];
   };
+  const lookAtPhoneWidth = async () => {
+    const from = Date.now();
+    await cdp.send("Emulation.setDeviceMetricsOverride", PHONE, sessionId, PHONE_ANSWER_MS);
+    for (const wait of [PHONE_SETTLE_MS, PHONE_RECHECK_MS]) {
+      if (Date.now() + wait >= end) break;
+      await sleep(wait);
+      const evaluated = await cdp.send("Runtime.evaluate", { expression: OFF_SCREEN_JS, returnByValue: true }, sessionId,
+        PHONE_ANSWER_MS);
+      screen.phone = evaluated.result?.value ?? null;
+      if (!screen.phone?.controls.length) break; // only a page with something to report is looked at twice
+    }
+    screen.phone_ms = Date.now() - from;
+  };
   try {
-    ({ targetId } = await cdp.send("Target.createTarget", { url: "about:blank" }));
+    // A profile of its own: what a page stores (also when its window changes) is not there for the next one.
+    ({ browserContextId } = await cdp.send("Target.createBrowserContext"));
+    ({ targetId } = await cdp.send("Target.createTarget", { url: "about:blank", browserContextId }));
     ({ sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true }));
     for (const domain of ["Runtime", "Network", "Page", "Log"]) await cdp.send(`${domain}.enable`, {}, sessionId);
+    if (prepare) await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: prepare }, sessionId);
     const navigation = await cdp.send("Page.navigate", { url }, sessionId);
     if (navigation.errorText) screen.error = cut(navigation.errorText);
     while (Date.now() < end) {
@@ -536,11 +657,17 @@ async function visit(cdp, url, ownPorts) {
       await sleep(RECHECK_MS);
       await look();
     }
+    // Last, and no longer listening: what the other width makes the page do is not what loading it did.
+    cdp.listeners.delete(listener);
+    if (screen.rendered && screen.error_page === null) {
+      await lookAtPhoneWidth().catch(() => { screen.phone_unanswered = true; });
+    }
   } catch (error) {
     screen.error = cut(error.message);
   } finally {
     cdp.listeners.delete(listener);
     if (targetId) await cdp.send("Target.closeTarget", { targetId }).catch(() => {});
+    if (browserContextId) await cdp.send("Target.disposeBrowserContext", { browserContextId }).catch(() => {});
     screen.ms = Date.now() - started;
     screen.backend_log = backendLog.slice(logFrom).slice(-2000);
   }
@@ -568,15 +695,23 @@ async function main() {
   if (typeof WebSocket === "undefined") throw new Error("this Node.js has no WebSocket client (Node 22 or later is needed)");
   if (left <= 0) throw new Error(`no time was left: ${startedLate}`);
   let backendPort = null;
+  let backendPorts = [];
+  let session = null;
   if (cfg.backend) {
     report.backend = await startBackend(cfg.backend);
     if (report.backend.status === "port_in_use") return;
     if (report.backend.status === "up") {
       backendPort = cfg.backend.port;
-      await forward(cfg.own_ports, backendPort);
+      backendPorts = await forward(cfg.own_ports, backendPort);
       report.backend.routes = await declaredRoutes(cfg.backend);
+      if (cfg.backend.sign_in) {
+        session = await signIn(cfg.backend);
+        report.backend.signed_in = session !== null;
+      }
       report.backend.seeded = {};
-      for (const seed of cfg.backend.seed || []) report.backend.seeded[seed.entity] = await listed(backendPort, seed);
+      for (const seed of cfg.backend.seed || []) {
+        report.backend.seeded[seed.entity] = await listed(backendPort, seed, session);
+      }
     }
   }
   if (Date.now() >= deadline) {
@@ -594,15 +729,25 @@ async function main() {
   const patterns = cfg.route_patterns.map((source) => new RegExp(source));
   const queue = [...cfg.routes];
   const seen = new Set(queue);
-  while (queue.length && report.screens.length < cfg.max_screens) {
+  const address = (route) => origin
+    + ((cfg.hash ? `${cfg.prefix}/#${route}` : cfg.prefix + (route === "/" && cfg.prefix ? "" : route)) || "/");
+  // Where src/accounts/session.ts of the app keeps it. A frame of another origin does not get it.
+  const prepare = session ? `if (location.origin === ${JSON.stringify(origin)}) try {
+    localStorage.setItem("besser.session", ${JSON.stringify(JSON.stringify(session))});
+  } catch {}` : "";
+  if (session && queue.length) {
+    const { links, ...screen } = await visit(cdp, address(queue[0]), ownPorts, "");
+    report.screens.push({ ...screen, route: queue[0], signed_out: true });
+    emit();
+  }
+  while (queue.length && report.screens.length < cfg.max_screens + Number(session !== null)) {
     if (Date.now() >= deadline - 2000) {
       report.timed_out = true;
       break;
     }
     const route = queue.shift();
-    const target = cfg.hash ? `${cfg.prefix}/#${route}` : cfg.prefix + (route === "/" && cfg.prefix ? "" : route);
-    const screen = await visit(cdp, origin + (target || "/"), ownPorts);
-    screen.route = route;
+    const screen = await visit(cdp, address(route), ownPorts, prepare);
+    Object.assign(screen, { route, signed_in: session !== null });
     for (const link of screen.links) {
       const next = routeOf(link, origin);
       if (next && !seen.has(next) && (!patterns.length || patterns.some((p) => p.test(next)))) {
@@ -616,6 +761,18 @@ async function main() {
     emit(); // what was observed so far survives the run being stopped
   }
   report.unvisited = queue;
+  if (backendPort) {
+    // Last, because it adds records. Whatever happens here leaves what the screens showed as it is.
+    submitting = true;
+    const formPorts = [port, ...backendPorts], formsFrom = Date.now();
+    report.forms_cut = await formGate(formPorts).then((gate) => tryForms({
+      cdp, gate, deadline: Math.min(deadline - 2000, Date.now() + cfg.forms_ms),
+      screens: report.screens.filter((screen) => screen.rendered && !screen.signed_out), prepare,
+      record: (form) => { report.forms.push(form); emit(); },
+      backend: { log: () => backendLog, routes: report.backend.routes },
+    })).catch(() => true);
+    report.forms_ms = Date.now() - formsFrom;
+  }
   await cdp.send("Browser.close", {}, undefined, 3000).catch(() => {});
   // Let it release its profile before the parent deletes it.
   await new Promise((resolve) => {

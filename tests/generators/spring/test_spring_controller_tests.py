@@ -113,7 +113,7 @@ def test_sample_covers_inherited_natural_id_enum_and_time_types(tmp_path):
         "        Book entity = new Book();\n"
         '        entity.setCode("sample");\n'
         "        entity.setGenre(Genre.ESSAY);\n"
-        "        entity.setPrice(1.5f);\n"
+        "        entity.setPrice(1.5);\n"
         "        entity.setReleased(LocalDate.of(2024, 1, 15));\n"
         "        return entity;\n"
     ) in java

@@ -9,7 +9,7 @@ capacities across all BookedRooms") at insert time, when a Booking has no
 BookedRooms yet because a BookedRoom needs a Booking id::
 
     with a guest    -> 400 "Total number of guests (1) exceeds room capacity (0)"
-    without a guest -> 400 "At least 1 Guest(s) required"
+    without a guest -> 422 "At least 1 Guest(s) required"
 
 Bill and BookedRoom, which require a Booking, were dead with it. Nothing
 static sees this: the code is ordinary, the schema valid, and whether the
@@ -36,6 +36,7 @@ from besser.spec_driven_agent.validation.constructibility import (
     _install_network_guard,
     _is_local_host,
     _issues_from_report,
+    _outcome,
     _run_probe,
     _sample,
     collect_constructibility_issues,
@@ -392,6 +393,44 @@ def test_a_rule_failure_does_not_invent_a_create_time_cycle():
     assert all(i.startswith(UNVERIFIED_PREFIX) for i in issues)
     assert "Dependent create probes for Y" in issues[0]
     assert "Creation-order check" not in issues[0]
+
+
+@pytest.mark.parametrize("status, body, outcome", [
+    (400, '{"detail":"An order needs its lines"}', "rejected"),
+    (422, '{"error":"At least 1 Y(s) required","detail":"At least 1 Y(s) required"}', "rejected"),
+    (422, '{"detail":[{"type":"missing","loc":["body","ys"],"msg":"Field required"}]}', "invalid"),
+])
+def test_a_refused_create_that_needs_its_children_says_so(status, body, outcome):
+    """The generated API answers 422 to a required list left empty, a rule of the app 400."""
+    assert _outcome(status, body) == outcome
+    entity = _entity(outcome, status, body, deferred_relationships=["ys -> Y.x"])
+    [issue] = _issues_from_report(_report(X=entity), "b")
+    assert "Creation-order check: ys -> Y.x" in issue
+
+
+def test_a_create_refused_for_a_list_that_is_too_short_names_its_place(tmp_path):
+    """The probe links one record where two are needed: the refusal is the route's, a 422 like that of a wrong value."""
+    from besser.BUML.metamodel.structural import (
+        BinaryAssociation, Class, DomainModel, Multiplicity, Property, StringType,
+    )
+    from besser.generators.backend import BackendGenerator
+
+    team, player = (Class(name=name, attributes={Property(name="label", type=StringType)}) for name in ("Team", "Player"))
+    plays = BinaryAssociation(name="plays", ends={
+        Property(name="teams", type=team, multiplicity=Multiplicity(0, "*")),
+        Property(name="players", type=player, multiplicity=Multiplicity(2, "*"))})
+    BackendGenerator(model=DomainModel(name="League", types={team, player}, associations={plays}),
+                     output_dir=str(tmp_path)).generate()
+
+    report = _run_probe(str(tmp_path), _safe_subprocess_env())
+
+    assert report["boot"] == "ok", report
+    [attempt] = report["entities"]["Team"]["attempts"]
+    assert (attempt["status"], attempt["outcome"]) == (422, "rejected"), attempt
+    [issue] = _issues_from_report(report, "b")
+    line = next(number for number, text in enumerate(
+        (tmp_path / "routers" / "team.py").read_text(encoding="utf-8").splitlines(), 1) if "db_team = Team(" in text)
+    assert f"Fix site: create_team in b/routers/team.py line {line}" in issue
 
 
 def test_inherited_unique_identity_and_contact_fixtures_do_not_collide(workspace):

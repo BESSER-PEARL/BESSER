@@ -219,7 +219,8 @@ def state(repo: str, owner: str = "ana"):
 async def login(request: Request):
     """"Connect GitHub": skip github.com's consent page, keep the real callback."""
     state_token = uuid.uuid4().hex
-    request.app.state.github_sessions.oauth_states.set(state_token, {"client_ip": "harness"})
+    request.app.state.github_sessions.oauth_states.set(
+        state_token, {"client_ip": "harness", "challenge": request.query_params.get("challenge")})
     return RedirectResponse(f"/besser_api/github/auth/callback?code=fake&state={state_token}")
 
 

@@ -9,3 +9,7 @@ one when an options reply has a label, and an older BAF would drop the buttons.
 """
 
 BAF_VERSION = "4.6.1"
+
+PYARROW_REQUIREMENT = "pyarrow==25.0.1"
+"""Installed together with BAF wherever an agent shows its chat page. Streamlit loads PyArrow, and PyArrow 26 requires
+NumPy 2 while this BAF pins NumPy 1.26.4: the page would show an ImportError instead of the chat."""

@@ -14,7 +14,6 @@ from besser.BUML.metamodel.structural import Class, DomainModel
 from besser.spec_driven_agent.agent.runbook import PROBE_FILENAME, install_probe
 from besser.utilities.workspace_fs import open_plain_write, write_atomic_plain
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
-from besser.spec_driven_agent.planning.stack_metadata import pre_generate_metadata
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
 from besser.spec_driven_agent.repair import scaffold_repair
 from besser.spec_driven_agent.state import checkpoint
@@ -56,7 +55,6 @@ WRITERS = {
     "scaffold_write": ("Dockerfile", lambda ws: scaffold_repair._write_text(str(ws / "Dockerfile"), "FROM x\n"), False),
     "tsc_probe": (toolchain._TSC_PROBE_NAME, lambda ws: toolchain._tsc_project_arg(str(ws), False), False),
     "gitignore_if_absent": (".gitignore", lambda ws: _orch(ws)._ensure_gitignore(), True),
-    "stack_metadata_if_absent": ("Cargo.toml", lambda ws: pre_generate_metadata("rust", str(ws)), True),
     "requirements_if_absent": ("requirements.txt",
                                lambda ws: scaffold_repair._ensure_requirements_txt(str(ws)), True),
 }

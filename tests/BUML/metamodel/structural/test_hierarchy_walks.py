@@ -97,7 +97,8 @@ def test_walks_terminate_on_an_inheritance_cycle():
     assert a.all_parents() == {b, c}
     assert a.all_specializations() == {b, c}
     model = DomainModel(name="Cyclic", types={a, b, c}, generalizations=generalizations)
-    assert "Circular inheritance detected involving class 'A'." in model.validate(raise_exception=False)["errors"]
+    assert ("Circular inheritance detected involving class 'A'. Remove one generalization of the cycle."
+            in model.validate(raise_exception=False)["errors"])
 
 
 def test_classes_sorted_by_inheritance_keeps_its_order():

@@ -34,6 +34,7 @@ from besser.BUML.metamodel.nn import (
 )
 from besser.utilities.buml_code_builder.nn_explicit_attrs import mark_explicit
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
+    apply_comments,
     node_data,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import EditorIds
@@ -580,17 +581,16 @@ def process_nn_diagram(json_data):
 
     # Step 2: identify NNReference nodes.
     # ``referenceTarget`` is the referenced container's node id (what the
-    # editor stores) or, in older payloads and backend output, its name.
-    nn_references = {}  # node_id -> referenced_container_name
+    # editor stores) or, in older payloads, its name.
+    id_by_name = {name: container_id for container_id, name in containers.items()}
+    nn_references = {}  # node_id -> referenced container id, or the name no container has
     for node in nodes:
         if node.get('type') == 'NNReference':
             data = node_data(node)
             target = data.get('referenceTarget') or data.get('name', '')
-            if target in containers:
-                ref_name = containers[target]
-            else:
-                ref_name = sanitize_name(target)
-            nn_references[node.get('id')] = ref_name
+            if target not in containers:
+                target = id_by_name.get(sanitize_name(target), sanitize_name(target))
+            nn_references[node.get('id')] = target
 
     # Step 3: group layers / tensorops by parent container.
     layers_by_container = {cid: {} for cid in containers}
@@ -656,51 +656,42 @@ def process_nn_diagram(json_data):
             outgoing_connections.setdefault(source_id, []).append(target_id)
             incoming_connections.setdefault(target_id, []).append(source_id)
 
-    # Step 5: create NNs per container in dependency order.
-    referenced_names = set(nn_references.values())
-    name_by_id = dict(containers.items())
-    ref_graph = {cname: set() for cname in name_by_id.values()}
-    for c_id, refs in refs_by_container.items():
-        c_name = name_by_id.get(c_id)
-        if not c_name:
-            continue
-        for _, ref_name in refs:
-            if ref_name:
-                ref_graph[c_name].add(ref_name)
+    # Step 5: create NNs per container in dependency order. Two containers may share a name, so they
+    # are told apart by id.
+    ref_graph = {c_id: {target for _, target in refs if target in containers}
+                 for c_id, refs in refs_by_container.items()}
 
     _white, _gray, _black = 0, 1, 2
-    color = {cname: _white for cname in name_by_id.values()}
+    color = {c_id: _white for c_id in containers}
     dep_order: list = []
 
-    def _visit_container(name: str, path: list) -> None:
-        if color.get(name) == _gray:
+    def _visit_container(c_id: str, path: list) -> None:
+        name = containers[c_id]
+        if color[c_id] == _gray:
             cycle_chain = ' -> '.join(path + [name])
             raise ValueError(
                 f"NNReference cycle detected among NNContainers: {cycle_chain}. "
                 f"Break the cycle by removing one of the NNReference links."
             )
-        if color.get(name) != _white:
+        if color[c_id] != _white:
             return
-        color[name] = _gray
-        for dep in sorted(ref_graph.get(name, ())):
-            if dep in color:
-                _visit_container(dep, path + [name])
-        color[name] = _black
-        dep_order.append(name)
+        color[c_id] = _gray
+        for dep in sorted(ref_graph[c_id], key=lambda dep_id: (containers[dep_id], dep_id)):
+            _visit_container(dep, path + [name])
+        color[c_id] = _black
+        dep_order.append(c_id)
 
-    for cname in name_by_id.values():
-        if color[cname] == _white:
-            _visit_container(cname, [])
+    for c_id in containers:
+        if color[c_id] == _white:
+            _visit_container(c_id, [])
 
-    name_to_id = {cname: cid for cid, cname in name_by_id.items()}
-    container_order = [(name_to_id[cname], cname) for cname in dep_order]
-
-    nn_by_name = {}
-    for container_id, container_name in container_order:
+    nn_by_id = {}
+    for container_id in dep_order:
+        container_name = containers[container_id]
         input_var, return_vars = container_io.get(container_id, (None, None))
         nn = NN(name=container_name, input_var=input_var, return_vars=return_vars)
         editor_ids.assign(nn, container_id)
-        nn_by_name[container_name] = nn
+        nn_by_id[container_id] = nn
 
         container_layers = layers_by_container[container_id]
         container_tensor_ops = tensor_ops_by_container[container_id]
@@ -715,8 +706,8 @@ def process_nn_diagram(json_data):
             module_name_by_id[mid] = getattr(layer, 'name', '') or ''
         for mid, top in container_tensor_ops.items():
             module_name_by_id[mid] = getattr(top, 'name', '') or ''
-        for rid, rname in container_refs:
-            module_name_by_id[rid] = rname or ''
+        for rid, target in container_refs:
+            module_name_by_id[rid] = containers.get(target, target) or ''
 
         ordered_modules = topological_sort(
             all_module_ids, outgoing_connections, name_by_id=module_name_by_id,
@@ -741,30 +732,31 @@ def process_nn_diagram(json_data):
             elif module_id in container_tensor_ops:
                 nn.add_tensor_op(container_tensor_ops[module_id])
             elif module_id in container_refs_dict:
-                ref_name = container_refs_dict.get(module_id)
-                if not ref_name:
+                target = container_refs_dict.get(module_id)
+                if not target:
                     raise ValueError(
                         f"NNReference in container '{container_name}' has no "
                         f"'referenceTarget' field"
                     )
-                if ref_name not in nn_by_name:
+                if target not in nn_by_id:
                     raise ValueError(
-                        f"NNReference '{ref_name}' in container "
+                        f"NNReference '{target}' in container "
                         f"'{container_name}' does not match any NNContainer"
                     )
-                nn.add_sub_nn(nn_by_name[ref_name])
+                nn.add_sub_nn(nn_by_id[target])
 
     # Step 6: pick the top-level NN.
-    top_level = [cname for _, cname in containers.items() if cname not in referenced_names]
+    referenced_ids = set(nn_references.values())
+    top_level = [c_id for c_id in containers if c_id not in referenced_ids]
     if len(top_level) > 1:
         raise ValueError(
             f"NN diagram contains {len(top_level)} top-level NNContainers "
-            f"({', '.join(top_level)}); exactly one is required. Connect the "
+            f"({', '.join(containers[c_id] for c_id in top_level)}); exactly one is required. Connect the "
             f"others via NNReference elements to mark them as sub-networks."
         )
     if top_level:
-        main_nn = nn_by_name.get(top_level[0])
-    elif nn_by_name:
+        main_nn = nn_by_id[top_level[0]]
+    elif nn_by_id:
         raise ValueError(
             "NN diagram has no top-level NNContainer: every container is "
             "referenced by an NNReference. Remove one of the references."
@@ -788,11 +780,17 @@ def process_nn_diagram(json_data):
             f"NN diagram contains {len(test_nodes)} TestDataset elements; "
             f"only one is supported per NN model"
         )
+    elements_by_id = {
+        **nn_by_id, **{ref_id: nn_by_id[target] for ref_id, target in nn_references.items() if target in nn_by_id}}
+    for modules in (*layers_by_container.values(), *tensor_ops_by_container.values()):
+        elements_by_id.update(modules)
     for nodes_of_kind, add in ((train_nodes, main_nn.add_train_data), (test_nodes, main_nn.add_test_data)):
         if nodes_of_kind:
             dataset = create_dataset(nodes_of_kind[0])
             editor_ids.assign(dataset, nodes_of_kind[0].get('id'))
+            elements_by_id[nodes_of_kind[0].get('id')] = dataset
             add(dataset)
+    apply_comments(nodes, edges, main_nn, elements_by_id)
 
     main_nn.validate(raise_exception=True)
     return main_nn
@@ -1847,6 +1845,8 @@ def create_tensor_op(node):
             tensor_op_params['interpolate_scale'] = interpolate_scale
         if interpolate_mode is not None:
             tensor_op_params['interpolate_mode'] = interpolate_mode
+        if layers_of_tensors is not None:
+            tensor_op_params['layers_of_tensors'] = layers_of_tensors
     elif tns_type == 'pad':
         if pad_amount is not None:
             tensor_op_params['pad_amount'] = pad_amount
@@ -1854,6 +1854,8 @@ def create_tensor_op(node):
             tensor_op_params['pad_mode'] = pad_mode
         if pad_value is not None:
             tensor_op_params['pad_value'] = pad_value
+        if layers_of_tensors is not None:
+            tensor_op_params['layers_of_tensors'] = layers_of_tensors
     elif tns_type == 'dropout':
         if dropout_rate is not None:
             tensor_op_params['dropout_rate'] = dropout_rate
@@ -1868,6 +1870,8 @@ def create_tensor_op(node):
             tensor_op_params['split_sizes'] = split_sizes
         if output_vars is not None:
             tensor_op_params['output_vars'] = output_vars
+        if layers_of_tensors is not None:
+            tensor_op_params['layers_of_tensors'] = layers_of_tensors
         if input_var is not None:
             tensor_op_params['input_var'] = input_var
     elif tns_type in binops:

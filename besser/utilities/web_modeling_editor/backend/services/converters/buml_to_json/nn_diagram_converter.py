@@ -14,8 +14,10 @@ from typing import Any
 
 import besser.BUML.metamodel.nn as nn_module
 from besser.BUML.metamodel.nn import NN, Configuration, Dataset
+from besser.BUML.metamodel.structural import Metadata
 from besser.utilities.buml_code_builder.nn_model_builder import is_attr_explicitly_set
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._node_builders import (
+    add_comments,
     make_edge,
     make_node,
 )
@@ -27,21 +29,19 @@ _id_state = threading.local()
 
 
 def _reset_id_state() -> None:
-    """Reset the deterministic-ID counter (and the element ids kept) for a fresh conversion."""
+    """Reset the deterministic-ID counter (and the elements by id) for a fresh conversion."""
     _id_state.counter = 0
-    _id_state.kept = set()
+    _id_state.elements = {}
 
 
 def _element_id(element) -> str:
     """The id of ``element``'s editor element: its own ``id`` (the editor's, for a network converted
     from the editor) while valid and unused in this conversion, else the next deterministic id."""
     element_id = getattr(element, 'id', None)
-    kept = getattr(_id_state, 'kept', set())
-    if is_valid_element_id(element_id) and element_id not in kept:
-        kept.add(element_id)
-        _id_state.kept = kept
-        return element_id
-    return _new_id()
+    if not is_valid_element_id(element_id) or element_id in _id_state.elements:
+        element_id = _new_id()
+    _id_state.elements[element_id] = element
+    return element_id
 
 
 def _new_id(hint: str = '') -> str:
@@ -378,8 +378,11 @@ def _module_fields(module) -> list[tuple[str, Any, str, bool]]:
                 fields.append(('reshape_dim', module.reshape_dim, 'List', False))
             if module.layers_of_tensors is not None:
                 fields.append(('layers_of_tensors', module.layers_of_tensors, 'List', False))
-        elif tns_type == 'transpose' and module.transpose_dim is not None:
-            fields.append(('transpose_dim', module.transpose_dim, 'List', False))
+        elif tns_type == 'transpose':
+            if module.transpose_dim is not None:
+                fields.append(('transpose_dim', module.transpose_dim, 'List', False))
+            if module.layers_of_tensors is not None:
+                fields.append(('layers_of_tensors', module.layers_of_tensors, 'List', False))
         elif tns_type == 'permute':
             if module.permute_dim is not None:
                 fields.append(('permute_dim', module.permute_dim, 'List', False))
@@ -421,6 +424,8 @@ def _module_fields(module) -> list[tuple[str, Any, str, bool]]:
                 fields.append(('interpolate_scale', module.interpolate_scale, 'float', False))
             if module.interpolate_mode:
                 fields.append(('interpolate_mode', module.interpolate_mode, 'str', False))
+            if module.layers_of_tensors is not None:
+                fields.append(('layers_of_tensors', module.layers_of_tensors, 'List', False))
         # Pad
         elif tns_type == 'pad':
             if module.pad_amount is not None:
@@ -429,6 +434,8 @@ def _module_fields(module) -> list[tuple[str, Any, str, bool]]:
                 fields.append(('pad_mode', module.pad_mode, 'str', False))
             if module.pad_value is not None:
                 fields.append(('pad_value', module.pad_value, 'float', False))
+            if module.layers_of_tensors is not None:
+                fields.append(('layers_of_tensors', module.layers_of_tensors, 'List', False))
         # Dropout (TensorOp variant)
         elif tns_type == 'dropout':
             if module.dropout_rate is not None:
@@ -445,6 +452,8 @@ def _module_fields(module) -> list[tuple[str, Any, str, bool]]:
                 fields.append(('split_sizes', module.split_sizes, 'int', False))
             if module.output_vars is not None:
                 fields.append(('output_vars', module.output_vars, 'List', False))
+            if module.layers_of_tensors is not None:
+                fields.append(('layers_of_tensors', module.layers_of_tensors, 'List', False))
         # Identity and zeros_like
         elif tns_type in ('identity', 'zeros_like'):
             if module.layers_of_tensors is not None:
@@ -715,6 +724,10 @@ def nn_model_to_json(nn_model: NN) -> dict[str, Any]:
         test_id = _emit_dataset_node(nn_model.test_data, 'TestDataset', ds_x, ds_y, nodes)
         _emit_container_link('NNAssociation', test_id, main_container_id, edges)
 
+    # The main network is the diagram: its note is drawn once, on its own.
+    elements = {node_id: element for node_id, element in _id_state.elements.items() if element is not nn_model}
+    add_comments(nodes, edges, nn_model, elements, _new_id)
+
     return {
         "version": "4.0.0",
         "type": "NNDiagram",
@@ -740,6 +753,7 @@ def _parse_nn_buml_ast(content: str, nn_module):
         name: getattr(nn_module, name)
         for name in dir(nn_module) if not name.startswith('_')
     }
+    allowed_classes['Metadata'] = Metadata
     allowed_add_methods = _nn_add_method_whitelist()
 
     def _eval(node, env):
@@ -811,6 +825,11 @@ def _parse_nn_buml_ast(content: str, nn_module):
         if isinstance(stmt, (ast.Import, ast.ImportFrom)):
             return
         if isinstance(stmt, ast.Assign):
+            target = stmt.targets[0]
+            if (len(stmt.targets) == 1 and isinstance(target, ast.Attribute) and target.attr == 'metadata'
+                    and isinstance(target.value, ast.Name)):
+                _eval(target.value, env).metadata = _eval(stmt.value, env)  # a sticky note
+                return
             for target in stmt.targets:
                 if not isinstance(target, ast.Name):
                     raise ValueError(

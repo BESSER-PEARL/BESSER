@@ -65,3 +65,20 @@ def test_container_repr():
         "Resource(100, 200), set())"
     )
     assert repr(container) == expected_repr
+
+
+def test_a_public_cluster_keeps_its_networks_and_subnets():
+    network = Network(name="private")
+    subnet = Subnetwork(name="front", ip_ranges=set(), network=network)
+    cluster = PublicCluster(name="c", services=set(), deployments=set(), regions=set(), num_nodes=1,
+                            provider=Provider.google, config_file="c.conf", networks={network}, subnets={subnet},
+                            net_config=False)
+    assert (cluster.networks, cluster.subnets, cluster.nodes) == ({network}, {subnet}, None)
+
+
+def test_an_on_premises_cluster_keeps_its_nodes():
+    node = EdgeNode(name="n", public_ip="1.1.1.1", private_ip="10.0.0.1", os="Linux", storage=1,
+                    processor=Processor.x64, resources=Resources(cpu=1, memory=2))
+    cluster = OnPremises(name="c", services=set(), deployments=set(), regions=set(), nodes={node},
+                         hypervisor=Hypervisor.kvm, networks=set(), subnets=set())
+    assert (cluster.nodes, cluster.networks, cluster.net_config) == ({node}, set(), True)

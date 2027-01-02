@@ -66,10 +66,12 @@ available in ``besser.BUML.metamodel.state_machine.agent``:
     reply to the user (useful when only storing the result in the session).
 
 - ``LLMChatReply(prompt, llm_name, system_prompt_use_session_vars,
-  store_in_session, send_reply)`` — like ``LLMReply`` but calls
-  ``llm.chat(...)`` with the conversation history, making it suitable for
-  multi-turn dialogue states. Supports the same ``store_in_session`` and
-  ``send_reply`` controls.
+  store_in_session, send_reply)`` — like ``LLMReply`` but
+  sends the conversation so far too, making it suitable for multi-turn dialogue
+  states. The session keeps the last 10 turns of these replies; when the
+  monitoring database is connected and the LLM has ``num_previous_messages``
+  above 1, ``llm.chat(...)`` reads the history from there. Supports the same
+  ``store_in_session`` and ``send_reply`` controls.
 - ``RAGReply(rag_db_name, prompt, input_prompt_mode, custom_input_prompt,
   custom_input_prompt_use_session_vars, prompt_use_session_vars,
   store_in_session, send_reply)`` — answer using a configured RAG database.
@@ -127,7 +129,8 @@ require the agent to use a ``WebSocketPlatform``:
 - ``WebSocketReplyHTML(message, use_session_vars=False)`` — send an
   HTML-formatted message.
 - ``WebSocketReplySpeech(message, audio_speed, use_session_vars=False)`` —
-  convert text to speech and send the audio.
+  convert text to speech and send the audio. The generated agent uses OpenAI's
+  voices, with the key ``nlp.openai.api_key`` of ``config.yaml``.
 - ``WebSocketReplyOptions(options, label=None)`` — present a list of selectable options, with an
   optional text shown with the buttons (e.g. a prompt in the agent's language).
 - ``WebSocketReplyLocation(latitude, longitude)`` — send a geographic

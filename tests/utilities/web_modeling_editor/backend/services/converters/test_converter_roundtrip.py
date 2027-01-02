@@ -718,6 +718,92 @@ class TestClassDiagramRoundtrip:
             process_class_diagram(minimal_class_diagram_json)
         assert "Book" in str(excinfo.value) and attr_name in str(excinfo.value)
 
+    @pytest.mark.parametrize("patch, expected", [
+        ({"maxLength": 50}, 50),
+        ({"maxLength": "100"}, 100),
+        ({"maxLength": ""}, None),
+        ({"maxLength": None}, None),
+        ({}, None),
+    ])
+    def test_attribute_max_length_roundtrip(self, minimal_class_diagram_json, patch, expected):
+        """`maxLength` survives JSON -> BUML -> JSON as a number, and is absent when unset."""
+        self._book_attribute(minimal_class_diagram_json, "title").update(patch)
+
+        domain_model = process_class_diagram(minimal_class_diagram_json)
+        attr = next(a for a in domain_model.get_class_by_name("Book").attributes if a.name == "title")
+        assert attr.max_length == expected
+
+        result = class_buml_to_json(domain_model)
+        result_title = self._book_attribute(result, "title")
+        if expected is None:
+            assert "maxLength" not in result_title
+        else:
+            assert result_title["maxLength"] == expected
+        assert "maxLength" not in self._book_attribute(result, "pages")
+
+    @pytest.mark.parametrize("attr_name, patch, message", [
+        ("pages", {"maxLength": 10}, "Only str attributes"),
+        ("title", {"maxLength": 0}, "at least 1"),
+        ("title", {"maxLength": -5}, "at least 1"),
+        ("title", {"maxLength": 2.5}, "whole number"),
+        ("title", {"maxLength": "long"}, "whole number"),
+        ("title", {"maxLength": True}, "whole number"),
+    ])
+    def test_attribute_max_length_invalid(self, minimal_class_diagram_json, attr_name, patch, message):
+        """A bad length becomes a ConversionError naming the class and the attribute."""
+        self._book_attribute(minimal_class_diagram_json, attr_name).update(patch)
+        with pytest.raises(ConversionError, match=message) as excinfo:
+            process_class_diagram(minimal_class_diagram_json)
+        assert "Book" in str(excinfo.value) and attr_name in str(excinfo.value)
+
+    @pytest.mark.parametrize("patch, expected", [
+        ({"precision": 10, "scale": 2}, (10, 2)),
+        ({"precision": "8", "scale": "3"}, (8, 3)),
+        ({"precision": 8}, (8, 0)),
+        ({"precision": 8, "scale": ""}, (8, 0)),
+        ({"precision": 8.0, "scale": 2.0}, (8, 2)),
+        ({"precision": "", "scale": ""}, (None, None)),
+        ({"precision": None, "scale": None}, (None, None)),
+        ({}, (None, None)),
+    ])
+    def test_attribute_precision_scale_roundtrip(self, minimal_class_diagram_json, patch, expected):
+        """`precision` and `scale` survive JSON -> BUML -> JSON as numbers, and are absent when unset."""
+        self._book_attribute(minimal_class_diagram_json, "pages").update({"attributeType": "float", **patch})
+
+        domain_model = process_class_diagram(minimal_class_diagram_json)
+        attr = next(a for a in domain_model.get_class_by_name("Book").attributes if a.name == "pages")
+        assert (attr.precision, attr.scale) == expected
+
+        result = self._book_attribute(class_buml_to_json(domain_model), "pages")
+        if expected == (None, None):
+            assert "precision" not in result and "scale" not in result
+        else:
+            assert (result["precision"], result["scale"]) == expected
+        # a second trip changes nothing
+        again = process_class_diagram({"title": "LibraryModel", "model": class_buml_to_json(domain_model)})
+        again_attr = next(a for a in again.get_class_by_name("Book").attributes if a.name == "pages")
+        assert (again_attr.precision, again_attr.scale) == expected
+        assert "precision" not in self._book_attribute(class_buml_to_json(domain_model), "title")
+
+    @pytest.mark.parametrize("attr_name, patch, message", [
+        ("title", {"precision": 10}, "Only float attributes"),
+        ("pages", {"precision": 10}, "Only float attributes"),
+        ("pages", {"attributeType": "float", "precision": 0}, "at least 1"),
+        ("pages", {"attributeType": "float", "precision": 2.5}, "whole number"),
+        ("pages", {"attributeType": "float", "precision": "wide"}, "whole number"),
+        ("pages", {"attributeType": "float", "precision": True}, "whole number"),
+        ("pages", {"attributeType": "float", "precision": 4, "scale": 5}, "between 0 and its precision"),
+        ("pages", {"attributeType": "float", "precision": 4, "scale": -1}, "between 0 and its precision"),
+        ("pages", {"attributeType": "float", "precision": 4, "scale": 1.5}, "whole number"),
+        ("pages", {"attributeType": "float", "scale": 2}, "needs a precision"),
+    ])
+    def test_attribute_precision_scale_invalid(self, minimal_class_diagram_json, attr_name, patch, message):
+        """A bad precision or scale becomes a ConversionError naming the class and the attribute."""
+        self._book_attribute(minimal_class_diagram_json, attr_name).update(patch)
+        with pytest.raises(ConversionError, match=message) as excinfo:
+            process_class_diagram(minimal_class_diagram_json)
+        assert "Book" in str(excinfo.value) and attr_name in str(excinfo.value)
+
     def test_methods_preserved(self, minimal_class_diagram_json):
         domain_model = process_class_diagram(minimal_class_diagram_json)
         result = class_buml_to_json(domain_model)

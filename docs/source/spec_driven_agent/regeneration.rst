@@ -36,13 +36,24 @@ Before Phase 2 of a modify run, when all of these hold:
 
 - the class model changed since the previous run, or the
   :ref:`model sync <spec-driven-modify-mode>` added or changed elements; with the same
-  model there is nothing to bring in;
+  model there is nothing to bring in. For a web app also when its sign-in changed: a
+  login component, or a provider of one, was added to or removed from the GUI model;
 - the app came from ``generate_fastapi_backend`` or ``generate_web_app``. Of a
-  web app only the part derived from the domain model alone is regenerated:
+  web app only the part that is no screen is regenerated:
   ``web_app/backend/`` (with ``api_contract.json`` and ``API.md``) and the typed
   client ``web_app/frontend/src/api/generated/``, with the app's name the run
-  gave the generator. Its existing pages and components are left as they are,
-  and the agent's note says so. The other generators are not regenerated yet.
+  gave the generator. Whether that backend has accounts is said by the login
+  components of the GUI model, so removing the last one opens the app on purpose (``besser regenerate``
+  keeps the sign-in then); a run without a GUI model keeps the sign-in the app has. When the
+  sign-in changed, what that changes in ``web_app/README.md`` and ``web_app/docker-compose.yml``
+  is merged into these two files as well; edits stay, and where they are in the way, the
+  agent's note says what the file has to say. The note also names ``AccountGate`` in
+  ``src/index.tsx``. When the sign-in went, the result of the run says that the data is open
+  (``sign-in notice:``). Its screens follow by the rule below. The other
+  generators are not regenerated yet.
+
+The generator runs with the options the app was made with (``generator_options`` in the recipe), so routes and files
+that were left out on purpose stay out. An app whose recipe has none gets the defaults, as before.
 
 A web app also gets the page of each screen the GUI model gained since the
 previous run, whether or not the class model changed: a page the GUI model
@@ -54,7 +65,38 @@ page route, so an App.tsx the agent edited keeps its edits. Without those lines
 the agent gets them to add. A hand-written navigation is the agent's: the note
 asks it to list the new screen there.
 
-A new app and a modify run whose model did not change behave exactly as
+The screens the app already has follow the GUI model and the class model too,
+when the project has a GUI model. Each run records, in its recipe
+(``screen_output``), a SHA-256 of every text file the generator writes for the
+screens (pages, components, ``App.tsx``, ``design.css``), with the BESSER
+version. The record comes from a generation without the project's agent, the
+one a modify run repeats, so a file the agent's presence changes never counts
+as unchanged. A modify run generates the frontend for the current models and looks
+only at the files whose generated text differs from that record, for example
+the page of a retitled table, of a table with another column, or of a class
+that gained an attribute:
+
+- a file that is still byte for byte what the generator wrote for the previous
+  run is replaced with the new text, with no model call;
+- any other file was edited: it is kept as it is, and the agent's note lists
+  the generator's changed lines to apply by hand. In an edited ``App.tsx``
+  the import and route of a page the app does not have are left out: a new
+  page is routed as described above, and a deleted one stays deleted;
+- a file the generator no longer writes (the page of a removed screen, a
+  component no screen uses any more) is deleted when nobody edited it and no
+  frontend file that remains imports it, a stylesheet included; otherwise it
+  is kept and the note names it. A file kept this way keeps what it imports;
+- a page deleted on purpose stays deleted.
+
+The same models give the same generated text, so nothing is touched, and an
+edited page is not reported again on every run. Nothing is replaced when the
+recipe holds no such record or the record was made by another BESSER version
+(a newer template would differ, not the user's change); the run then only
+records its own output, for the next one. When the class model changed and its
+generated files could not be regenerated, the screens are left too and the
+earlier record is kept: the pages are written for the new backend and client.
+
+A new app and a modify run whose models did not change behave exactly as
 before.
 
 The records an app carries
@@ -79,12 +121,13 @@ lines already there, so GitHub folds their diffs in commits and pull requests.
      - The base of the three-way merge.
    * - ``.besser_attribution.json``
      - For each line of each file, a short hash and who wrote it: the
-       generator, the AI, a person, or unknown.
+       generator, the AI, a person, or unknown; and which files nobody touched
+       since a generator wrote them (``untouched``).
      - Telling edited files from untouched ones when there is no usable base,
        and the :ref:`Agent Trace <spec-driven-agent-trace>` record.
    * - ``.besser_recipe.json``
-     - What the previous run delivered, and which generated files an LLM
-       edited (``llm_modified``).
+     - What the previous run delivered, which generated files an LLM
+       edited (``llm_modified``), and the generator's options (``generator_options``).
      - Not bringing back a file someone deleted, and the run report.
 
 The stored generator output (format 1)::
@@ -166,11 +209,17 @@ endpoint, editing ``pydantic_classes.py``, ``sql_alchemy.py`` and
 #. **Check the base.** When the store comes from the same BESSER and carries
    its diagram, its files must be what the generator writes for that diagram;
    files an earlier run left to the agent (``pending``) are exempt, since they
-   keep an older base. A pending file that now names every element the change
-   it was left with added (the elements of the stored diagram no pending file's
-   old base names) takes the generator's output for that diagram as its base:
-   the agent's version of that change is then an edit like any other, and the
-   new change merges around it. Without this step such a file conflicted with
+   keep an older base. A pending file that now has the change it was left with
+   takes the generator's output for that diagram as its base: the agent's
+   version of that change is then an edit like any other, and the new change
+   merges around it. The file has the change when it holds the generator's new
+   lines and none it dropped or rewrote. The agent may also have written it in
+   its own way: then the file names every element the change added and none it
+   removed, and each field the change touched is declared as the generator
+   declares it (type, optional or required, default). In a JSON file such as
+   ``api_contract.json``, each value the change touched is the generator's.
+   A file that lacks part
+   of the change stays pending. Without this step such a file conflicted with
    every later model change and went to the agent each time. This relies on the generator writing the same bytes for
    the same model in every process, BAL method bodies included, and on the
    model-synced diagram listing each class's attributes, and each enumeration's
@@ -249,7 +298,9 @@ What happens to each file
      - Stays deleted. When the new model changes that file, the agent is told
        it was not restored.
    * - No longer produced by the model (the router of a removed class)
-     - Deleted when untouched, unless another file of the app still names it.
+     - Deleted when untouched, unless another file of the app still names it (a file
+       that is just as the generator writes it does not count, nor does a comment or
+       docstring of a Python file).
        Kept and reported otherwise.
    * - Belongs to a renamed class
      - ``routers/<class>.py`` and ``routers/<class>_methods.py`` move to the
@@ -518,17 +569,25 @@ booted and created every record.
 Limits
 ------
 
-- Only the FastAPI backend generator and the model-derived part of the web app
-  generator. The web app's screens and the other generators are not
-  regenerated yet.
+- Only the FastAPI backend generator and the web app generator; the other
+  generators are not regenerated yet. The web app's screens follow by the
+  simpler rule described under "When it runs": a screen file nobody changed is
+  replaced, an edited one is kept and listed with the generator's changed
+  lines, never merged. An app delivered before BESSER recorded the screens'
+  generated text, or by another BESSER version, gets that record on its next
+  modify run and follows from the run after; a screen changed for that first
+  run is still left to the agent without a note, as before.
 - Measured on one domain with scripted changes.
 - A class rename still needs the agent where its edits sit on the renamed
   lines. When a class takes the old name of another renamed class (``Book`` to
   ``Novel`` and ``Library`` to ``Book``), the files cannot be told apart, so
   regeneration is skipped and the agent applies the change.
 - Only what the model comparison sees starts a regeneration: classes,
-  attributes, enumerations and associations. A change to methods, ``is_id`` or
-  OCL constraints alone does not.
+  attributes (default and read-only included), enumerations and associations
+  (composition and navigability included). A change to methods, ``is_id`` or
+  OCL constraints alone does not. An app whose last run did not record
+  defaults, read-only, composition and navigability yet is compared without
+  them once.
 - The fallback trusts the line attribution the way the merge checks its base:
   one a command edits during a run is detected (the records are sealed), one
   edited in the repository between runs is not.

@@ -18,7 +18,9 @@ import pytest
 
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.project_converter import (
     project_to_json,
-    _detect_single_diagram_type,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.single_diagram_converter import (
+    detect_diagram_type,
 )
 
 
@@ -57,11 +59,11 @@ def _class_names(model: dict) -> set:
 
 
 def test_detects_class_diagram_from_plain_domain_model():
-    assert _detect_single_diagram_type(SUPPLEMENT_CLASS_MODEL) == "ClassDiagram"
+    assert detect_diagram_type(SUPPLEMENT_CLASS_MODEL) == "ClassDiagram"
 
 
 def test_returns_unknown_when_no_known_keywords_present():
-    assert _detect_single_diagram_type("# nothing relevant\nx = 1\n") == ""
+    assert detect_diagram_type("# nothing relevant\nx = 1\n") == ""
 
 
 def test_project_to_json_wraps_single_class_diagram():

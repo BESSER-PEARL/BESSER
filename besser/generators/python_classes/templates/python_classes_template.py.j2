@@ -1,11 +1,17 @@
 {% import "class_parameters.py.j2" as class_parameters -%}
 {% import "method_body.py.j2" as method_body -%}
-from datetime import datetime, date, time
-{%- set ns = namespace(abstract_found=false) %}
+{% import "association_class.py.j2" as association_class -%}
+{# A class can be named before it is defined only in quotes -#}
+{% macro type_name(type) %}{% if type in domain.get_classes() %}"{{ type.name }}"{% else %}{{ type.name }}{% endif %}{% endmacro -%}
+from datetime import datetime, date, time{{ ', timedelta' if uses_timedelta }}
+{%- set ns = namespace(abstract_found=false, multiple_inheritance=false) %}
 {%- for class in domain.classes_sorted_by_inheritance() -%}
     {%- if class.is_abstract -%}
         {%- set ns.abstract_found = true -%}
-    {% endif -%}    
+    {% endif -%}
+    {%- if class.parents()|length > 1 -%}
+        {%- set ns.multiple_inheritance = true -%}
+    {% endif -%}
 {% endfor -%}
 {%- if ns.abstract_found %}
 from abc import ABC, abstractmethod
@@ -34,21 +40,27 @@ class {{ enum.name }}(Enum):
 ############################################
 {% for class in domain.classes_sorted_by_inheritance() %}{% trace class, "class" %}
 class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|sort(attribute='name') %}{{parent.name}}{{ ", " if not loop.last else "" }}{% endfor %}){% elif class.is_abstract %}(ABC){% endif %}:
-{% if class.all_attributes() or class.methods %}
+{% if class.is_abstract %}
+    def __new__(cls, *args, **kwargs):
+        if cls is {{ class.name }}:
+            raise TypeError("{{ class.name }} is abstract")
+        return super().__new__(cls)
+{% endif %}{% if class.all_attributes() or class.methods or navigable_ends(class, inherited=true)
+      or class_links(class, inherited=true) or linked_rows(class) %}
     def __init__({{ class_parameters.init_parameters(class, sort_by_timestamp) }}):
-        {{ class_parameters.init_parameters_definition(class, sort_by_timestamp) or "pass" }}
+        {{ class_parameters.init_parameters_definition(class, sort_by_timestamp, ns.multiple_inheritance) or "pass" }}
 
     {%- for attribute in class.attributes|sort(attribute='name') %}{% trace attribute, "attribute" %}
     @property
-    def {{ attribute.name }}(self) -> {{ attribute.type.name }}:
+    def {{ attribute.name }}(self) -> {{ class_parameters.attribute_type(attribute, can_be_none(attribute)) }}:
         return self.__{{ attribute.name }}
 
     @{{ attribute.name }}.setter
-    def {{ attribute.name }}(self, {{ attribute.name }}: {{ attribute.type.name }}):
+    def {{ attribute.name }}(self, {{ attribute.name }}: {{ class_parameters.attribute_type(attribute, can_be_none(attribute)) }}):
         self.__{{ attribute.name }} = {{ attribute.name }}
 {% endtrace %}{% endfor -%}
 
-    {% for end in class.association_ends()|sort(attribute='name') if end.is_navigable %}{% trace end.owner, "association" %}{% trace end, "association_end" %}
+    {% for end in navigable_ends(class)|sort(attribute='name') %}{% trace end.owner, "association" %}{% trace end, "association_end" %}
     @property
     def {{ end.name }}(self):
         return self.__{{ end.name }}
@@ -56,7 +68,9 @@ class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|
     @{{ end.name }}.setter
     def {{ end.name }}(self, value):
         # Bidirectional consistency
-        old_value = getattr(self, f"_{{class.name}}__{{ end.name }}", None)
+        {#- Python does not put the class before a name that ends in two underscores: ``self.__from__``. #}
+        {%- set field = "__" ~ end.name %}
+        old_value = getattr(self, f"{{ "" if field.endswith("__") else "_" ~ class.name }}{{ field }}", None)
         self.__{{ end.name }} = value{% if end.multiplicity.max > 1 %} if value is not None else set(){% endif %}
 
         {%- set opp = end.opposite_end() %}
@@ -65,6 +79,8 @@ class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|
         if old_value is not None:
             {%- if end.multiplicity.max > 1 %}
             for item in old_value:
+                if value is not None and item in value:
+                    continue
                 if hasattr(item, "{{ opp.name }}"):
                     opp_val = getattr(item, "{{ opp.name }}", None)
                     {% if opp.multiplicity.max > 1 %}
@@ -97,7 +113,8 @@ class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|
                     elif isinstance(opp_val, set):
                         opp_val.add(self)
                     {% else %}
-                    setattr(item, "{{ opp.name }}", self)
+                    if opp_val is not self:
+                        setattr(item, "{{ opp.name }}", self)
                     {% endif %}
             {%- else %}
             if hasattr(value, "{{ opp.name }}"):
@@ -108,11 +125,15 @@ class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|
                 elif isinstance(opp_val, set):
                     opp_val.add(self)
                 {%- else %}
-                setattr(value, "{{ opp.name }}", self)
+                if opp_val is not self:
+                    setattr(value, "{{ opp.name }}", self)
                 {%- endif %}
             {%- endif %}
         {%- endif %}
 {% endtrace %}{% endtrace %}{% endfor -%}
+
+    {{- association_class.links(class) }}
+    {{- association_class.linked_class(class) }}
 
     {%- for method in class.methods|sort(attribute='name') %}{% trace method, "method" %}
     {%- if method.code %}
@@ -123,7 +144,7 @@ class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|
     {%- if method.is_abstract %}
     @abstractmethod
     {%- endif %}
-    def {{ method.name }}(self{% if method.parameters %}, {% for param in method.parameters %}{{ param.name }}: {{ param.type.name }}{% if param.default_value %} = {{ param.default_value | python_default(param.type.name, owner=method.name ~ '(' ~ param.name ~ ')') }}{% endif %}{{ ", " if not loop.last else "" }}{% endfor %}{% endif %}){%- if method.type %} -> {{ method.type.name }}{% endif %}:
+    def {{ method.name }}(self{% if method.parameters %}, {% for param in method.parameters %}{{ param.name }}: {{ type_name(param.type) }}{% if param.default_value %} = {{ param.default_value | python_default(param.type.name, owner=method.name ~ '(' ~ param.name ~ ')') }}{% endif %}{{ ", " if not loop.last else "" }}{% endfor %}{% endif %}){%- if method.type %} -> {{ type_name(method.type) }}{% endif %}:
         {%- if method.is_abstract %}
         pass
         {%- else %}
@@ -131,7 +152,7 @@ class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|
         {%- endif %}
     {%- endif %}
 {% endtrace %}{% endfor -%}
-{%- else %}
+{%- elif not class.is_abstract %}
     pass
 {%- endif %}
 {%- endtrace %}{% endfor %}

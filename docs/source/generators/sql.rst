@@ -1,33 +1,58 @@
 SQL Schema Generator
-=====================
+====================
 
-The SQL generator produces the code or set of SQL statements used to define and modify the structure of the tables 
-in a database.
+The ``CREATE TABLE`` statements of a :doc:`class diagram <../buml_language/model_types/structural>`, for six databases.
 
-Let's generate the SQL code for the :doc:`../examples/library_example`. You should create a 
-``SQLGenerator`` object, provide the :doc:`../buml_language/model_types/structural`, and use the ``generate`` method as follows:
+What you get
+------------
+
+One file, ``tables_<dialect>.sql``: a table for each class, foreign keys for the links, a table for each many-to-many
+association, and the simple rules of the model as ``CHECK`` constraints.
+
+.. code-block:: sql
+    :caption: output/tables_sqlite.sql
+
+    CREATE TABLE book (
+        id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        pages INTEGER NOT NULL,
+        PRIMARY KEY (id)
+    );
+
+Smallest example
+----------------
 
 .. code-block:: python
-    
+
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
     from besser.generators.sql import SQLGenerator
-    
-    generator: SQLGenerator = SQLGenerator(model=library_model, sql_dialect="sqlite")
-    generator.generate()
 
-Parameters
-----------
+    book = Class(name="Book", attributes={Property(name="title", type=StringType),
+                                          Property(name="pages", type=IntegerType)})
+    library_model = DomainModel(name="Library", types={book})
 
-- ``model``: The input B-UML structural model.
-- ``sql_dialect``: The target SQL dialect for the generated statements (default: ``"sqlite"``).
-- ``output_dir``: Optional output directory (default: ``output/`` in the current directory).
-- ``ocl_check_constraints``: Translate simple OCL invariants into ``CHECK`` constraints
-  (default: ``True``). See :ref:`sql-ocl-check-constraints`.
+    SQLGenerator(library_model).generate()
 
-No database driver is needed: the statements are compiled against the SQLAlchemy dialect
-only, so generating, for example, ``mssql`` DDL does not require ``pyodbc``. SQL Server DDL
-targets a current server version (``DATE`` and ``TIME`` columns, not the pre-2008 ``DATETIME``
-fallback). An unknown dialect raises ``ValueError``; if the DDL cannot be produced, a
-``RuntimeError`` carrying the underlying error is raised.
+Add ``sql_dialect="postgresql"`` for PostgreSQL.
+
+In the editor: **Generate > Database > SQL DDL**. In a terminal: ``besser generate sql model.py -o out``.
+
+Options
+-------
+
+- ``model``: the class diagram.
+- ``sql_dialect``: ``sqlite`` (default), ``postgresql``, ``mysql``, ``mssql``, ``mariadb`` or ``oracle``. See `Supported Dialects`_.
+- ``ocl_check_constraints``: turn simple OCL constraints and value ranges into ``CHECK`` constraints. Default: ``True``. See
+  :ref:`sql-ocl-check-constraints`.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
+
+What it does not do
+-------------------
+
+- **Change an existing database.** The file creates tables; it has no ``ALTER TABLE`` for a later version of the model.
+- **Check complex rules.** A constraint over several objects, or with a calculation, is left out of the file.
+- **Need or use a database.** No driver has to be installed, and nothing is executed. An unknown dialect raises
+  ``ValueError``; when the statements cannot be produced, a ``RuntimeError`` gives the reason.
 
 Supported Dialects
 ------------------
@@ -47,7 +72,10 @@ Supported Dialects
    * - ``mysql``
      - MySQL DDL with ``ENUM()`` column types.
    * - ``mssql``
-     - Microsoft SQL Server DDL.
+     - Microsoft SQL Server DDL. The link of an optional one-to-one association is unique
+       through an index that leaves out empty values: a ``UNIQUE`` column takes only one there.
+       Such a script sets ``QUOTED_IDENTIFIER ON``, which the index needs; ``sqlcmd`` starts with it off, so
+       run ``sqlcmd`` with ``-I`` when you add rows to these tables with it.
    * - ``mariadb``
      - MariaDB DDL (similar to MySQL).
    * - ``oracle``
@@ -55,7 +83,18 @@ Supported Dialects
 
 The generator handles enumeration types differently depending on the dialect: PostgreSQL
 uses ``CREATE TYPE ... AS ENUM``, MySQL/MariaDB use inline ``ENUM()`` column types, and
-Oracle uses ``CHECK`` constraints.
+SQLite, SQL Server and Oracle use ``CHECK`` constraints.
+
+Deleting the whole of a composition deletes its parts: the key of the part has ``ON DELETE CASCADE``. SQL Server gets
+none, since it refuses a table that two such keys can reach; delete the parts there first. An attribute with several
+values is a text column with a JSON list. A comment beside its type names what the list holds
+(``tags TEXT /* several values of str */``), and :doc:`the SQL import </buml_language/model_building/sql_structural>`
+makes it an attribute with several values again.
+
+Every link has its foreign key. Where tables refer to each other, or a class needs itself (an employee with a required
+manager), an ``ALTER TABLE`` after the tables adds the key that closes the circle; SQLite takes it within the table.
+
+The script creates the same indexes on foreign keys as the :doc:`SQLAlchemy models <alchemy>`, after each table.
 
 .. _sql-ocl-check-constraints:
 
@@ -64,8 +103,8 @@ OCL Constraints as CHECK Constraints
 
 Simple OCL invariants of the model are emitted as table-level ``CHECK`` constraints on the
 table of their context class. An invariant is translated when its body is a comparison
-between an attribute of the context class and a literal, or several such comparisons joined
-by ``and``:
+between an attribute of the context class and a literal or another attribute of the class, or several such
+comparisons joined by ``and``:
 
 .. code-block:: text
 
@@ -87,11 +126,13 @@ The rules are deliberately conservative:
 - ``Integer`` and ``Real`` attributes compare with numeric literals, ``String`` attributes with string
   literals (``=`` and ``<>`` only, since string ordering depends on the database collation), and
   ``Boolean`` attributes with ``true`` / ``false`` (``=`` and ``<>`` only);
+- two attributes compare when both are numbers, or both of the same type of date or time
+  (``self.start <= self.finish``);
 - the attribute must be declared on the context class itself (not inherited), single-valued and
   not derived, and the context class must have its own table.
 
 Anything else (``or``, ``not``, ``implies``, navigation through associations, collection operations
-such as ``size()``, enumeration literals, comparisons between two attributes, ...) is skipped
+such as ``size()``, enumeration literals, ...) is skipped
 without an error; it is still enforced by the application-level validators of the other
 generators. Constraint names are ``ck_<class>_<constraint name>``, lower-cased and kept to
 30 characters. Column quoting and literal rendering follow the dialect (for example
@@ -106,6 +147,33 @@ with ``min_value=0`` and ``max_value=130`` gives ``CHECK (age >= 0 AND age <= 13
 one comparison. Negative bounds are supported. The same rules apply as above: the attribute must be declared
 on the class itself, stored and single-valued, and the class must have its own table; the check follows
 the ``ocl_check_constraints`` flag.
+
+A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) is written
+``DECIMAL(precision, scale)`` on every dialect, for example ``DECIMAL(10, 2)``; a ``precision`` alone gives
+``DECIMAL(5, 0)``. SQLite does not round to the scale; the other databases do. More digits than a column of the dialect
+can have are refused, see :doc:`alchemy`. Without a precision the column stays
+``FLOAT`` (``DOUBLE`` on MySQL and MariaDB). The ``DEFAULT`` clause and the value range check
+of the attribute are written as for any other number.
+
+A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) is written ``VARCHAR(n)``
+(``VARCHAR2(n)`` on Oracle), for example ``VARCHAR(50)`` or ``VARCHAR(100)``. Without a length the column
+stays ``TEXT`` (or ``VARCHAR(255)`` on a key column, as before). A foreign key that references a key column
+takes the same length as the key. :doc:`alchemy` lists the longest length written for each database.
+
+Default values
+~~~~~~~~~~~~~~
+
+A default value of an attribute is written into the column as a ``DEFAULT`` clause, so the database applies
+it to a row that leaves the column out, for example ``stock INTEGER DEFAULT 0 NOT NULL``. This covers ``int``,
+``float``, ``bool``, ``str``, ``date``, ``datetime``, ``time`` and enumeration attributes. A ``bool`` is
+written the way the dialect spells it (``true`` / ``false``, or ``1`` / ``0`` on SQLite, SQL Server and
+Oracle). A ``str`` is written in parentheses, ``DEFAULT ('Untitled')``, because MySQL (8.0.13 or later) takes no
+other default for a ``TEXT`` column, and a quote in it is doubled. Oracle takes no ISO text for a date, so it gets
+typed literals (``DATE '2024-01-02'``, ``TIMESTAMP '2024-01-02 03:04:05'``); it has no type for a time, so a time
+is written on 1970-01-01. On SQLite a time has its microseconds (``'03:04:05.000000'``), as SQLAlchemy stores it. A ``timedelta`` attribute, an ``any`` attribute and an attribute that holds several
+values get no ``DEFAULT`` clause, since SQL has no portable spelling for them; the generator logs a warning
+for each. It does the same for a date or time that is not in ISO format, such as ``now``. Any other value that is not
+valid for the type of the attribute stops the generation.
 
 Output
 ------

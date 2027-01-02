@@ -16,7 +16,7 @@ from besser.BUML.metamodel.structural import (
     BooleanType, Class, Constraint, DateType, DomainModel, FloatType, IntegerType, Property, StringType,
 )
 from besser.spec_driven_agent.validation import invariant_rules
-from besser.spec_driven_agent.validation.invariant_rules import rule_cases
+from besser.spec_driven_agent.validation.invariant_rules import rule_cases, valid_values
 
 _NOT_EVALUATED = "is not evaluated"
 
@@ -98,9 +98,25 @@ def test_the_screen_refuses_powers_shifts_and_long_arithmetic(expression):
     ("self.title.matches('[A-Z]+')", {"title": ""}),
     ("self.inPrint = true", {"inPrint": False}),
     ("self.printed <= self.sold", {"printed": "2026-01-02", "sold": "2026-01-01"}),
+    ("self.pages > 5 implies self.price > 2", {"pages": 1_000_000, "price": 0.0}),  # checked at commit only
 ])
 def test_ordinary_rules_give_the_cases_they_gave_before(body, values):
     assert _case(body).get("values") == values
+
+
+@pytest.mark.parametrize("body, valid", [
+    ("self.price * 2 > 100", lambda v: v["price"] * 2 > 100),
+    ("self.pages < 5 implies self.price > 200", lambda v: v["pages"] >= 5 or v["price"] > 200),
+])
+def test_a_rule_checked_at_commit_has_valid_values_too(body, valid):
+    """The probe's usual sample broke such a rule, so neither the class nor the rule was tested."""
+    [values] = valid_values(_model(body))["Book"]
+    assert valid(values)
+
+
+def test_a_rule_that_cannot_be_evaluated_here_leaves_the_valid_values_of_the_others():
+    [values] = valid_values(_model("self.pages > 10", "self.title.size() > 3"))["Book"]
+    assert values["pages"] > 10
 
 
 _HEX = "0x" + "f" * 200
@@ -127,7 +143,7 @@ _HEX = "0x" + "f" * 200
     "self.title <> re.fullmatch('(.+)+\\n|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', v)",
     # a literal with no digit limit: 16 of them multiplied took 20 s at 100 000 digits each
     f"self.pages * {_HEX} > 1",
-    f"self.pages * self.pages * {_HEX} * {_HEX} >= self.price * 0",
+    f"self.pages * self.pages * {_HEX} * {_HEX} >= self.pages * 0",
     "self.pages + 10000000000000000000000000000000000000000000000000 > 1",
 ])
 def test_a_slow_pattern_a_typed_match_or_a_huge_literal_is_not_evaluated(body, monkeypatch):

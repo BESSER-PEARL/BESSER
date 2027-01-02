@@ -101,6 +101,9 @@ class DataContract:
     # (``id`` included) and reads them off the payload, so they are
     # client-supplied, not server-owned.
     declared_keys: dict = field(default_factory=dict)
+    # Per class, the attributes named like a server-owned field that the client supplies all the same:
+    # the generator's rule (is_server_owned_attribute) says the server does not fill them.
+    client_supplied: dict = field(default_factory=dict)
 
     @property
     def string_id_classes(self) -> list:
@@ -138,12 +141,9 @@ def build_data_contract(domain_model) -> DataContract | None:
     for cls in classes:
         declared_keys[cls.name] = frozenset(
             a.name for a in cls.all_attributes() if a.is_id)
-        for attr in getattr(cls, "attributes", []) or []:
-            if getattr(attr, "is_id", False):
-                attr_type = getattr(attr, "type", None)
-                type_name = getattr(attr_type, "name", "") or ""
-                pk_types[cls.name] = (attr.name, type_name)
-                break
+        identifier = cls.id_attribute()
+        if identifier is not None:
+            pk_types[cls.name] = (identifier.name, getattr(identifier.type, "name", "") or "")
         # Method names may carry the signature ("renew()"); the route uses
         # the bare name, same as the backend template's clean_method_name.
         # Count only parameters the CALLER must supply. A parameter with a
@@ -158,26 +158,24 @@ def build_data_contract(domain_model) -> DataContract | None:
         }
         if arities:
             action_arity[cls.name] = arities
+    from besser.generators.structural_utils import is_server_owned_attribute
+
+    client_supplied = {
+        cls.name: frozenset(a.name for a in cls.all_attributes()
+                            if a.name in SERVER_OWNED_FIELDS and not is_server_owned_attribute(a))
+        for cls in classes}
     return DataContract(
         pk_types=pk_types,
         action_arity=action_arity,
         ends=_build_end_ownership(domain_model, classes),
         declared_keys=declared_keys,
+        client_supplied=client_supplied,
     )
 
 
 def _model_member_names(cls) -> set:
     """Every name the model itself puts on ``cls`` (own + inherited)."""
-    names: set = set()
-    for attribute in getattr(cls, "attributes", None) or []:
-        name = getattr(attribute, "name", None)
-        if name:
-            names.add(str(name))
-    try:
-        for attribute in cls.inherited_attributes() or []:
-            names.add(str(attribute.name))
-    except Exception:
-        pass
+    names: set = {attribute.name for attribute in cls.all_attributes()}
     for method in getattr(cls, "methods", None) or []:
         name = getattr(method, "name", None)
         if name:
@@ -312,7 +310,9 @@ def _server_owned_create_fields(content: str, contract: DataContract) -> list:
     Reads the class body's annotated fields, so a docstring or comment that
     mentions ``id:`` is not a field. A field the model declares as the
     class's identifier is exempt: the scaffold itself puts it in
-    ``<X>Create`` and its create endpoint reads it off the payload.
+    ``<X>Create`` and its create endpoint reads it off the payload. So is
+    an attribute of such a name that the server does not fill (a
+    ``createdAt`` that is a number, an ``id`` beside a declared key).
     """
     if "Create" not in content:
         return []
@@ -329,7 +329,8 @@ def _server_owned_create_fields(content: str, contract: DataContract) -> list:
         stem = node.name.replace("Create", "", 1)
         entity = max((c for c in contract.declared_keys if stem.startswith(c)),
                      key=len, default=None)
-        exempt = contract.declared_keys.get(entity, frozenset())
+        exempt = (contract.declared_keys.get(entity, frozenset())
+                  | contract.client_supplied.get(entity, frozenset()))
         for child in node.body:
             if isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name) \
                     and child.target.id in SERVER_OWNED_FIELDS \
@@ -359,7 +360,7 @@ _STATEMENT_START = frozenset({tokenize.NEWLINE, tokenize.NL, tokenize.INDENT,
                               tokenize.DEDENT, tokenize.ENCODING})
 
 
-def _without_comments_and_docstrings(source: str) -> str:
+def without_comments_and_docstrings(source: str) -> str:
     """``source`` with comments and statement-level strings blanked.
 
     Line breaks are kept, so line numbers still match the original. A
@@ -462,6 +463,15 @@ def _is_injecting_annotation(annotation) -> bool:
                and (getattr(meta.func, "id", None)
                     or getattr(meta.func, "attr", "")) in _INJECTING_CALLS
                for meta in annotation.slice.elts[1:])
+
+
+def _aliases_in(annotation) -> set:
+    """The aliases in ``Annotated[T, Path(alias="loan_id")]``: what FastAPI calls the parameter."""
+    if not (isinstance(annotation, ast.Subscript) and isinstance(annotation.slice, ast.Tuple)):
+        return set()
+    return {keyword.value.value for meta in annotation.slice.elts[1:] if isinstance(meta, ast.Call)
+            for keyword in meta.keywords
+            if keyword.arg == "alias" and isinstance(keyword.value, ast.Constant)}
 
 
 def _injecting_aliases(tree) -> frozenset:
@@ -641,6 +651,8 @@ def _demanded_values(function, route: str, injecting: frozenset = frozenset()) -
         annotation = getattr(argument.annotation, "id", None) or getattr(
             argument.annotation, "attr", "")
         if argument.arg in path_params or argument.arg in ("self", "database", "db"):
+            continue
+        if _aliases_in(argument.annotation) & path_params:
             continue
         if annotation in _INJECTED_ANNOTATIONS or annotation in injecting \
                 or _is_injecting_annotation(argument.annotation):
@@ -1476,7 +1488,7 @@ def _lint_python(rel: str, content: str, contract: DataContract) -> list:
         ))
 
     stem = rel.rsplit("/", 1)[-1].rsplit(".", 1)[0].lower()
-    code = _without_comments_and_docstrings(content)
+    code = without_comments_and_docstrings(content)
     for cls in contract.string_id_classes:
         c_low = cls.lower()
         # foo_id: int  — an int-typed param/field for a string-id class.

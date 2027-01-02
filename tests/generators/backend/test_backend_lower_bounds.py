@@ -176,9 +176,9 @@ def test_edit_booking_cannot_drop_all_guests_or_rooms(app):
     base = {"id": 13, "reference": "B13", "managed_by": 5}
 
     response = request(app, "PUT", "/booking/13/", json={**base, "guests": [], "rooms": [{"target": 104, "price": 1.0}]})
-    assert response.status_code == 400 and response.json()["detail"] == "At least 1 Guest(s) required"
+    assert response.status_code == 422 and response.json()["detail"] == "At least 1 Guest(s) required"
     response = request(app, "PUT", "/booking/13/", json={**base, "guests": [4], "rooms": []})
-    assert response.status_code == 400 and response.json()["detail"] == "At least 1 Room(s) required"
+    assert response.status_code == 422 and response.json()["detail"] == "At least 1 Room(s) required"
     # Shrinking to the minimum is fine
     ok(request(app, "PUT", "/booking/13/", json={**base, "guests": [4], "rooms": [{"target": 104, "price": 1.0}]}))
     assert request(app, "GET", "/booking/13/").json()["guest_ids"] == [4]
@@ -209,10 +209,12 @@ def test_deleting_the_last_room_or_its_link_is_refused(app):
 
     # Bulk routes must not bypass the ordinary relationship guards or
     # silently discard a supplied relationship list.
-    for entity, ids in (("room", [107, 108]), ("guest", [10]), ("employee", [8])):
+    for entity, ids, needed in (("room", [107, 108], "rooms"), ("guest", [10], "guests"),
+                                ("employee", [8], "managed_by")):
         response = request(app, "DELETE", f"/{entity}/bulk/", json=ids)
         assert response.status_code == 409, response.text
-        assert "required relationships" in response.json()["detail"]
+        assert response.json()["detail"] == (
+            f"Cannot delete {entity.capitalize()} {ids[0]}: Booking 16 requires at least 1 {needed}")
     for payload in (
         {"id": 160, "reference": "bulk", "managed_by": 8, "guests": [], "rooms": []},
         {"id": 161, "reference": "bulk", "managed_by": 8, "guests": [10],

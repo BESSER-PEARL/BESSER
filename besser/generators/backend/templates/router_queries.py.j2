@@ -1,0 +1,31 @@
+{# The addresses that the model declares for the list (see list_queries.py). They take the filters of the lists. #}
+{% macro member(column) %}{{ column.attribute.name | orm if column.attribute else (column.end.type.name if column.end else class.name) | pk }}{% endmacro %}
+{% set used = page_names + ['CsvResponse', 'csv_answer', 'summary_answer', 'joinedload', 'aliased', 'linked'] %}
+{% set used = used + (used | map('own') | list) %}
+{% for declared in queries %}
+{% set ends = declared.columns | map(attribute='end') | select | unique(attribute='name') | list %}
+
+
+@router.get("{{ declared.path }}", response_model=None, {% if declared.kind == 'csv' %}response_class=CsvResponse, {% endif %}tags=["{{ class.name }}"])
+def get_{{ class.name | lower }}_{{ declared.name | clean_method_name }}(
+{{ filter_parameters(lists.filters, used) }}    database: Session = Depends(get_db)
+):
+    """{{ 'The' if declared.kind == 'csv' else 'A summary of the' }} {{ class.name }} entities{{ ' as CSV' if declared.kind == 'csv' }}, with the filters of the lists"""
+    query = database.query({{ class.name }})
+{{ apply_filters(lists.filters, used) }}
+    {% if declared.kind == 'csv' %}
+    {% for end in ends %}
+    query = query.options(joinedload({{ class.name }}.{{ end.name }}))
+    {% endfor %}
+    return csv_answer("{{ declared.path.strip('/') | replace('/', '_') }}", {{ declared.columns | map(attribute='label') | list }}, (
+        [{% for column in declared.columns %}record.{% if column.end %}{{ column.end.name }}.{{ member(column) }} if record.{{ column.end.name }} is not None else None{% else %}{{ member(column) }}{% endif %}{{ ', ' if not loop.last }}{% endfor %}]
+        for record in query.order_by({{ lists.keys.values() | join(', ') }})))
+    {% else %}
+    {% set group = declared.columns[0] %}
+    {% if group.end %}
+    linked = aliased({{ group.end.type.name }})
+    query = query.outerjoin({{ class.name }}.{{ group.end.name }}.of_type(linked))
+    {% endif %}
+    return summary_answer(query, {{ group.label | tojson }}, {% if group.end %}linked{% else %}{{ class.name }}{% endif %}.{{ member(group) }}{% if declared.columns[1:] %}, {{ class.name }}.{{ member(declared.columns[1]) }}{% endif %})
+    {% endif %}
+{% endfor %}

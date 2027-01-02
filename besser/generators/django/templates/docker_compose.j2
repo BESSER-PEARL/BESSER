@@ -1,3 +1,6 @@
+# Set POSTGRES_PASSWORD and DJANGO_SECRET_KEY before the first start.
+# Optional: DJANGO_ALLOWED_HOSTS (the names of the server), DJANGO_SUPERUSER_PASSWORD (creates the account "admin"),
+# DJANGO_DEBUG=1 (never on a server that others can reach).
 services:
   db:
     image: postgres
@@ -6,7 +9,7 @@ services:
     environment:
       - POSTGRES_DB=postgres
       - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
   web:
     build: .
     volumes:
@@ -16,6 +19,10 @@ services:
     environment:
       - POSTGRES_NAME=postgres
       - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      - DJANGO_SECRET_KEY=${DJANGO_SECRET_KEY:?set DJANGO_SECRET_KEY}
+      - DJANGO_DEBUG=${DJANGO_DEBUG:-0}
+      - DJANGO_ALLOWED_HOSTS=${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1}
+      - DJANGO_SUPERUSER_PASSWORD=${DJANGO_SUPERUSER_PASSWORD:-}
     depends_on:
       - db

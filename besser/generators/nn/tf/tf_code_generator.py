@@ -31,6 +31,7 @@ class TFGenerator(NNCodeGenerator):
         generation_type (str): 'subclassing' or 'sequential'.
     """
     regenerable = True
+    base_file_name = "tf_nn.py"
 
     def __init__(self, model: NN, output_dir: str | None = None,
                  generation_type: str = "subclassing",
@@ -41,7 +42,7 @@ class TFGenerator(NNCodeGenerator):
         setup_tensorop: Callable = get_tensorop_syntax
 
         template_dir: str = "tf"
-        file_name: str = "tf_nn.py"
+        file_name: str = self.base_file_name
 
         super().__init__(model, setup_layer, setup_tensorop, generation_type,
                          template_dir, file_name=file_name,

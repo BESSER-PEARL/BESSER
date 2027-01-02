@@ -17,6 +17,8 @@ would immediately fail.
        ``search_in_files``, ``delete_file``
    * - Model
      - ``read_model`` (when the run has a domain model)
+   * - Frontend
+     - ``add_component`` (when the run has a domain model and a GUI model)
    * - Validation / bookkeeping
      - ``validate_app``, ``test_api`` (while the workspace holds a generated
        FastAPI backend), ``task_list``
@@ -50,6 +52,13 @@ leave the window too little room for the reply and a few tool results (about
 16,000 characters beside the opening message), a run that would otherwise stop
 within its first calls, and the whole model is past that 10%.
 
+``add_component`` adds a component of BESSER's React library to a web app that ``generate_web_app`` made. Such an app has
+only the components its pages use, so a page the agent writes can need another one, for example ``MapBlock``. The tool
+writes the component, the files it imports and its styles, and declares its npm packages in ``package.json`` and
+``package-lock.json``. It merges them like :doc:`a model change <regeneration>`: edited files keep their edits, and what
+does not merge is in the reply. It does not install the packages. The component is recorded with the app's options, so
+later runs keep it.
+
 File edits and the checklist
 ----------------------------
 
@@ -58,21 +67,25 @@ insertions. ``already_applied`` requires a receipt for that exact successful edi
 and an unchanged post-edit file hash. After restart, matching replacement-shaped
 content may instead produce ``possible_replay``: no write is made, but no success
 is claimed. Missing-file responses suggest existing paths without substituting
-them for the requested path.
+them for the requested path. An edit that only moves lines to another indentation
+inserts nothing, so it is applied where its old text stands exactly once.
 
-``write_file`` over an existing file requires the whole file to have been read
-(or written) this run; a rewrite from memory would drop scaffold code, and a
-landed ``modify_file`` does not count as a read. Once history eviction has
-stubbed the last whole copy of a file in the conversation, it must be read
-again before a ``write_file``. Like the other
+``write_file`` over an existing file requires the conversation to show the whole
+file (read or written) as it is on disk; a rewrite from memory would drop scaffold code, and a
+landed ``modify_file`` does not count as a read. Once history eviction or a
+compaction has removed the last whole copy of a file from the conversation, in
+the new conversation of each repair attempt, and after a command or a generator
+changed the file, it must be read again before a ``write_file``. Like the other
 editors, it refuses an edit that would make the ORM or Pydantic module
 (``sql_alchemy.py``, ``pydantic_classes.py``) fail to import; that check imports
 a scratch copy of the module's folder, so a refused edit never reaches the
 workspace, even for the length of the check. ``write_file``, ``modify_file``
 and ``replace_file_lines`` write a temp file and rename it over the target,
 with ``\n`` line endings on every host: a failure part-way leaves the old file
-whole, an existing file keeps its permissions, and nothing reading the
-workspace sees a half-written file. Only the
+whole, an existing file keeps its permissions and its line endings, and nothing reading the
+workspace sees a half-written file. A push to GitHub stores a text file with ``\n`` where the
+repository holds it so and the run received it with ``\r\n`` (``eol=crlf`` in ``.gitattributes``);
+a file that the run itself converted to ``\r\n`` is pushed with ``\r\n``. Only the
 ``N| `` line numbering that ``read_file`` displays (``7| code``, or the padded
 ``   7| code`` of the post-edit echo) is stripped from edit text, and only
 when it is uniform; a single copied numbered line is refused
@@ -226,7 +239,8 @@ outline under an ``[outline of all N lines]`` line when there is one, and
 a ``[hint: ...]`` line when there is a hint. Inside a JSON string every quote,
 backslash and line break of the file was escaped, about 12% more tokens on
 generated code. Errors and the ``unchanged`` stub stay JSON. ``list_files`` returns one ``<path> <size>`` line per
-file, skipping installed dependencies, build output and any directory holding
+file, skipping installed dependencies, build output (not the source a run wrote
+in a folder named ``build``, ``dist`` or ``target``) and any directory holding
 a ``pyvenv.cfg`` (a virtualenv, whatever its name; it is named under
 ``not_listed``). Past 300 files it lists source files first and ends with a
 ``... N more files not listed`` line counting the rest per directory.
@@ -423,7 +437,8 @@ instead of writing it from scratch. They are declared with the generators
 themselves, in ``besser/generators/registry.py``, and all run the same way: the
 registry entry's class, called with the model, the tool's options (each
 option's default when the call leaves it out) and the run values the entry
-names, writes into the entry's ``output_dir``. A generator that raises part-way
+names, writes into the entry's ``output_dir``. The options are those the registry declares, except the two that only
+the owner decides: sign-in (``accounts``) and taking out what the settings leave out (``remove_left_out``). A generator that raises part-way
 leaves that folder as it was before the call: files it created are removed and
 files it changed or deleted are restored, so no partial output is left to be
 credited to the model. A generator whose import of a library fails
@@ -475,6 +490,13 @@ environment, without the server's keys.
      - :doc:`PyTorch <../generators/pytorch>`
    * - ``generate_tensorflow``
      - :doc:`TensorFlow <../generators/tensorflow>`
+
+``generate_web_app`` personalizes the agent of the web app as its configuration
+asks. Its texts are rewritten by OpenAI: with the run's own key when the provider
+is OpenAI, else with the server's (see :doc:`../web_editor_backend`; a separate
+worker has none unless its environment sets one). These calls are not part of the
+run's cost. When there is no key, or the call is refused or fails, the agent is
+generated with its texts as modeled, and the *generate* phase of the run says so.
 
 The whole-application generators (``generate_web_app``, ``generate_django``,
 ``generate_fastapi_backend``, ``generate_rest_api``) run
@@ -640,6 +662,12 @@ What it does:
   ``harness_unavailable`` (the run record's ``harness unavailable``, a ``failed``
   run). The Phase 3 repair loop and the fix cycle do not count them either, but
   are bounded only by their own budgets.
+- **No command writes beside a generator.** What earlier commands left running
+  is stopped before a generator runs in Phase 2, as before a validation sweep.
+- **A bounded amount of disk.** Once the run's folder and its ``$HOME`` hold
+  more than 10 GB, the command running at that moment is stopped, and so is what earlier
+  ones left running, and the result says why. Commands still run after that, so the agent can delete
+  what it does not need; one that adds much more is stopped again.
 - **The session ends with the run.** Every process in it is killed when the
   run finishes, fails, is cancelled or times out, when its run folder is
   removed, and when the worker process exits or restarts (the session's
@@ -667,8 +695,9 @@ What it does not:
   platforms, so commands run unconfined, as the backend user, and a warning
   is logged. The same applies on Linux with ``BESSER_LLM_SHELL_SANDBOX=off``.
   Each command is then its own process: the environment still
-  carries over, but the worker does not track what a command left running, so
-  ending the run does not stop it.
+  carries over, and what a command left running is stopped at the same moments as
+  in a sandbox (on Windows it is not, nor is a process that made a session of its
+  own). There is no disk limit.
 - **It does not cut the network for commands.** ``run_command`` keeps
   outbound network access so that installs work, as do the Phase 1
   frontend install, an edit run's backend install and the
@@ -687,7 +716,10 @@ goes without them only when every checklist item is known to be frontend
 work: it names files only under the frontend folder (or, naming no file, the
 frontend folder itself) and never the backend folder, and the run is not a
 fix run, has no model change and opens with no blocker. Its prompt then has
-one line pointing to ``validate_app`` instead. The probe's
+one line pointing to ``validate_app`` instead. A project on any other stack
+(Go, Rails, Django, a library, a command-line tool) has no such runbook: its
+prompt asks the agent to build the project, start it and run its tests with
+the project's own commands, and to say which of these it could not run. The probe's
 subcommands (``up``, ``routes``, ``req``, ``log``, ``down``) boot the server
 detached, list its routes and send requests, so the agent can run the app
 rather than only read it. The runbook has the agent create every entity and

@@ -19,6 +19,7 @@ from besser.utilities.web_modeling_editor.backend.models.responses import (
 )
 
 from besser.BUML.metamodel.structural import ValidationIssue
+from besser.generators.action_language.RESTGenerator import method_issues
 
 # Backend services - Converters
 from besser.utilities.web_modeling_editor.backend.services.converters import (
@@ -30,8 +31,10 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
     process_nn_diagram,
     process_component_diagram,
     process_deployment_diagram,
+    process_quantum_diagram,
 )
-from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import is_valid_element_id
+from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml import circuit_losses
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import error_issues, is_valid_element_id
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     BPMN_DIAGRAM_TYPES,
     DEPLOYMENT_DIAGRAM_TYPE,
@@ -46,12 +49,11 @@ from besser.utilities.web_modeling_editor.backend.constants.user_buml_model impo
 )
 
 # Backend services - Validators
-from besser.utilities.web_modeling_editor.backend.services.validators import (
-    check_ocl_constraint,
-    contract_warnings,
-)
 from besser.utilities.web_modeling_editor.backend.services.validators.ocl_checker import (
     OCL_CHECK_FAILED_MESSAGE,
+    check_ocl_constraint,
+    contract_warnings,
+    rules_left_out,
 )
 from besser.utilities.web_modeling_editor.backend.services.validators.alloy.semantic_consistency import (
     check_semantic_consistency,
@@ -133,11 +135,6 @@ def _findings(result: dict, diagram_ids: set[str]) -> list[dict]:
     return findings
 
 
-def _about(error: Exception) -> list[ValidationIssue]:
-    """The lines of a conversion error, each pointing at the elements the error is about."""
-    return [ValidationIssue(line, *getattr(error, "element_ids", ())) for line in str(error).splitlines()]
-
-
 @router.post("/validate-diagram", response_model=ValidationResponse)
 @handle_endpoint_errors("validate_diagram")
 async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlotsDep, settings: SettingsDep):
@@ -190,6 +187,8 @@ async def _validation_result(input_data: DiagramInput, kg_slots, settings) -> di
             validation_result = buml_model.validate(raise_exception=False)
             validation_errors.extend(validation_result.get("errors", []))
             validation_warnings.extend(validation_result.get("warnings", []))
+            if not validation_errors:
+                validation_warnings.extend(method_issues(buml_model))
 
         elif diagram_type == "ObjectDiagram":
             reference_data = input_data.model.get("referenceDiagramData", {})
@@ -261,6 +260,8 @@ async def _validation_result(input_data: DiagramInput, kg_slots, settings) -> di
                         validation_errors.append(f"Duplicate state name: '{sn}'.")
                     seen.add(sn)
 
+                validation_errors.extend(state_machine.auto_transition_problems())
+
         elif diagram_type == "AgentDiagram":
             try:
                 # process_agent_diagram validates at build time; the returned
@@ -307,11 +308,12 @@ async def _validation_result(input_data: DiagramInput, kg_slots, settings) -> di
                 validation_warnings.extend(bpmn_validation.get("warnings", []))
 
         elif diagram_type == "QuantumCircuitDiagram":
+            circuit = process_quantum_diagram(input_data.model_dump())
             return {
                 "isValid": True,
                 "message": "\u2705 Quantum Circuit diagram is valid",
                 "errors": [],
-                "warnings": []
+                "warnings": circuit_losses(circuit.operations)
             }
 
         elif diagram_type in ("ComponentDiagram", DEPLOYMENT_DIAGRAM_TYPE):
@@ -334,11 +336,11 @@ async def _validation_result(input_data: DiagramInput, kg_slots, settings) -> di
         # Structured conversion errors (e.g. malformed multiplicity strings).
         # These are expected user-input problems, not server bugs.
         logger.warning("Conversion error during validation: %s", e)
-        validation_errors.extend(_about(e))
+        validation_errors.extend(error_issues(e))
     except ValueError as e:
         # Construction validation errors (from BUML creation setters)
         logger.warning("Construction validation error: %s", e)
-        validation_errors.extend(_about(e))
+        validation_errors.extend(error_issues(e))
     except Exception:
         # A bug, not a problem with the diagram: the message describes our
         # internals and helps nobody drawing a diagram. Traceback to the log, one
@@ -360,7 +362,8 @@ async def _validation_result(input_data: DiagramInput, kg_slots, settings) -> di
                 if not evaluate and diagram_type == "ObjectDiagram" and buml_model.constraints:
                     validation_warnings.append(OCL_SYNTAX_ONLY_WARNING)
             else:
-                ocl_results = check_ocl_constraint(buml_model)
+                ocl_results = check_ocl_constraint(
+                    buml_model, left_out=rules_left_out(buml_model, input_data.generator))
             if ocl_results.get("message") == OCL_CHECK_FAILED_MESSAGE:
                 failure = "internal_error"
 

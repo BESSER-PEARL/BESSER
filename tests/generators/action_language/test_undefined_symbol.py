@@ -37,6 +37,12 @@ def test_undefined_symbol_is_reported(body):
     assert 'Undefined symbol "books"' in _check(body)
 
 
+@pytest.mark.parametrize("body", ["return missing();", "return missing(1) + 2;", "return c();"])
+def test_a_call_of_something_else_than_a_function_is_reported(body):
+    """It was an AttributeError without the method's name."""
+    assert "is not a function" in _check("c = 0; " + body)
+
+
 @pytest.mark.parametrize("operator", [">", "<", ">="])
 def test_comparison_type_error_is_reported(operator):
     message = _check(f'if (this.name {operator} 1) {{ return 1; }} return 0;')

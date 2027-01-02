@@ -17,6 +17,7 @@ from besser.generators.runner import (
     regenerate_generator,
     run_generator,
 )
+from tests.generators.regenerable_builders import library_gui
 
 # What a generator declares in ``GeneratorSpec.models``.
 MODEL_KINDS = {"domain", "gui", "object", "agent", "quantum", "nn", "bpmn", "deployment", "uml_deployment"}
@@ -117,7 +118,7 @@ def test_a_missing_model_is_named_before_anything_is_written(simple_library_book
 
 @pytest.mark.parametrize("generator, options, message", [
     ("python", {"dbms": "sqlite"}, r"unknown option\(s\) for the 'python' generator: dbms \(it takes no options\)"),
-    ("sqlalchemy", {"dmbs": "sqlite"}, r"unknown option\(s\) for the 'sqlalchemy' generator: dmbs \(it takes dbms\)"),
+    ("sqlalchemy", {"dmbs": "sqlite"}, r"unknown option\(s\) for the 'sqlalchemy' generator: dmbs \(it takes dbms, .*\)"),
     ("sqlalchemy", {"dbms": "db2"}, "dbms must be one of sqlite, postgresql, .*, got 'db2'"),
     ("pydantic", {"backend": "yes"}, "backend must be true or false, got str"),
     ("qiskit", {"shots": True}, "shots must be an integer, got bool"),
@@ -238,3 +239,14 @@ def test_the_registry_entry_describes_the_constructor(spec):
 def test_the_agent_tool_agrees_with_the_registry_entry(spec):
     assert spec.agent_tool.requires == frozenset(spec.models)
     assert spec.agent_tool.parameters.items() <= spec.options.items()
+
+
+def test_the_react_client_reads_the_answers_of_a_backend_with_uniform_responses(simple_library_book_model, tmp_path):
+    """Only ``web_app`` had the option: a separate frontend read ``{"book": {...}}`` as the Book, without an id."""
+    models = {"domain": simple_library_book_model, "gui": library_gui(simple_library_book_model)}
+    clients = []
+    for options in ({}, {"uniform_responses": True}):
+        run_generator("react", models, tmp_path / str(len(clients)), options)
+        [client] = (tmp_path / str(len(clients))).rglob("api/generated/client.ts")
+        clients.append(client.read_text(encoding="utf-8"))
+    assert clients[0] != clients[1]

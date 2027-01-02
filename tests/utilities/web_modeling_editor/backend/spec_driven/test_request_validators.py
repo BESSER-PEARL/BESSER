@@ -160,6 +160,44 @@ class TestFilenameSanitization:
         result = _safe_attachment_filename('\r\n"""', "fallback.zip")
         assert result == "fallback.zip"
 
+    @pytest.mark.parametrize("name, expected", [
+        ("\u6a21\u578b.py", "fallback.zip"),  # Chinese
+        ("\u03b2\u03b9\u03b2\u03bb\u03af\u03b1.py", "fallback.zip"),  # Greek
+        ("\u0437\u0430\u043a\u0430\u0437-2.sql", "-2.sql"),  # Cyrillic
+        ("mod\u00e8le.py", "mod_le.py"),
+    ])
+    def test_a_name_outside_ascii_still_makes_a_valid_header(self, name, expected):
+        """A single-file download named in Chinese, Greek or Cyrillic answered 400:
+        the name was kept as it is and no HTTP header can carry it."""
+        from fastapi import Response
+
+        from besser.utilities.web_modeling_editor.backend.routers.spec_driven_router import (
+            _safe_attachment_filename,
+        )
+        safe = _safe_attachment_filename(name, "fallback.zip")
+        assert Response(headers={"Content-Disposition": f'attachment; filename="{safe}"'})
+        assert safe == expected
+
+    def test_a_single_file_named_in_chinese_downloads_under_its_name(self):
+        """The same fault over HTTP: 400 "'latin-1' codec can't encode characters"."""
+        import asyncio
+
+        from fastapi.testclient import TestClient
+
+        from besser.utilities.web_modeling_editor.backend.backend import app
+        from besser.utilities.web_modeling_editor.backend.services.spec_driven.github_sync import (
+            import_generated_code,
+        )
+        from tests.utilities.web_modeling_editor.backend._runtime import current_runtime
+
+        name = "\u6a21\u578b.py"
+        run_id = asyncio.run(import_generated_code(b"print(1)\n", name, current_runtime().registry))
+        response = TestClient(app).get(f"/besser_api/spec-driven/download/{run_id}")
+
+        assert response.status_code == 200 and response.content == b"print(1)\n"
+        assert response.headers["content-disposition"] == (
+            "attachment; filename=\"besser_smart_output.bin\"; filename*=UTF-8''%E6%A8%A1%E5%9E%8B.py")
+
     def test_very_long_filename_truncated(self):
         from besser.utilities.web_modeling_editor.backend.routers.spec_driven_router import (
             _safe_attachment_filename,

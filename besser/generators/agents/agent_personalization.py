@@ -12,6 +12,7 @@ from besser.BUML.metamodel.state_machine.agent import (
 )
 from besser.generators.agents.markdown_segments import join_markdown, same_inline_markup, split_markdown
 from besser.llm import openai_client
+from besser.llm.environment_key import OPENAI_API_KEY_ENV_VAR, EnvironmentKeyRefused, check_environment_key
 from besser.llm.retry import backoff_seconds, is_quota_exhausted, is_retryable_status, status_code
 
 logger = logging.getLogger(__name__)
@@ -49,8 +50,6 @@ def _parse_numbered_response(response_text: str) -> list:
         results.append(m.group(1) if m else line)
     return results
 
-
-OPENAI_API_KEY_ENV_VAR = "OPENAI_API_KEY"
 
 # Single default model for all OpenAI-backed personalization helpers.
 DEFAULT_OPENAI_MODEL = "gpt-6-luna"
@@ -153,6 +152,19 @@ def flatten_agent_config_structure(raw_config):
     return flattened
 
 
+def is_on_telegram(agent, config) -> bool:
+    """Whether the code generated for ``agent`` with its flattened ``config`` answers on Telegram, and so opens no port.
+
+    Chosen as in ``baf_agent_template.py.j2``: the platform of the config, else the first one of the model that BAF has.
+    """
+    selected = config.get("agentPlatform") if isinstance(config, dict) else None
+    if selected in ("websocket", "streamlit", "telegram"):
+        return selected == "telegram"
+    platforms = [type(platform).__name__ for platform in agent.platforms]
+    known = [name for name in platforms if name in ("WebSocketPlatform", "StreamlitPlatform", "TelegramPlatform")]
+    return known[:1] == ["TelegramPlatform"]
+
+
 def call_openai_chat(system_prompt, user_prompt, model=DEFAULT_OPENAI_MODEL, openai_api_key=None, config=None):
     """
     Calls OpenAI ChatCompletion with a system prompt and user prompt (openai>=1.0.0).
@@ -164,6 +176,7 @@ def call_openai_chat(system_prompt, user_prompt, model=DEFAULT_OPENAI_MODEL, ope
             f"OpenAI API key not found. Set '{OPENAI_API_KEY_ENV_VAR}' or pass it via generator config."
         )
 
+    check_environment_key(resolved_api_key, model=model, chars=len(system_prompt) + len(user_prompt))
     # besser.llm's retry policy, not the SDK's: a spent quota fails at once.
     client = openai_client(api_key=resolved_api_key, max_retries=0)
     started = time.monotonic()
@@ -401,6 +414,10 @@ def adapts_content_to_profile(config) -> bool:
     return config.get('adaptContentToUserProfile') is True and isinstance(config.get('userProfileModel'), dict)
 
 
+#: Config fields that rewrite the replies unless they are ``original``.
+_REWRITING_FIELDS = ('agentStyle', 'conversationalTone', 'explanationStyle', 'languageComplexity', 'sentenceLength')
+
+
 def personalization_uses_llm(config) -> bool:
     """Whether :func:`configure_agent` asks an LLM for ``config``.
 
@@ -419,9 +436,15 @@ def personalization_uses_llm(config) -> bool:
     return (
         config.get('agentLanguage', 'none') not in ('none', 'original') and 'agentLanguage' in config
         or any(key in config and config[key] != 'original'
-               for key in ('agentStyle', 'conversationalTone', 'explanationStyle', 'languageComplexity', 'sentenceLength'))
+               for key in _REWRITING_FIELDS)
         or adapts_content_to_profile(config)
     )
+
+
+def without_llm_personalization(config) -> dict:
+    """``config``, flat, without the fields :func:`personalization_uses_llm` looks at; the rest still applies."""
+    dropped = {'agentLanguage', 'adaptContentToUserProfile', *_REWRITING_FIELDS}
+    return {key: value for key, value in flatten_agent_config_structure(config or {}).items() if key not in dropped}
 
 
 def configure_agent(agent, config, openai_api_key: str = None):
@@ -441,7 +464,7 @@ def configure_agent(agent, config, openai_api_key: str = None):
     # openai.api_key = os.getenv('OPENAI_API_KEY')
     # ... personalization logic ...
     training_sentences = []
-    option_translations: dict[str, str] = {}
+    translated_batch = None
     for intent in getattr(agent, 'intents', []):
         for idx, sentence in enumerate(getattr(intent, 'training_sentences', [])):
             logger.debug("Intent: %s, Sentence %d: %s", getattr(intent, 'name', ''), idx, sentence)
@@ -464,23 +487,8 @@ def configure_agent(agent, config, openai_api_key: str = None):
             openai_api_key=resolved_api_key,
             config=config,
         )
-        translated_sentences = translated_batch[:len(training_sentences)]
-        option_translations = _apply_option_translations(
-            option_replies, option_labels, translated_batch[len(training_sentences):]
-        )
-        ti = 0
-        for intent in getattr(agent, 'intents', []):
-            for idx, sentence in enumerate(getattr(intent, 'training_sentences', [])):
-                if 'agentLanguage' in config and config['agentLanguage'] != 'none' and config['agentLanguage'] != 'original':
-                    logger.debug("Replacing sentence %d with translated version.", ti)
-                    # A button click comes back as its label text, so a sentence that is
-                    # exactly an option label takes that label's translation: the buttons
-                    # and the intents must keep matching.
-                    original_sentence = training_sentences[ti]
-                    intent.training_sentences[idx] = option_translations.get(
-                        _option_key(original_sentence), translated_sentences[ti]
-                    )
-                    ti += 1
+        if len(translated_batch) < len(training_sentences):
+            raise RuntimeError("The translation came back incomplete; retry personalization.")
 
     # What gets personalized: plain replies as one text each; Markdown replies as one
     # text per line of prose, so list markers, headings and code blocks never reach
@@ -512,6 +520,23 @@ def configure_agent(agent, config, openai_api_key: str = None):
         markdown_flags=markdown_flags,
     ) if messages else []
 
+    # Only now, after the last LLM call: a refused or failed one leaves the agent untouched.
+    if translated_batch is not None:
+        translated_sentences = translated_batch[:len(training_sentences)]
+        option_translations = _apply_option_translations(
+            option_replies, option_labels, translated_batch[len(training_sentences):]
+        )
+        ti = 0
+        for intent in getattr(agent, 'intents', []):
+            for idx in range(len(getattr(intent, 'training_sentences', []))):
+                # A button click comes back as its label text, so a sentence that is
+                # exactly an option label takes that label's translation: the buttons
+                # and the intents must keep matching.
+                intent.training_sentences[idx] = option_translations.get(
+                    _option_key(training_sentences[ti]), translated_sentences[ti]
+                )
+                ti += 1
+
     if len(personalized_messages) != len(messages):
         logger.warning(
             "Personalization returned %d messages but expected %d; falling back to originals.",
@@ -521,11 +546,9 @@ def configure_agent(agent, config, openai_api_key: str = None):
 
     for action, parts, first, count in slots:
         if parts is _OPTIONS_LABEL:
-            # the rewriting steps pre-escape quotes for plain replies; the generator escapes itself
-            action.label = personalized_messages[first].replace("\\'", "'")
+            action.label = personalized_messages[first]
         elif parts is None:
             action.message = personalized_messages[first]
-            action.message = action.message.replace("'", "\\'")
         else:
             action.message = join_markdown(parts, personalized_messages[first:first + count])
 
@@ -584,7 +607,6 @@ def _keep_markdown_markup(before: list[str], after: list[str], markdown_flags) -
     kept = []
     for old, new, is_markdown in zip(before, after, markdown_flags):
         if is_markdown:
-            new = new.replace("\\'", "'") if isinstance(new, str) else new
             if not same_inline_markup(old, new):
                 logger.debug("Personalization changed Markdown formatting; keeping %r", old)
                 new = old
@@ -762,19 +784,13 @@ def replace_content_profile_batch(messages: list[str], config: dict, openai_api_
             results = [text for _, text in valid_entries]
 
         for (msg_idx, original_text), rewritten in zip(valid_entries, results):
-            final_text = rewritten if rewritten else original_text
-            if isinstance(final_text, str):
-                final_text = final_text.replace("'", "\\'")
-            personalized_messages[msg_idx] = final_text
+            personalized_messages[msg_idx] = rewritten if rewritten else original_text
+    except EnvironmentKeyRefused:
+        raise  # the caller is told, not given the unadapted replies
     except Exception as exc:
         logger.error("Content profile adaptation failed: %s", exc, exc_info=True)
         for msg_idx, original_text in valid_entries:
-            fallback_text = (
-                original_text.replace("'", "\\'")
-                if isinstance(original_text, str)
-                else original_text
-            )
-            personalized_messages[msg_idx] = fallback_text
+            personalized_messages[msg_idx] = original_text
 
     return personalized_messages
 

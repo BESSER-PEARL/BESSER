@@ -72,6 +72,7 @@ from besser.spec_driven_agent.providers.model_settings import (
     sampling_kwargs,
     thinking_can_be_disabled,
 )
+from besser.spec_driven_agent.agent.compaction import MIN_OUTPUT_TOKENS
 from besser.spec_driven_agent.agent.history_eviction import _THINKING_BLOCK_TYPES
 from besser.spec_driven_agent.agent.tools import INVALID_ARGUMENTS_KEY, dumps_for_model
 from besser.spec_driven_agent.providers.tool_input import normalize_tool_blocks, tool_input_object
@@ -133,6 +134,8 @@ MODIFY_MAX_TOKENS = (
 # What the token counters of a usage summary count.
 TOKEN_BASIS = "input_tokens excludes cache reads and cache writes; total_tokens is the sum of the four counters"
 _TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens")
+# Ends the ``by_model`` name of a run's second model when both of its models have the same id.
+SECOND_MODEL_SUFFIX = " (second model)"
 
 
 def _price_record(rates: dict[str, float], source: str, route_kind: str) -> dict[str, Any]:
@@ -198,6 +201,24 @@ class UsageTracker:
         self.served_model: Optional[str] = None
         # Per billed model, each distinct name the provider served its calls under.
         self._served: dict[str, list[str]] = {}
+        # A second model's tracker: the run's tracker, which counts its calls too, and its provider's name.
+        self._run: Optional[UsageTracker] = None
+        self._provider = ""
+        # On the run's tracker: the second model's calls, and the cost of those another party pays for.
+        self.second_model_calls = 0
+        self.other_payer_cost_usd = 0.0
+
+    def count_into(self, run: "UsageTracker", provider: str) -> None:
+        """Count every later call of this tracker, the one of a run's second model, in ``run`` too, at this
+        tracker's rate: ``run`` then holds what the whole run spent, which the cost cap reads."""
+        self._run, self._provider = run, provider
+
+    @property
+    def user_cost(self) -> float:
+        """The part of ``estimated_cost`` the user pays: none of a server-paid model's."""
+        if self.billed_to_user:
+            return self.estimated_cost - self.other_payer_cost_usd
+        return self.other_payer_cost_usd
 
     def set_served_model(self, name: str | None) -> None:
         """Record the model name the provider actually served.
@@ -239,6 +260,25 @@ class UsageTracker:
         """
         if usage is None:
             return
+        billed_as, price = self._billing_model, self._price
+        if model and model != self.model:
+            override, source = price_basis(model, self.billed, self.route, self.route_kind)
+            billed_as, price = model, _price_record(override, source, self.route_kind)
+        self._add(usage, billed_as, price)
+        if self._run is not None:
+            self._run._add_second_model(usage, billed_as, price, self)
+
+    def _add_second_model(self, usage, billed_as: str, price: dict[str, Any], second: "UsageTracker") -> None:
+        """Count a call of the run's ``second`` model, billed at its own rate."""
+        name = f"{billed_as}{SECOND_MODEL_SUFFIX}" if billed_as == self.model else billed_as
+        cost = self._add(usage, name, price, provider=second._provider)
+        self.second_model_calls += 1
+        if second.billed_to_user != self.billed_to_user:
+            self.other_payer_cost_usd += cost
+
+    def _add(self, usage, billed_as: str, price: dict[str, Any], provider: str | None = None) -> float:
+        """Count one call, billed as ``billed_as`` at ``price``, and return its cost. ``provider`` is the
+        second model's."""
         self.api_calls += 1
         inp = getattr(usage, "input_tokens", 0) or 0
         out = getattr(usage, "output_tokens", 0) or 0
@@ -254,36 +294,39 @@ class UsageTracker:
             self.provider_reported_calls += 1
         if isinstance(usage, _EstimatedUsage):
             self.estimated_token_calls += 1
-        billed_as, price = self._billing_model, self._price
-        if model and model != self.model:
-            override, source = price_basis(model, self.billed, self.route, self.route_kind)
-            billed_as, price = model, _price_record(override, source, self.route_kind)
+        if price is not self._price:
+            # The counters are priced at the primary rate; the correction makes up for a call at another one.
             primary = self.pricing
-            delta = (
-                inp * (override["input"] - primary["input"])
-                + out * (override["output"] - primary["output"])
-                + cw * (override["cache_write"] - primary["cache_write"])
-                + cr * (override["cache_read"] - primary["cache_read"])
+            self._extra_cost_usd += (
+                inp * (price["input"] - primary["input"])
+                + out * (price["output"] - primary["output"])
+                + cw * (price["cache_write"] - primary["cache_write"])
+                + cr * (price["cache_read"] - primary["cache_read"])
             ) / 1_000_000
-            self._extra_cost_usd += delta
-        entry = self._by_model.setdefault(billed_as, {"api_calls": 0, **dict.fromkeys(_TOKEN_FIELDS, 0),
+        entry = self._by_model.setdefault(billed_as, {**({"provider": provider} if provider else {}),
+                                                      "api_calls": 0, **dict.fromkeys(_TOKEN_FIELDS, 0),
                                                       "cost": 0.0, "pricing": price})
         entry["api_calls"] += 1
         for key, n in zip(_TOKEN_FIELDS, (inp, out, cw, cr)):
             entry[key] += n
-        entry["cost"] += (inp * price["input"] + out * price["output"]
-                          + cw * price["cache_write"] + cr * price["cache_read"]) / 1_000_000
+        cost = (inp * price["input"] + out * price["output"]
+                + cw * price["cache_write"] + cr * price["cache_read"]) / 1_000_000
+        entry["cost"] += cost
         logger.debug("API call #%d: in=%d out=%d cache_w=%d cache_r=%d",
                      self.api_calls, inp, out, cw, cr)
+        return cost
 
     def record_reasoning(self, chars: int) -> None:
         """Count a reply's reasoning text (``chars`` characters; none when 0)."""
         if chars > 0:
             self.reasoning_chars += chars
             self.reasoning_api_calls += 1
+        if self._run is not None:
+            self._run.record_reasoning(chars)
 
-    def seed_cost(self, usd: float) -> None:
-        """Add already-spent cost (e.g. from a checkpoint on resume).
+    def seed_cost(self, usd: float, other_payer_usd: float = 0.0) -> None:
+        """Add already-spent cost (e.g. from a checkpoint on resume), ``other_payer_usd`` of it by a
+        second model somebody else pays for.
 
         Without this, a crash-resume cycle restarts the tracker at $0
         and the cost cap only covers post-resume spend — a resumed run
@@ -292,6 +335,7 @@ class UsageTracker:
         if usd and usd > 0:
             self._extra_cost_usd += float(usd)
             self.seeded_cost_usd += float(usd)
+            self.other_payer_cost_usd += float(other_payer_usd)
 
     def reprice(self, model: str, billed: bool, route: "str | None" = None, reason: "str | None" = None,
                 route_kind: "str | None" = None, seconds: "float | None" = None) -> None:
@@ -322,8 +366,10 @@ class UsageTracker:
 
     @property
     def served_models(self) -> list[str]:
-        """The models that served the calls, in order: each name the provider reported, else the billed one."""
-        return list(dict.fromkeys(name for model in self._by_model for name in self._served.get(model) or [model]))
+        """The models that served the calls, in order: each name the provider reported, else the billed one.
+        A run's second model has a tracker of its own, which names it."""
+        return list(dict.fromkeys(name for model, entry in self._by_model.items() if "provider" not in entry
+                                  for name in self._served.get(model) or [model]))
 
     @property
     def total_tokens(self) -> int:
@@ -345,7 +391,8 @@ class UsageTracker:
         """Return a summary dict for the recipe.
 
         ``pricing`` is ``model``'s rate. Only when they apply: ``seeded_cost_usd`` (a resumed run),
-        ``by_model`` (a model besides ``model`` was billed), ``model_hops`` (a fallback switch),
+        ``by_model`` (a model besides ``model`` was billed; the entry of a run's second model names its
+        ``provider``), ``model_hops`` (a fallback switch),
         ``provider_reported_cost_usd`` (responses that carried a cost), ``estimated_token_api_calls``
         (calls whose tokens were guessed: the endpoint reported none) and ``reasoning_chars`` with
         ``reasoning_api_calls`` (replies that carried reasoning text).
@@ -443,6 +490,12 @@ class LLMProvider(ABC):
 
     # The credentials this provider sends; its constructor sets them.
     _secrets: tuple[str, ...] = ()
+    # The endpoint, when it is not the vendor's own.
+    _base_url: str | None = None
+    # (model, endpoint) -> the output limit named by a refusal.
+    _output_limits: dict[tuple[str, str | None], int] = {}
+    # Models that refused a tool_choice naming a tool: their forced calls ask with ``auto`` instead.
+    _auto_tool_choice_models: frozenset[str] = frozenset()
 
     def _redacted(self, error: BaseException) -> str:
         """``error``'s text for a log line or an error message, without this
@@ -495,9 +548,31 @@ class LLMProvider(ABC):
         """Output ceiling for one call. A planning call on a cheaper sibling
         keeps to that model's own ceiling: the agent loop's raised ceiling
         (32768) is a 400 on a model that allows less (gpt-4o-mini: 16384)."""
-        if not model_override:
-            return self._max_tokens
-        return min(self._max_tokens, max_output_tokens(model_override))
+        limit = self._output_limits.get(self._limit_key(model_override), self._max_tokens)
+        if model_override:
+            limit = min(limit, max_output_tokens(model_override))
+        return min(self._max_tokens, limit)
+
+    def _limit_key(self, model_override: str | None) -> tuple[str, str | None]:
+        return model_override or self.model, self._base_url
+
+    @property
+    def output_limit(self) -> int | None:
+        """The output limit the endpoint named when it refused ``max_tokens`` for the current model."""
+        return self._output_limits.get(self._limit_key(None))
+
+    def _learn_output_limit(self, error: Exception, model_override: str | None) -> bool:
+        """Whether ``error`` names a lower output limit than was asked for. It then holds for the
+        rest of the run, apart from ``max_tokens``, which the loops set and put back around a call."""
+        sent = self._request_max_tokens(model_override)
+        limit = _refused_output_limit(error, sent)
+        if limit is None:
+            return False
+        model, _ = key = self._limit_key(model_override)
+        self._output_limits = {**self._output_limits, key: limit}
+        logger.warning("Model %s allows %d output tokens, not %d: asking for that many from now on.",
+                       model, limit, sent)
+        return True
 
     @abstractmethod
     def chat(
@@ -985,12 +1060,27 @@ _CONTEXT_OVERFLOW_PHRASES = (
 
 
 def _context_overflow(error: Exception) -> bool:
-    # No status: an error sent inside a stream, whose code is a word ("context_length_exceeded").
+    # No status: an error sent inside a stream that names neither a status nor a word we know.
     if _status_code(error) not in (None, 400, 413, 422):
         return False
     body = getattr(error, "body", None)
     text = f"{error} {'' if body is None else body}".lower()
     return any(phrase in text for phrase in _CONTEXT_OVERFLOW_PHRASES)
+
+
+def _refused_output_limit(error: Exception, sent: int) -> int | None:
+    """The output limit named by a refusal of ``sent`` output tokens, or None.
+
+    The largest number below ``sent``: "supports at most 16384 completion tokens", "[1, 8192]", "32768 > 32000 ...
+    for claude-opus-4-1-20250805". One under ``MIN_OUTPUT_TOKENS`` is no limit an app can be built with, so rather
+    a number of something else."""
+    if _status_code(error) not in (400, 422) or _context_overflow(error):
+        return None
+    text = f"{error} {getattr(error, 'body', None) or ''}"
+    if not re.search(r"max_(?:completion_|output_)?tokens", text):
+        return None
+    numbers = (int(number.replace(",", "")) for number in re.findall(r"\d+(?:,\d{3})*", text))
+    return max((n for n in numbers if MIN_OUTPUT_TOKENS <= n < sent), default=None)
 
 
 def _call_failed(message: str, error: Exception) -> UpstreamLLMError:
@@ -1089,6 +1179,10 @@ def _rejects_forced_tool_choice(error: Exception) -> bool:
     ``auto`` (GLM, DeepSeek in thinking mode, Muse Spark on the free tier's gateway)."""
     return "tool_choice" in str(error).lower() and (
         _status_code(error) in (400, 422) or _is_tools_unsupported_error(error))
+
+
+_FORCED_TOOL_REFUSED = ("Model %s refused a request forcing %s; asking with tool_choice auto and an instruction "
+                        "for the rest of the run: %s")
 
 
 def _tools_unsupported_message(model: str) -> str:
@@ -1208,10 +1302,14 @@ class ClaudeLLMClient(LLMProvider):
         # is a 25% surcharge nothing reads back unless the caller opts in.
         # ``cache_system``: only the tools and system prompt, which later calls repeat (the judge's).
         cache_prefix = cache_system or cache_messages or not (force_tool and len(messages) == 1)
-        if force_tool and not forced_tool_choice_supported(effective_model):
+        def via_auto() -> dict[str, Any]:
             return self._chat_forced_via_auto(
                 system, messages, tools, force_tool, model_override, cache_prefix,
                 cache_history=cache_messages or len(messages) != 1)
+
+        if force_tool and (effective_model in self._auto_tool_choice_models
+                           or not forced_tool_choice_supported(effective_model)):
+            return via_auto()
         extra: dict[str, Any] = {}
         if force_tool:
             extra["tool_choice"] = {"type": "tool", "name": force_tool}
@@ -1219,11 +1317,19 @@ class ClaudeLLMClient(LLMProvider):
             # where the model allows turning it off at all.
             if thinking_can_be_disabled(effective_model):
                 extra["thinking"] = {"type": "disabled"}
-        # A forced tool_choice does not read the conversation cache unless the
-        # caller opted in (``cache_messages=True``).
-        return self._create(system, messages, tools, tools, model_override, extra,
-                            cache_prefix=cache_prefix,
-                            cache_messages=cache_messages or not force_tool)
+        try:
+            # A forced tool_choice does not read the conversation cache unless the
+            # caller opted in (``cache_messages=True``).
+            return self._create(system, messages, tools, tools, model_override, extra,
+                                cache_prefix=cache_prefix,
+                                cache_messages=cache_messages or not force_tool)
+        except RequestRejectedError as exc:
+            # A model newer than the settings table, where the last releases refuse both.
+            if not force_tool or not re.search(r"tool_choice|thinking", str(exc)):
+                raise
+            logger.warning(_FORCED_TOOL_REFUSED, effective_model, force_tool, str(exc)[:200])
+            self._auto_tool_choice_models |= {effective_model}
+            return via_auto()
 
     def _chat_forced_via_auto(
         self,
@@ -1352,6 +1458,9 @@ class ClaudeLLMClient(LLMProvider):
                     continue
                 if _is_auth_error(e):
                     raise InvalidApiKeyError(f"Claude API rejected the key: {last_error}") from None
+                if self._learn_output_limit(e, model_override):
+                    return self._create(system, messages, request_tools, tools, model_override, extra,
+                                        cache_prefix=cache_prefix, cache_messages=cache_messages)
                 raise _call_failed(f"Claude API call failed: {last_error}", e) from None
 
         raise UpstreamLLMError(f"Claude API call failed after {self._max_retries + 1} attempts: {last_error}") from None
@@ -1375,7 +1484,7 @@ class ClaudeLLMClient(LLMProvider):
                     with _guarded_request():  # the request is sent, and its headers read, on enter
                         stream = exits.enter_context(self._client.messages.stream(
                             model=self._model,
-                            max_tokens=self._max_tokens,
+                            max_tokens=self._request_max_tokens(None),
                             system=_with_cache_control(system),
                             messages=_with_message_cache(messages),
                             tools=_with_tool_cache(tools),
@@ -1418,6 +1527,9 @@ class ClaudeLLMClient(LLMProvider):
                     continue
                 if _is_auth_error(e):
                     raise InvalidApiKeyError(f"Claude API rejected the key: {last_error}") from None
+                if self._learn_output_limit(e, None):
+                    yield from self.chat_stream(system, messages, tools)
+                    return
                 if _context_overflow(e):
                     raise ContextWindowExceeded(f"Claude API streaming failed: {last_error}") from None
                 raise UpstreamLLMError(f"Claude API streaming failed: {last_error}") from None
@@ -2224,9 +2336,6 @@ class OpenAIProvider(LLMProvider):
         self._on_fallback = False
         self.fallback_reason: str | None = None
         self._warned_no_usage = False
-        # Models that refused a tool_choice naming a tool: their forced calls go through
-        # _chat_forced_via_auto for the rest of the run.
-        self._auto_tool_choice_models: set[str] = set()
 
     # True on a vendor that only serves paid API models (Mistral, Nebius).
     _PAID_VENDOR = False
@@ -2643,10 +2752,8 @@ class OpenAIProvider(LLMProvider):
                 if force_tool and _rejects_forced_tool_choice(e):
                     # Without this the planning callers took the refusal as "no checklist",
                     # "no ledger", "no generator choice", and the run card said nothing.
-                    logger.warning("Model %s refused tool_choice naming %s; asking with tool_choice auto "
-                                   "and an instruction for the rest of the run: %s",
-                                   effective_model, force_tool, last_error[:200])
-                    self._auto_tool_choice_models.add(effective_model)
+                    logger.warning(_FORCED_TOOL_REFUSED, effective_model, force_tool, last_error[:200])
+                    self._auto_tool_choice_models |= {effective_model}
                     return self._chat_forced_via_auto(system, messages, tools, force_tool, model_override)
                 if _is_tools_unsupported_error(e):
                     raise RequestRejectedError(_tools_unsupported_message(effective_model)) from None
@@ -2657,6 +2764,8 @@ class OpenAIProvider(LLMProvider):
                         system, messages, tools,
                         force_tool=force_tool, model_override=model_override,
                     )
+                if self._learn_output_limit(e, model_override):
+                    return self.chat(system, messages, tools, force_tool=force_tool, model_override=model_override)
                 raise _call_failed(f"OpenAI API call failed: {last_error}", e) from None
 
         raise UpstreamLLMError(f"OpenAI API call failed after {self._max_retries + 1} attempts: {last_error}") from None
@@ -2713,7 +2822,7 @@ class OpenAIProvider(LLMProvider):
                 tok_key = _openai_max_tokens_key(self._model)
                 kwargs: dict[str, Any] = {
                     "model": self._model,
-                    tok_key: self._max_tokens,
+                    tok_key: self._request_max_tokens(None),
                     "messages": api_messages,
                     **options,
                 }
@@ -2777,6 +2886,9 @@ class OpenAIProvider(LLMProvider):
                         and self._activate_fallback(e)):
                     # Re-stream from the top on the fallback endpoint, without
                     # streaming again what was already shown (as a retry above).
+                    yield from self.chat_stream(system, messages, tools, shown_text=shown)
+                    return
+                if self._learn_output_limit(e, None):
                     yield from self.chat_stream(system, messages, tools, shown_text=shown)
                     return
                 if _context_overflow(e):

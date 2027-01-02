@@ -4,6 +4,7 @@ Version 9
 .. toctree::
    :maxdepth: 1
 
+   v9/v9.1.0
    v9/v9.0.3
    v9/v9.0.2
    v9/v9.0.1

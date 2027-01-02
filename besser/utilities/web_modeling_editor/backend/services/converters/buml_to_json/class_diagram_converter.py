@@ -9,6 +9,7 @@ intermediate; every node is built via ``make_node`` and every edge via
 
 import logging
 import re
+from types import SimpleNamespace
 from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 from besser.BUML.metamodel.structural import (
     Class, Property, Method, Parameter as StructuralParameter, DomainModel,
@@ -151,12 +152,21 @@ def parse_buml_content(content: str, warnings: list[str] | None = None) -> Domai
         content: The BUML source.
         warnings: Receives a message for every repair made to load the model.
     """
+    if isinstance(content, DomainModel):
+        return content
+    return load_buml_content(content, warnings)[0]
+
+
+def load_buml_content(
+    content: str, warnings: list[str] | None = None, extra_names: dict | None = None,
+) -> tuple[DomainModel, dict]:
+    """``parse_buml_content`` with the variables the file set as well.
+
+    ``extra_names`` are further names the file may use, unless it takes them for its own elements.
+    """
     if warnings is None:
         warnings = []
     try:
-        if isinstance(content, DomainModel):
-            return content
-
         # Allowlist of names that may appear in the BUML source. Everything
         # else is rejected by the safe AST-based loader (which also skips a
         # trailing ``if __name__ == "__main__":`` block).
@@ -175,7 +185,7 @@ def parse_buml_content(content: str, warnings: list[str] | None = None) -> Domai
 
         # A generator run or a print at the end of the file is skipped by the
         # loader (reported in ``warnings``); only the model is loaded.
-        local_vars = safe_load_buml(content, allowed_names, warnings=warnings)
+        local_vars = safe_load_buml(content, allowed_names, shadowable_names=extra_names, warnings=warnings)
 
         domain_name = "Imported_Domain_Model"
         domain_timestamp = None
@@ -200,6 +210,8 @@ def parse_buml_content(content: str, warnings: list[str] | None = None) -> Domai
             elements += [*built.types, *built.associations, *built.generalizations, *built.constraints]
 
         domain_model = DomainModel(domain_name, timestamp=domain_timestamp)
+        domain_model.unread_constraints = [
+            rule for built in built_models for rule in getattr(built, "unread_constraints", [])]
         # Method pre/post contracts are Constraint variables too, but they
         # belong to their method, not to the model's invariants.
         method_contracts = {
@@ -222,11 +234,18 @@ def parse_buml_content(content: str, warnings: list[str] | None = None) -> Domai
             elif isinstance(element, Generalization):
                 domain_model.generalizations.add(element)
 
-        return domain_model
+        several = sorted(f"{cls.name}.{attribute.name}" for cls in domain_model.get_classes()
+                         for attribute in cls.attributes if attribute.multiplicity.max > 1)
+        if several:
+            warnings.append(f"An attribute of a class diagram holds one value, and in the file {', '.join(several)} "
+                            f"hold{'s' if len(several) == 1 else ''} several: for each, draw an association with "
+                            "multiplicity '0..*' to another class")
+
+        return domain_model, local_vars
 
     except Exception as e:
         logger.error("Error parsing B-UML content: %s", e)
-        raise ValueError(f"Failed to parse B-UML content: {str(e)}")
+        raise ValueError(f"Failed to parse B-UML content: {str(e)}") from e
 
 
 def _multiplicity_str(prop: Property) -> str:
@@ -268,6 +287,13 @@ def _attr_row(attr: Property, take_id) -> dict:
         row["minValue"] = attr.min_value
     if attr.max_value is not None:
         row["maxValue"] = attr.max_value
+    # The optional maximum length of a str attribute is written only when set.
+    if attr.max_length is not None:
+        row["maxLength"] = attr.max_length
+    # The optional (precision, scale) of a float attribute is written only when set.
+    if attr.precision is not None:
+        row["precision"] = attr.precision
+        row["scale"] = attr.scale
     return _set_timestamp(row, attr)
 
 
@@ -445,7 +471,7 @@ def class_buml_to_json(domain_model):
                 literals_iter = [current.pop(lit.name) for lit in ordered_literals if lit.name in current]
                 literals_iter += sort_by_timestamp(current.values())
             else:
-                literals_iter = sorted(type_obj.literals, key=lambda lit: lit.name)
+                literals_iter = sort_by_timestamp(type_obj.literals)
             for literal in literals_iter:
                 attribute_rows.append(_set_timestamp({
                     "id": take_id(literal),
@@ -532,6 +558,14 @@ def class_buml_to_json(domain_model):
     for c in sorted(domain_model.constraints, key=lambda c: c.name):
         anchor = c.context if isinstance(c, Constraint) else None
         _emit_constraint_node(c, anchor)
+
+    # Rules kept as text, because they could not be read (see domain_model_to_code).
+    for rule in getattr(domain_model, "unread_constraints", []):
+        context = re.search(r"\bcontext\s+(\w+)", rule["expression"])
+        _emit_constraint_node(
+            SimpleNamespace(**{"id": None, "name": "", "description": None, "has_explicit_timestamp": False, **rule}),
+            domain_model.get_class_by_name(context.group(1)) if context else None,
+        )
 
     # Method-level pre/post conditions, anchored on the owning class.
     # These live on ``Method.pre`` / ``Method.post`` (not in

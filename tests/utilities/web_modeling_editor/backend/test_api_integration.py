@@ -415,6 +415,38 @@ class TestGenerateOutput:
         # Should succeed -- empty model generates an empty/stub file
         assert response.status_code == 200
 
+    @pytest.mark.parametrize("generator", ["sql", "python", "backend"])
+    def test_a_class_generator_refuses_another_diagram(self, client, state_machine_input, generator):
+        """Read as a class diagram it has no classes, and the download was empty."""
+        response = client.post("/besser_api/generate-output", json={**state_machine_input, "generator": generator})
+        assert response.status_code == 400
+        detail = response.json()["detail"]
+        assert "reads a ClassDiagram" in detail and "is a StateMachineDiagram" in detail
+
+    def test_a_class_generator_reads_a_diagram_without_a_type(self, client, class_diagram_input):
+        model = {key: value for key, value in class_diagram_input["model"].items() if key != "type"}
+        typed = client.post("/besser_api/generate-output", json={**class_diagram_input, "generator": "sql"})
+        untyped = client.post("/besser_api/generate-output", json={**class_diagram_input, "model": model, "generator": "sql"})
+        assert typed.status_code == untyped.status_code == 200
+        assert typed.content == untyped.content
+
+    def test_a_class_generator_reads_the_class_diagram_of_a_project(
+        self, client, class_diagram_input, state_machine_input,
+    ):
+        """Whatever diagram is open in it."""
+        project = {
+            "id": "p", "type": "Project", "name": "Shop", "createdAt": "2026-01-01T00:00:00Z",
+            "diagrams": {"ClassDiagram": [{"id": "c", **class_diagram_input}],
+                         "StateMachineDiagram": [{"id": "s", **state_machine_input}]},
+            "settings": {"generator": "sql", "config": {}},
+        }
+        of_class, of_states = (
+            client.post("/besser_api/generate-output-from-project", json={**project, "currentDiagramType": current})
+            for current in ("ClassDiagram", "StateMachineDiagram"))
+        assert of_class.status_code == of_states.status_code == 200
+        assert b"CREATE TABLE" in of_states.content
+        assert of_states.content == of_class.content
+
     def test_generate_with_sql_dialect_config(self, client, class_diagram_input):
         """SQL generation respects dialect config."""
         payload = {
@@ -796,7 +828,7 @@ class TestValidateDiagram:
         assert data["isValid"] is False
         assert any("reference" in err.lower() for err in data["errors"])
 
-    def test_validate_user_diagram_has_no_reference_model_warnings(self, client):
+    def test_validate_user_diagram_has_no_reference_model_warnings(self, client, monkeypatch):
         """A user diagram is not warned about BESSER's own user reference model.
 
         The editor asks before generating a model with warnings (WME #752); the
@@ -805,7 +837,8 @@ class TestValidateDiagram:
         """
         from besser.utilities.web_modeling_editor.backend.routers import validation_router as vr
 
-        assert vr.user_reference_domain_model.validate(raise_exception=False)["warnings"]
+        monkeypatch.setattr(vr.user_reference_domain_model, "validate", lambda raise_exception=True: {
+            "success": True, "errors": [], "warnings": ["a warning on the reference model"]})
         payload = {"title": "UserProfile", "model": {"version": "4.0.0", "type": "UserDiagram", "nodes": [], "edges": []}}
 
         data = client.post("/besser_api/validate-diagram", json=payload).json()
@@ -917,17 +950,16 @@ class TestValidateDiagram:
         }
 
     def test_validate_datetime_overlap_invariant(self, client):
-        """The issue's invariant is accepted once the role names it navigates exist."""
+        """The issue's invariant is read once the role names it navigates exist; no generator can check it."""
         response = client.post(
             "/besser_api/validate-diagram", json=self._conference_payload("scheduleSlot")
         )
         assert response.status_code == 200
         data = response.json()
         assert data["isValid"] is True
-        assert data["warnings"] == []
-        assert data["invalid_constraints"] == []
-        assert len(data["valid_constraints"]) == 1
-        assert "NoRoomTimeOverlap" in data["valid_constraints"][0]
+        assert data["valid_constraints"] == data["invalid_constraints"] == []
+        [warning] = data["warnings"]
+        assert "NoRoomTimeOverlap] is not checked by a FastAPI backend" in warning
 
     def test_validate_datetime_overlap_invariant_unnamed_role_hint(self, client):
         """An unnamed end defaults to the lower-cased class name ('scheduleslot'),
@@ -943,7 +975,7 @@ class TestValidateDiagram:
         """Constraints the checker could not evaluate surface as diagram warnings."""
         from besser.utilities.web_modeling_editor.backend.routers import validation_router as vr
 
-        def _fake_check_ocl_constraint(_domain_model, object_model=None):
+        def _fake_check_ocl_constraint(_domain_model, object_model=None, left_out=None):
             return {
                 "success": True,
                 "message": "",
@@ -2147,17 +2179,8 @@ class TestRecommendationEndpointsAuth:
     This class deliberately does NOT define the ``_bypass_github_auth`` autouse
     fixture used by ``TestRecommendationEndpoints`` so that ``_require_github_session``
     runs for real and rejects requests missing the ``X-GitHub-Session`` header
-    with HTTP 401.
+    with HTTP 401. /recommend-agent-config-llm is in ``test_server_ai_key.py``.
     """
-
-    def test_recommend_agent_config_llm_requires_session(self, client):
-        response = client.post(
-            "/besser_api/recommend-agent-config-llm",
-            json={"userProfileModel": {}},
-        )
-        assert response.status_code == 401
-        detail = response.json().get("detail", "")
-        assert "GitHub" in detail
 
     def test_agent_config_manual_mapping_requires_session(self, client):
         response = client.get("/besser_api/agent-config-manual-mapping")
@@ -2286,7 +2309,8 @@ class TestStandaloneChatbotDeploy:
                     "branch": branch,
                     "commit_message": commit_message,
                 })
-                return {"total_files": 7, "commit_sha": "deadbeef"}
+                return {"total_files": 7, "commit_sha": "deadbeef", "own_commit_sha": "deadbeef",
+                        "status": "pushed", "conflict_branch": None, "warnings": []}
 
             def get_deployment_urls(self, owner: str, repo_name: str):
                 # The two links GitHubService.get_deployment_urls always returns.
@@ -2297,8 +2321,10 @@ class TestStandaloneChatbotDeploy:
                 }
 
             def generate_readme_content(self, name, deploy_instructions=False,
-                                        owner="", repo_name="", deployment_type="webapp", description=""):
+                                        owner="", repo_name="", deployment_type="webapp", description="",
+                                        baf_package=""):
                 captured["deployment_type_in_readme"] = deployment_type
+                captured["baf_package_in_readme"] = baf_package
                 captured["description_in_readme"] = description
                 return f"# {name}\n"
 
@@ -2382,6 +2408,9 @@ class TestStandaloneChatbotDeploy:
         # The chatbot render.yaml startCommand contains `python -u "<slug>.py"`.
         render_yaml = captured["render_yaml_content"] or ""
         assert "python -u" in render_yaml, render_yaml
+        # The README installs what the service does.
+        assert captured["baf_package_in_readme"] == "besser-agentic-framework[llms]"
+        assert f'{captured["baf_package_in_readme"]}==' in render_yaml
         assert ".py" in render_yaml
         # Sanity: it's a chatbot service, not a webapp blueprint.
         assert "chatbot" in render_yaml
@@ -2412,6 +2441,26 @@ class TestFeedbackEndpoint:
         [backup] = (tmp_path / "feedback_data").glob("*.jsonl")
         [line] = backup.read_text(encoding="utf-8").splitlines()
         assert json.loads(line) == payload
+
+    def test_feedback_is_sent_off_the_event_loop(self, monkeypatch):
+        """Sending the mail on the event loop froze every other request of the server
+        until the mail server answered."""
+        import asyncio
+        import threading
+
+        from besser.utilities.web_modeling_editor.backend.models import FeedbackSubmission
+        from besser.utilities.web_modeling_editor.backend.routers import deployment_router
+
+        threads = []
+
+        def record(feedback):
+            threads.append(threading.get_ident())
+            return {"status": "success", "message": "ok"}
+
+        monkeypatch.setattr(deployment_router, "submit_feedback", record)
+        asyncio.run(deployment_router.feedback_endpoint(FeedbackSubmission(
+            satisfaction="happy", feedback="x", timestamp="2025-01-01T00:00:00Z", user_agent="pytest")))
+        assert threads and threading.get_ident() not in threads
 
     def test_submit_feedback_invalid_satisfaction(self, client):
         """Invalid satisfaction value returns 422."""

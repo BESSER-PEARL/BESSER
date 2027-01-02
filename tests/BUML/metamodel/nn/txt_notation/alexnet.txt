@@ -88,7 +88,6 @@ alexnet:
                 out_features=4096
             - c5:
                 type=Linear
-                actv_func=relu
                 in_features=4096
                 out_features=1000
 

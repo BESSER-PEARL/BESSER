@@ -144,10 +144,38 @@ def test_enabled_deploys_with_timeouts(client, route_settings, fake_docker, stub
     response = client.post(URL, json=PAYLOAD)
 
     assert response.status_code == 200
-    assert response.json() == {"status": "deployed", "project_name": "shop"}
+    login = response.json()
+    password = login.pop("admin_password")
+    assert login == {"status": "deployed", "project_name": "shop", "admin_username": "admin"}
     assert [args for args, _ in docker.commands][-3:] == [
         ["docker-compose", "down"], ["docker-compose", "build"], ["docker-compose", "up", "-d"]]
     assert all(kwargs.get("timeout") for _, kwargs in docker.commands)
+    # The generated compose file has no secrets of its own, and every compose command reads it.
+    environments = [kwargs["env"] for args, kwargs in docker.commands if args[0] == "docker-compose"]
+    assert environments == [environments[0]] * 3 and "PATH" in environments[0]
+    secrets = [environments[0][name] for name in
+               ("POSTGRES_PASSWORD", "DJANGO_SECRET_KEY", "DJANGO_SUPERUSER_PASSWORD")]
+    assert password == secrets[2]
+    assert len(set(secrets)) == 3 and all(len(secret) >= 16 for secret in secrets)
+
+
+@pytest.mark.parametrize("running, allowed", [
+    ("besser-deploy-my_shop-web-1", True), ("besser-deploy-my_shop_web_1", True), (None, True),
+    ("besser-deploy-other-web-1", False), ("my_shop-web-1", False),
+], ids=["compose 2", "compose 1", "nothing", "another deployment", "a folder of the same name"])
+def test_deploying_again_replaces_the_own_container_only(tmp_path, fake_docker, monkeypatch, running, allowed):
+    """Compose 2 writes ``-web-1``: the second deployment of an app took its own container for another one. And a project
+    that was started from a folder of the same name was removed."""
+    (tmp_path / "docker-compose.yml").write_text("services:\n  web:\n    volumes: [x]\n")
+    docker = fake_docker()
+    monkeypatch.setattr(docker_deployment, "get_container_on_port", lambda port: running)
+    if allowed:
+        assert docker_deployment.run_docker_compose(str(tmp_path), "My_Shop")
+        assert {kwargs["env"]["COMPOSE_PROJECT_NAME"] for args, kwargs in docker.commands
+                if args[0] == "docker-compose"} == {"besser-deploy-my_shop"}
+    else:
+        with pytest.raises(ValueError, match="port 8000"):
+            docker_deployment.run_docker_compose(str(tmp_path), "My_Shop")
 
 
 def test_compose_failure_answers_502_without_internals(client, route_settings, fake_docker, stub_django, caplog):

@@ -40,7 +40,13 @@ from typing import Any, Callable, Literal, NamedTuple
 from uuid import uuid4
 
 from besser.BUML.metamodel.structural import DomainModel
+from besser.generators.agents.agent_personalization import (
+    _resolve_openai_api_key,
+    personalization_uses_llm,
+    without_llm_personalization,
+)
 from besser.generators.registry import GENERATORS, GeneratorSpec
+from besser.llm.environment_key import EnvironmentKeyRefused
 from besser.utilities.provenance import get_besser_version
 # The canonical set, shared with get_tools_for() so the advertised list and the
 # dispatch gate can never disagree about which tools are shell tools.
@@ -71,18 +77,19 @@ from besser.spec_driven_agent.execution.sandbox import (
 from besser.spec_driven_agent.execution.shell_session import ShellSession
 from besser.utilities.workspace_fs import (
     copytree_plain, is_link, makedirs_plain, open_plain, open_plain_write, remove_plain, walk_plain,
-    write_atomic_plain, write_atomic_plain_bytes,
+    write_atomic_plain_bytes,
 )
+from besser.utilities.three_way_merge import lf, with_endings_of
 from besser.spec_driven_agent.repair.dependency_pins import pin_requirements_file
 from besser.spec_driven_agent.agent.edit_apply import (
+    LITERAL_DOTS_HINT,
     TYPOGRAPHIC_TRANSLATION,
     _OMISSION_PHRASES,
     _strip_line_numbers,
+    added_elision,
     anchored_occurrences,
     apply_edit,
     describe_escape_mismatch,
-    elided_lines,
-    find_elision,
     find_similar_lines,
     gutter_line,
     locate_anchored_span,
@@ -107,14 +114,16 @@ from besser.spec_driven_agent.run_report import RECIPE_FILENAME
 from besser.spec_driven_agent.state.agent_trace import TRACE_DIRNAME, record_generated_files
 from besser.spec_driven_agent.state.checkpoint import CHECKPOINT_FILENAME
 from besser.spec_driven_agent.state.generator_output import store_written_files
+from besser.spec_driven_agent.state.project_files import walk_project
 from besser.spec_driven_agent.state.trace_model import generator_output_record
 from besser.spec_driven_agent.validation import frontend_source
+from besser.spec_driven_agent.validation.app_environment import import_error, retried
 from besser.spec_driven_agent.validation.frontend_resolution import _strip_comments
 
 logger = logging.getLogger(__name__)
 
 # Every tool's input schema by name, built once. Arguments are checked against
-# it before dispatch (see _normalize_arguments), so an omitted or wrong-typed
+# it before dispatch (see normalize_arguments), so an omitted or wrong-typed
 # field is a clear tool error rather than a raw exception from the handler.
 _INPUT_SCHEMAS = {
     tool["name"]: tool["input_schema"] for tool in get_all_tools_including_generators()
@@ -275,7 +284,7 @@ def _requests_text_error(requests) -> str | None:
     return None
 
 
-def _normalize_arguments(
+def normalize_arguments(
     schema: dict, arguments: dict, *, required_override: set[str] | None = None
 ) -> tuple[dict, list[str]]:
     """Arguments checked against the top-level properties of ``schema``.
@@ -569,7 +578,7 @@ _RUNTIME_NOT_INSTALLED_PATTERNS: tuple[str, ...] = (
 # missing data file, requirements.txt or package.json produces. Only the
 # exec-failure form names an absent binary.
 _EXEC_ENOENT_RE = re.compile(
-    r"^\s*exec(?:ve)?:.*no such file or directory", re.IGNORECASE | re.MULTILINE,
+    r"^[^\S\n]*exec(?:ve)?:.*no such file or directory", re.IGNORECASE | re.MULTILINE,
 )
 # dash (the worker image's /bin/sh) says "/bin/sh: 1: ruby: not found".
 _DASH_NOT_FOUND_RE = re.compile(r"^(?:/bin/)?sh: \d+: [^:\n]+: not found\s*$", re.MULTILINE)
@@ -640,7 +649,7 @@ def ends_shell_session(method):
 
 
 
-_DEF_HEADER_RE = re.compile(r"^\s*(?:async\s+)?(def|class)\s+(\w+)", re.MULTILINE)
+_DEF_HEADER_RE = re.compile(r"^[^\S\n]*(?:async\s+)?(def|class)\s+(\w+)", re.MULTILINE)
 
 # Recovery for an anchor the file does not hold. Never "use write_file": that
 # wording turns targeted edits into whole-file rewrites of scaffold code
@@ -654,9 +663,9 @@ _ANCHOR_ADVICE = (
 
 
 _IMPORT_BREAK_ADVICE = (
-    "Do not resend it unchanged. Either define the missing name in this same "
-    "file before the code that uses it, or call read_file on the file to see "
-    "the name it actually exports and use that spelling."
+    "Do not resend it unchanged. Fix what the reason names. For a missing name, "
+    "define it in this same file before the code that uses it, or call read_file "
+    "on the file to see the name it actually exports and use that spelling."
 )
 
 
@@ -667,7 +676,7 @@ def _missing_definition(old_text: str, content: str) -> str:
     if not match:
         return ""
     keyword, name = match.groups()
-    if re.search(rf"^\s*(?:async\s+)?{keyword}\s+{re.escape(name)}\b", content, re.MULTILINE):
+    if re.search(rf"^[^\S\n]*(?:async\s+)?{keyword}\s+{re.escape(name)}\b", content, re.MULTILINE):
         return ""
     return f"There is no `{keyword} {name}` in this file. "
 
@@ -914,9 +923,10 @@ def _rewrite_loss(rel_path: str, before: str, after: str) -> str:
         for what, count in old.counts.items():
             if new.counts[what] < count:
                 return f"this rewrite has {new.counts[what]} {what} where the file has {count}"
-    elision = find_elision(after)
-    if elision and elision[1].strip() not in elided_lines(before):
-        return f"this rewrite abbreviates code at line {elision[0]} ({elision[1].strip()[:80]})"
+    elision = added_elision(after, before, rel_path)
+    if elision:
+        return (f"this rewrite abbreviates code at line {elision[0]} ({elision[1].strip()[:80]}; "
+                "for a text that really ends in dots, write the character '\u2026')")
     placeholder = _placeholder_standing_in(before, after)
     if placeholder:
         return placeholder
@@ -953,6 +963,7 @@ def _new_syntax_error(rel_path: str, before: str, after: str) -> tuple[str, int]
 # edits it often; a rollback catches that, but wastes the whole attempt.
 _STRUCTURAL_MODULES = ("sql_alchemy.py", "pydantic_classes.py")
 _IMPORT_SMOKE_TIMEOUT = 20
+_IMPORT_REASON_CHARS = 600
 # Not copied into the import probe's scratch copy: nothing a module import reads.
 _IMPORT_PROBE_SKIP = ("node_modules", "__pycache__", ".git", "venv", ".venv", ".besser_*", "*.db")
 # A file an edit tool creates: what open() gives under the usual 022 umask, so
@@ -961,7 +972,10 @@ _NEW_FILE_MODE = 0o644
 
 
 def _commit_source(path: str, text: str, workspace: str) -> None:
-    """Replace ``path`` with ``text`` in one rename, ``\\n`` line endings.
+    """Replace ``path`` with ``text`` in one rename.
+
+    An existing file keeps its line endings: written with others, a user's file
+    shows every line as changed after an edit of one.
 
     A reader sees the old file or the new one, never a prefix; a failure on
     the way (disk full, the worker killed) leaves the old file whole. An
@@ -976,10 +990,22 @@ def _commit_source(path: str, text: str, workspace: str) -> None:
     if info is not None and not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
         raise PermissionError(f"not a regular file: {path}")
     mode = stat.S_IMODE(info.st_mode) if info is not None and stat.S_ISREG(info.st_mode) else _NEW_FILE_MODE
-    # newline="\n": the default translates "\n" to os.linesep, which on a
-    # Windows host re-encodes the whole file as CRLF - and the React
-    # generator copies some templates verbatim out of a CRLF checkout.
-    write_atomic_plain(path, text, root=workspace, newline="\n", mode=mode)
+    content = text.encode("utf-8")
+    if info is not None and stat.S_ISREG(info.st_mode):
+        with open_plain(path, "rb", root=workspace) as handle:
+            content = with_endings_of(handle.read(), lf(content))
+    write_atomic_plain_bytes(path, content, root=workspace, mode=mode)
+
+
+def _names_a_package(error: str, workspace: str) -> bool:
+    """The module an import lacks is a package, a database driver say: the server need not have it, the app does."""
+    from besser.spec_driven_agent.validation.python_imports import (
+        _EXTERNAL_IMPORT_ROOTS, _declared_dependency_roots, _is_declared,
+    )
+
+    missing = re.match(r"ModuleNotFoundError: No module named '(\w+)", error)
+    return bool(missing) and (missing[1] in _EXTERNAL_IMPORT_ROOTS
+                              or _is_declared(missing[1], _declared_dependency_roots(workspace), whole_name=True))
 
 
 def _breaks_module_import(path: str, before: str, after: str,
@@ -1000,11 +1026,21 @@ def _breaks_module_import(path: str, before: str, after: str,
     if name not in _STRUCTURAL_MODULES:
         return None
     folder = os.path.dirname(path) or "."
-    probe = (f"import {name[:-3]}\n"
+    # The reason on one line: an error's own last line can be only a web address (Pydantic).
+    probe = ("import sys, traceback\n"
              "try:\n"
-             "    from sqlalchemy.orm import configure_mappers; configure_mappers()\n"
-             "except ImportError:\n"
-             "    pass\n")
+             f"    import {name[:-3]}\n"
+             "    try:\n"
+             "        from sqlalchemy.orm import configure_mappers; configure_mappers()\n"
+             "    except ImportError:\n"
+             "        pass\n"
+             "except NameError:\n"
+             "    raise\n"  # one line, and before Python 3.12 only the interpreter adds the spelling it suggests
+             "except Exception as error:\n"
+             "    text = ''.join(traceback.TracebackException.from_exception(error).format_exception_only())\n"
+             "    if isinstance(error, SyntaxError):\n"
+             "        text = f'{type(error).__name__}: {error}'\n"
+             f"    sys.exit(' '.join(text.split())[:{_IMPORT_REASON_CHARS}])\n")
     try:
         work = tempfile.mkdtemp(prefix="besser_import_probe_")
     except OSError as exc:  # e.g. the system temp folder is full; the workspace may not be
@@ -1012,19 +1048,23 @@ def _breaks_module_import(path: str, before: str, after: str,
         return None
     scratch = os.path.join(work, "app")
 
-    def imports(source: str) -> tuple[bool, str]:
+    def imports(source: str) -> tuple[bool | None, str]:
+        """Whether it imports, with the reason; ``None`` when this server cannot tell."""
         try:
             # Through open_plain_write: the probed code ran with this folder
             # writable and may have left a link where the module was.
             with open_plain_write(os.path.join(scratch, name), "w", root=work,
                                   encoding="utf-8", newline="\n") as handle:
                 handle.write(source)
-            result = run_confined(
+            result, why = retried(lambda env: run_confined(
                 [sys.executable, "-c", probe], workspace=workspace or folder, writable=[work],
-                cwd=scratch, timeout=_IMPORT_SMOKE_TIMEOUT, env=_safe_subprocess_env(),
-            )
-            return result.returncode == 0, (result.stderr or "").strip().splitlines()[-1:] and \
-                (result.stderr or "").strip().splitlines()[-1] or ""
+                cwd=scratch, timeout=_IMPORT_SMOKE_TIMEOUT, env=env,
+            ), scratch, _safe_subprocess_env(), import_error)
+            reason = "".join((result.stderr or "").strip().splitlines()[-1:])
+            if why or _names_a_package(reason, workspace or folder):
+                logger.warning("write-time import check of %s skipped: %s", name, why or reason)
+                return None, ""
+            return result.returncode == 0, reason
         except SandboxUnavailable as exc:
             logger.warning("write-time import check skipped, sandbox unavailable: %s", exc)
             return True, ""
@@ -1052,7 +1092,7 @@ def _breaks_module_import(path: str, before: str, after: str,
         except Exception:
             repaired = after
         now_ok, reason = imports(repaired)
-        return None if now_ok else (reason or "the module no longer imports")
+        return (reason or "the module no longer imports") if now_ok is False else None
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -1162,6 +1202,7 @@ class ToolExecutor:
         gui_model: Optional GUI model.
         agent_model: Optional agent model.
         agent_config: Optional agent config dict.
+        openai_api_key: The run's own OpenAI key, if it has one: personalizes the agent of a web app.
         app_name: The project's name, given to the generators that show one (web app, React).
     """
 
@@ -1172,6 +1213,7 @@ class ToolExecutor:
         gui_model: Any = None,
         agent_model: Any = None,
         agent_config: dict | None = None,
+        openai_api_key: str | None = None,
         quantum_circuit: Any = None,
         object_model: Any = None,
         bpmn_model: Any = None,
@@ -1182,6 +1224,7 @@ class ToolExecutor:
     ):
         self.workspace = _normalize_path_for_comparison(os.path.realpath(workspace))
         self.app_name = app_name
+        self.readme = False  # packaging writes one for the whole output (ensure_run_instructions)
         self.allow_shell = allow_shell
         # The run's one shell: exported env and background processes carry
         # over between run_command calls; each command starts in the root. No process until first use.
@@ -1194,6 +1237,7 @@ class ToolExecutor:
         self.gui_model = gui_model
         self.agent_model = agent_model
         self.agent_config = agent_config
+        self._openai_api_key = openai_api_key
         self.quantum_circuit = quantum_circuit
         self.object_model = object_model
         self.bpmn_model = bpmn_model
@@ -1252,9 +1296,10 @@ class ToolExecutor:
         self._known_paths: set[str] = set()
         # The stricter bar write_file needs to rewrite an existing file: every
         # line displayed (possibly over several windows), inlined or written in
-        # full. A partial read or a one-line modify is not enough.
-        self._fully_seen: set[str] = set()
-        # Files seen whole whose last whole copy eviction removed from the conversation.
+        # full. A partial read or a one-line modify is not enough. With the digest
+        # of what was seen: a command may have changed the file since.
+        self._fully_seen: dict[str, str] = {}
+        # Files seen whole whose last whole copy is no longer in the conversation.
         self._evicted_views: set[str] = set()
         self._read_coverage: dict[str, tuple[str, set[int]]] = {}
         # Finding replacement text in a file is not proof that an edit happened.
@@ -1276,6 +1321,8 @@ class ToolExecutor:
         self.app_validator = None  # supplied by the orchestrator; no arbitrary command input
         self.requirement_citer = None  # validate_app citations; supplied by the orchestrator
         self.api_tester = None
+        # Adds a component of BESSER's library to the generated frontend; supplied by the orchestrator.
+        self.component_adder: Callable[[str], dict] | None = None
         # The hash of the current source, supplied by the orchestrator, and the hashes a passing
         # validate_app or test_api ran on: what credits an item closed on the model's word.
         self.source_revision = None
@@ -1363,18 +1410,22 @@ class ToolExecutor:
         for path in map(self._rel_key, paths):
             if path in self._fully_seen:
                 self._evicted_views.add(path)
-            self._fully_seen.discard(path)
+            self._fully_seen.pop(path, None)
             self._read_coverage.pop(path, None)
+
+    def keep_full_views(self, shown=()) -> None:
+        """The conversation was replaced and shows only the files ``shown`` whole."""
+        kept = set(map(self._rel_key, shown))
+        self.forget_full_views([path for path in {*self._fully_seen, *self._read_coverage} if path not in kept])
 
     def close(self) -> None:
         """End the run's shell session; every process it holds is killed."""
         self._shell.close()
 
-    def stop_shell_processes(self) -> None:
-        """Before a harness validation sweep: nothing the model left running
-        (a dev server writing build output, a watcher) may overlap the checks."""
-        self._shell.stop_processes("the shell session was ended before the harness "
-                                   "re-checked the workspace")
+    def stop_shell_processes(self, before: str = "the harness re-checked the workspace") -> None:
+        """Before a harness validation sweep or a generator: nothing the model left running
+        (a dev server writing build output, a watcher) may overlap it."""
+        self._shell.stop_processes(f"the shell session was ended before {before}")
 
     def enable_modify_guard(self) -> None:
         """Turn on the edit-first guardrail (modify runs only)."""
@@ -1415,7 +1466,7 @@ class ToolExecutor:
         if not rivals or not rel_path.endswith(".py"):
             return None
         for rival in rivals:
-            if re.search(rf"^\s*(?:from|import)\s+{rival}\b", content, re.MULTILINE):
+            if re.search(rf"^[^\S\n]*(?:from|import)\s+{rival}\b", content, re.MULTILINE):
                 return (
                     f"FRAMEWORK SWITCH: this file imports {rival}, but the "
                     f"scaffold is {family} — a HARD constraint violation. "
@@ -1458,6 +1509,8 @@ class ToolExecutor:
                      **({"planning_notes": planning_notes} if planning_notes else {}),
                      **({"_action_contract": list(action)} if action else {}),
                      **({"unchecked": True} if isinstance(t, dict) and t.get("unchecked") is True else {}),
+                     # What a planned step delivers: the judge confirms the step through them.
+                     **({"requirements": list(t["requirements"])} if isinstance(t, dict) and t.get("requirements") else {}),
                      "blocked": False}
                 )
 
@@ -1591,7 +1644,7 @@ class ToolExecutor:
              **({"has_verifier": True} if t.get("verify") else {}),
              "blocked": bool(t.get("blocked")),
              "verification": t.get("verification", "unverified"),
-             **{key: t[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "check_credit", "added") if key in t}}
+             **{key: t[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "check_credit", "added", "requirements") if key in t}}
             for t in self._tasks
         ]
 
@@ -1628,17 +1681,26 @@ class ToolExecutor:
                 "blocked": item.get("blocked") is True,
                 "verification": item.get("verification", "unverified"),
                 "files": task_paths(text),
-                **{key: item[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "check_credit", "added") if key in item},
+                **{key: item[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "check_credit", "added", "requirements") if key in item},
             })
         self._tasks = restored
 
     def evidence_snapshot(self) -> dict:
-        """The paths the model has seen this run, for a checkpoint."""
-        return {"known_paths": sorted(self._known_paths)}
+        """The paths the model has seen this run, for a checkpoint; those seen whole with their digest."""
+        return {"known_paths": sorted(self._known_paths),
+                "full_views": dict(sorted(self._fully_seen.items())),
+                "evicted_views": sorted(self._evicted_views)}
 
     def restore_evidence(self, snapshot: dict) -> None:
-        """Restore :meth:`evidence_snapshot`."""
+        """Restore :meth:`evidence_snapshot`. A file changed since then is no longer seen whole."""
         self._known_paths.update(p for p in snapshot.get("known_paths") or [] if isinstance(p, str))
+        self._evicted_views.update(p for p in snapshot.get("evicted_views") or [] if isinstance(p, str))
+        full_views = snapshot.get("full_views")
+        for path, digest in (full_views if isinstance(full_views, dict) else {}).items():
+            if digest and digest == self._named_file_digest(path):
+                self._fully_seen[path] = digest
+            else:
+                self._evicted_views.add(path)
 
     def open_tasks(self) -> list[dict]:
         """Checklist items still to do.
@@ -2278,7 +2340,7 @@ class ToolExecutor:
         if tool_name == "modify_file" and arguments.get("edits") is None:
             # Keep single-edit null-rejection behavior when edits[] is absent.
             required_override = {"path", "old_text", "new_text"}
-        arguments, problems = _normalize_arguments(
+        arguments, problems = normalize_arguments(
             schema, arguments, required_override=required_override,
         )
         if problems:
@@ -2351,12 +2413,15 @@ class ToolExecutor:
         if (tool_name not in ("write_file", "modify_file", "replace_file_lines")
                 or os.path.basename(rel_path) != "requirements.txt" or self._result_status(result) != "ok"):
             return
+        in_view = self._fully_seen.get(rel_path) == self._named_file_digest(rel_path)
         try:
             pinned = pin_requirements_file(self._safe_path(rel_path), self.workspace)
         except OSError:
             logger.warning("dependency pin failed for %s", rel_path, exc_info=True)
             return
         if pinned:
+            if in_view:
+                self._fully_seen[rel_path] = self._named_file_digest(rel_path)
             result["pinned"] = pinned
             result["pinned_note"] = (
                 "The file was pinned after your write, so it now differs from what you sent. "
@@ -2456,8 +2521,7 @@ class ToolExecutor:
         from besser.spec_driven_agent.agent.prompt_builder import _SNAPSHOT_SKIP_DIRS
 
         files = []
-        for root, dirs, filenames in walk_plain(directory):
-            dirs[:] = [d for d in dirs if d not in _SNAPSHOT_SKIP_DIRS]
+        for root, dirs, filenames in walk_project(directory, _SNAPSHOT_SKIP_DIRS, self.workspace, written_only=True):
             venvs = [d for d in dirs if os.path.isfile(os.path.join(root, d, "pyvenv.cfg"))]
             if venvs:
                 dirs[:] = [d for d in dirs if d not in venvs]
@@ -2591,8 +2655,8 @@ class ToolExecutor:
             "(helpers). "
             "To add auth: create a NEW auth.py file, then use modify_file to add "
             "Depends(get_current_user) to the endpoints in the relevant routers/<Class>.py. "
-            "To add pagination: use modify_file to add skip/limit parameters to the GET list "
-            "endpoints in routers/<Class>.py. "
+            "Pages, sorting and filters exist: GET /<class>/paginated/ takes skip, limit (1 to 1000), "
+            "sort=name,-other and a parameter per attribute; api_contract.json lists them. "
             "To add a new endpoint: add it to the appropriate routers/<Class>.py (use @router), "
             "or create a new router file and register it with include_router() in main_api.py. "
             "A str column is Text, which MySQL, SQL Server and Oracle cannot index: change it to "
@@ -2601,7 +2665,7 @@ class ToolExecutor:
         ),
         "generate_django": (
             "To add DRF: create a NEW serializers.py and viewsets.py, then modify urls.py to add router. "
-            "To customize admin: use modify_file on admin.py to add list_display etc."
+            "To customize the admin: use modify_file on the ModelAdmin classes in admin.py."
         ),
     }
 
@@ -2619,6 +2683,48 @@ class ToolExecutor:
                     f"{tool.name} requires {described} but this project does not include one. "
                     "Skip this tool and use write_file / run_command instead."
                 )}
+        kwargs = self._generator_arguments(tool, args)
+        try:
+            generator_class = spec.load_class()
+        except ImportError as exc:
+            return self._missing_library(tool.name, exc)
+        # A generator writes, and Django's runs code, in the worker: only files nothing else is changing.
+        self.stop_shell_processes(f"{tool.name} wrote its files")
+        refusal = self._generator_folder_refusal(tool.output_dir)
+        if refusal:
+            logger.warning("%s refused: %s", tool.name, refusal)
+            return {"error": f"{tool.name} refused: {refusal} A generator writes only into a real folder "
+                             "inside the workspace. Remove the link (run_command) and call the tool again."}
+        note = None
+        try:
+            try:
+                out, generator = self._generate(tool, generator_class, kwargs)
+            except Exception as exc:
+                if not personalization_uses_llm(kwargs.get("agent_config")):
+                    raise
+                # An extra must not cost the app: once more, with the agent as it was modeled.
+                logger.warning("%s failed with the agent's AI personalization (%s); running it without",
+                               tool.name, type(exc).__name__)
+                if isinstance(exc, EnvironmentKeyRefused):
+                    reason = str(exc)
+                elif _resolve_openai_api_key(kwargs["agent_config"]) is None:
+                    reason = "no OpenAI key is available. Start the run with your own OpenAI key to include it."
+                else:
+                    reason = "OpenAI gave no usable answer."  # not the error's text: it can quote the key
+                kwargs["agent_config"] = without_llm_personalization(kwargs["agent_config"])
+                out, generator = self._generate(tool, generator_class, kwargs)
+                note = "The agent was generated without its AI personalization: " + reason
+        except ImportError as exc:
+            return self._missing_library(tool.name, exc)
+        result = {"status": "ok", "files": self._track_generated_files(out, tool.name, generator)}
+        if note:
+            result["note"] = note
+        if tool.name in self._MODIFICATION_GUIDES:
+            result["guide"] = self._MODIFICATION_GUIDES[tool.name]
+        return result
+
+    def _generator_arguments(self, tool, args: dict) -> dict:
+        """The constructor's arguments: the model, what the generator takes from the run, and the options."""
         model_kind = "domain" if "domain" in tool.requires else next(iter(tool.requires))
         kwargs = {"model": getattr(self, _GENERATOR_MODELS[model_kind][0]), **self._generator_inputs(tool)}
         for name, schema in tool.parameters.items():
@@ -2626,30 +2732,33 @@ class ToolExecutor:
                 kwargs[name] = args[name]
             elif "default" in schema:
                 kwargs[name] = copy.deepcopy(schema["default"])
+        return kwargs
+
+    def options_refusal(self, tool_name: str, options: dict) -> str | None:
+        """Why the generator of ``tool_name`` does not take ``options`` for the run's models, or None when it does.
+        Its constructor says so: nothing is generated."""
+        spec = next(spec for spec in GENERATORS if spec.agent_tool is not None and spec.agent_tool.name == tool_name)
         try:
-            generator_class = spec.load_class()
-        except ImportError as exc:
-            return self._missing_library(tool.name, exc)
-        refusal = self._generator_folder_refusal(tool.output_dir)
-        if refusal:
-            logger.warning("%s refused: %s", tool.name, refusal)
-            return {"error": f"{tool.name} refused: {refusal} A generator writes only into a real folder "
-                             "inside the workspace. Remove the link (run_command) and call the tool again."}
+            with tempfile.TemporaryDirectory(prefix="besser_llm_regen_") as folder:
+                spec.load_class()(output_dir=folder, **self._generator_arguments(spec.agent_tool, options))
+        except ImportError:
+            return None  # the generator call says which library is missing
+        except Exception as exc:
+            return str(exc)
+        return None
+
+    def _generate(self, tool, generator_class, kwargs: dict) -> tuple[str, Any]:
+        """Run the generator into its folder; one that raises leaves the folder as it was."""
         created = not os.path.isdir(os.path.join(self.workspace, tool.output_dir))
         out = self._gen_dir(tool.output_dir)
         kept = {} if created else self._folder_bytes(out)
         try:
             generator = generator_class(output_dir=out, **kwargs)
             generator.generate()
-        except BaseException as exc:
+        except BaseException:
             self._undo_generation(out, created, kept)
-            if isinstance(exc, ImportError):
-                return self._missing_library(tool.name, exc)
             raise
-        result = {"status": "ok", "files": self._track_generated_files(out, tool.name, generator)}
-        if tool.name in self._MODIFICATION_GUIDES:
-            result["guide"] = self._MODIFICATION_GUIDES[tool.name]
-        return result
+        return out, generator
 
     def _generator_folder_refusal(self, name: str) -> str | None:
         """Why no generator may write into the workspace folder ``name``, or None when it may.
@@ -2719,6 +2828,9 @@ class ToolExecutor:
                 logger.warning("%s: agent %s left out, no screen uses it", tool.name, self.agent_model.name)
             inputs["agent_model"] = self.agent_model if ships_agent else None
             inputs["agent_config"] = self.agent_config if ships_agent else None
+            if self._openai_api_key and personalization_uses_llm(inputs["agent_config"]):
+                # In a copy, so that no record of the run's config holds the key.
+                inputs["agent_config"] = {**inputs["agent_config"], "openai_api_key": self._openai_api_key}
         return inputs
 
     @staticmethod
@@ -3066,7 +3178,7 @@ class ToolExecutor:
             seen.update(range(start, end))
         self._read_coverage[known] = (digest, seen)
         if len(seen) >= total_lines:
-            self._fully_seen.add(known)
+            self._fully_seen[known] = digest
 
         # Include metadata so the LLM knows about pagination
         if offset > 0 or limit is not None:
@@ -3265,9 +3377,10 @@ class ToolExecutor:
         stray = stray_gutter_line(replacement, before, old)
         if stray:
             return _gutter_refusal("new_text", stray)
-        elision = find_elision(replacement)
-        if elision and elision[1].strip() not in elided_lines(old):
-            return {"error": "new_text abbreviates the code. Write every replacement line in full; no '...' placeholders.",
+        elision = added_elision(replacement, old, args["path"])
+        if elision:
+            return {"error": f"new_text abbreviates the code at line {elision[0]}: {elision[1].strip()!r}. Write every "
+                             f"replacement line in full; no '...' placeholders. {LITERAL_DOTS_HINT}",
                     "rejection_kind": "elision"}
         # Preserve the boundary to the next line, not the caller's indentation.
         if replacement and not replacement.endswith("\n") and old.endswith("\n"):
@@ -3301,6 +3414,7 @@ class ToolExecutor:
                     "would_write": "PROPOSED ONLY - NOT APPLIED:\n" + _changed_region(before, after)}
         after, auto_imports = self._repair_imports(args["path"], after)
         _commit_source(path, after, self.workspace)
+        self._note_edited_view(args["path"], before)
         self._note_task_write(args["path"])
         result = {"status": "modified", "path": args["path"], "replacements": 1,
                   "matched_by": "read_bound_range", "snippet": _changed_region(before, after)}
@@ -3420,6 +3534,12 @@ class ToolExecutor:
         if os.path.isfile(path):
             with open_plain(path, "r", root=self.workspace, encoding="utf-8", errors="ignore") as f:
                 before = f.read()
+            if self._content_digest(before) != self._fully_seen[rel_path.strip()]:
+                return {"error": (
+                    f"{args['path']} changed after you last saw it, by a command or a generator: a full "
+                    "rewrite would drop that change. Read it again with read_file before rewriting it, "
+                    "or edit it with modify_file."
+                )}
             refusal = self._rewrite_refusal(rel_path, path, before, args["content"])
             if refusal:
                 return refusal
@@ -3465,9 +3585,15 @@ class ToolExecutor:
         if auto_imports:
             result["auto_imports"] = auto_imports
         self._known_paths.add(args["path"].replace("\\", "/").strip())
-        self._fully_seen.add(args["path"].replace("\\", "/").strip())
+        self._fully_seen[args["path"].replace("\\", "/").strip()] = self._named_file_digest(rel_path)
         self._append_write_feedback(result, rel_path, args["content"])
         return result
+
+    def _note_edited_view(self, rel_path: str, before: str) -> None:
+        """A file seen whole stays so through the model's own edit of ``before``: the result shows the change."""
+        path = rel_path.replace("\\", "/").strip()
+        if self._fully_seen.get(path) == self._content_digest(before):
+            self._fully_seen[path] = self._named_file_digest(path)
 
     def _rewrite_refusal(self, rel_path: str, path: str, before: str, after: str) -> dict | None:
         """The rewrite rule: ``after`` must keep the code of a file this run did not
@@ -3495,8 +3621,9 @@ class ToolExecutor:
     def mark_known(self, paths) -> None:
         """Record files whose contents the model was shown (scaffold snapshot)."""
         for p in paths:
-            self._known_paths.add(str(p).replace("\\", "/").strip())
-            self._fully_seen.add(str(p).replace("\\", "/").strip())
+            path = str(p).replace("\\", "/").strip()
+            self._known_paths.add(path)
+            self._fully_seen[path] = self._named_file_digest(path)
 
     # Three is the figure Cline (consecutiveMistakeCount) and Roo
     # (DEFAULT_CONSECUTIVE_MISTAKE_LIMIT) both settled on.
@@ -3602,7 +3729,7 @@ class ToolExecutor:
             "that. "
             if rel_path.strip() not in self._known_paths else ""
         )
-        elision = find_elision(old_text)
+        elision = added_elision(old_text, content, rel_path)
         retained_anchor = any(
             locate_chunk(content[lo:hi], old_text)
             for lo, hi in completed
@@ -3763,6 +3890,7 @@ class ToolExecutor:
         _commit_source(path, new_content, self.workspace)
         digest = self._content_digest(new_content)
         self._edit_receipts[receipt_key] = digest
+        self._note_edited_view(rel_path, content)
         self._note_task_write(args_path)
         self._failed_modifies.pop(rel_path, None)
         self._last_missed_old_text.pop(rel_path, None)
@@ -3883,15 +4011,15 @@ class ToolExecutor:
                     "failed_hunk": hunk_idx,
                     "total_hunks": total_hunks,
                 }
-            new_elision = find_elision(new_text)
-            if new_elision and new_elision[1].strip() not in elided_lines(old_text):
+            new_elision = added_elision(new_text, old_text, rel_path)
+            if new_elision:
                 line_no, line = new_elision
                 self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
                 self._note_rejection(rel_path, rej_old, "")
                 return {
                     "error": hunk_prefix + (
                         f"new_text abbreviates the code at line {line_no}: {line.strip()!r}. "
-                        "Write out every line in full."
+                        f"Write out every line in full. {LITERAL_DOTS_HINT}"
                     ),
                     "failed_hunk": hunk_idx,
                     "total_hunks": total_hunks,
@@ -4101,8 +4229,8 @@ class ToolExecutor:
                     "new_text = the changed lines."
                 ),
             }
-        new_elision = find_elision(new_text)
-        if new_elision and new_elision[1].strip() not in elided_lines(old_text):
+        new_elision = added_elision(new_text, old_text, rel_path)
+        if new_elision:
             line_no, line = new_elision
             self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
             self._note_rejection(rel_path, old_text, new_text)
@@ -4110,7 +4238,7 @@ class ToolExecutor:
                 "error": (
                     f"new_text abbreviates the code at line {line_no}: {line.strip()!r}. "
                     "new_text must be the complete literal text to write - an editor "
-                    "cannot expand \"...\". Write out every line in full."
+                    f"cannot expand \"...\". Write out every line in full. {LITERAL_DOTS_HINT}"
                 ),
             }
         stray = stray_gutter_line(new_text, content, old_text)
@@ -4301,8 +4429,7 @@ class ToolExecutor:
                 yield single_file, rel_path
                 return
 
-            for root, dirs, filenames in walk_plain(walk_root):
-                dirs[:] = [name for name in dirs if name not in _UNSEARCHED_DIRS]
+            for root, dirs, filenames in walk_project(walk_root, _UNSEARCHED_DIRS, self.workspace, written_only=True):
                 dirs.sort(key=lambda name: name == COMMAND_OUTPUT_DIR)
                 for fname in filenames:
                     if not fnmatch.fnmatch(fname, file_glob):
@@ -4762,6 +4889,11 @@ class ToolExecutor:
                 {"id": t["id"], "label": _task_label(t["text"])} for t in self.open_tasks()]}
         return result
 
+    def _add_component(self, args: dict) -> dict:
+        if self.component_adder is None:
+            return {"error": "This run has no generated frontend to add a component to; write it yourself."}
+        return self.component_adder(str(args.get("name") or "").strip())
+
     def _test_api(self, args: dict) -> dict:
         if self.api_tester is None:
             return {"error": "API workflow verification is unavailable; do not claim workflows were tested."}
@@ -4842,6 +4974,8 @@ class ToolExecutor:
         "delete_file": _delete_file,
         # Model
         "read_model": _read_model,
+        # The generated frontend
+        "add_component": _add_component,
         # Execution
         "run_command": _run_command,
         # Validation

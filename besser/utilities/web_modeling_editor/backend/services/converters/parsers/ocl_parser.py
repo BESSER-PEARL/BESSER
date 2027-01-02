@@ -31,7 +31,9 @@ from typing import Optional
 
 from besser.BUML.metamodel.structural import Class, DomainModel, Method
 from besser.BUML.metamodel.ocl.ocl import OCLConstraint
-from besser.BUML.notations.ocl.api import parse_ocl
+from besser.BUML.notations.ocl.api import (
+    blank_comments, likely_slips, parse_ocl, split_invariants, with_comment_lines_above,
+)
 from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
 
 
@@ -48,12 +50,12 @@ class UnknownClassError(ValueError):
 
 # Match the routing prefix of an OCL constraint:
 #   context X inv [name]:
-#   context X::method(params) pre|post:
+#   context X::method(params) [: type] pre|post [name]:
 # The method-signature segment is optional (only present for pre/post).
-# The constraint name is optional; only invariants accept one in BOCL.
+# The constraint name is optional.
 _HEADER_RE = re.compile(
     r"\bcontext\s+(?P<class>\w+)"
-    r"(?:::(?P<method>\w+)\s*\([^)]*\))?"
+    r"(?:\s*::\s*(?P<method>\w+)\s*\([^)]*\)(?:\s*:\s*\w+)?)?"
     r"\s+(?P<kw>inv|pre|post)\b"
     r"(?:\s+(?P<name>\w+))?"
     r"\s*:",
@@ -146,15 +148,10 @@ def _typeref_name(t) -> str:
 def _extract_inline_description(block: str) -> tuple[str, str]:
     """Split an OCL block into ``(stripped_for_parser, description)``.
 
-    OCL's lexer skips ``--`` comments, but the upstream
-    :func:`besser.BUML.notations.ocl.api.parse_ocl` runs a *visitor*
-    over the parse tree and chokes on the trailing comment tokens. So
-    we hand the parser a comment-stripped copy while the canonical
-    text stored on ``constraint.expression`` (set in
-    :func:`process_ocl_constraints`) keeps the ``--`` verbatim — the
-    JSON↔BUML round-trip is bit-stable that way and a user's
-    ``context X inv: self.x > 0 -- must be positive`` survives
-    unchanged on every emit.
+    The rule is stored on one line, where a ``--`` comment ends the
+    rule. :func:`process_ocl_constraints` therefore writes the comments
+    after it, so ``context X inv: self.x > 0 -- must be positive``
+    survives unchanged on every JSON↔BUML round-trip.
 
     Returns:
         tuple[str, str]: ``(stripped_block, description_or_empty)``.
@@ -162,15 +159,49 @@ def _extract_inline_description(block: str) -> tuple[str, str]:
     description_parts: list[str] = []
     cleaned_lines: list[str] = []
     for raw_line in block.split('\n'):
-        # str.find + strip, not a regex: ``--\s*(.*?)\s*$`` backtracks
-        # polynomially on long runs of spaces (CodeQL py/polynomial-redos).
-        start = raw_line.find('--')
-        comment = raw_line[start + 2:].strip() if start != -1 else ''
+        code = blank_comments(raw_line).rstrip()
+        comment = raw_line[len(code):].strip().removeprefix('--').strip()
         if comment:
             description_parts.append(comment)
-            raw_line = raw_line[:start].rstrip()
+            raw_line = code
         cleaned_lines.append(raw_line)
     return '\n'.join(cleaned_lines), ' '.join(description_parts).strip()
+
+
+#: What OCL can define and B-UML does not take from it, with what to do instead.
+_UNSUPPORTED_KINDS = {
+    "def": "add a method to the class",
+    "init": "give the attribute a default value",
+    "derive": "mark the attribute as derived and compute it in a method",
+    "body": "add a method to the class",
+}
+
+
+def _is_word(token: str) -> bool:
+    return re.match(r"\w", token) is not None
+
+
+def _header_error(text: str) -> str:
+    """What to write instead of ``text``, which has no header this module reads."""
+    # Read by its words and signs: a pattern over the text with several optional spaces is slow on a long one.
+    tokens = [*re.findall(r"\w+|::|[^\w\s]", text), "", "", "", ""]
+    for index, token in enumerate(tokens[:-4]):
+        if token in _UNSUPPORTED_KINDS and ":" in tokens[index + 1:index + (3 if _is_word(tokens[index + 1]) else 2)]:
+            return f"'{token}' is not supported: {_UNSUPPORTED_KINDS[token]}"
+    if tokens[0] == "context" and _is_word(tokens[1]):
+        if tokens[2] == ":" and _is_word(tokens[3]):
+            return (f"A context has no variable: write 'context {tokens[3]} inv: ...' and use 'self' "
+                    f"instead of '{tokens[1]}'")
+        name = 1
+        while _is_word(tokens[name]) and tokens[name + 1] == "::":
+            name += 2
+        if name > 1 and _is_word(tokens[name]) and tokens[name + 1] == "inv":
+            return f"Write the class without its package: 'context {tokens[name]} inv: ...'"
+    if any(token == "inv" and after in ("'", '"') for token, after in zip(tokens, tokens[1:])):
+        return "The name of a rule is one word, without quotes: 'context Book inv pages_positive: self.pages > 0'"
+    return ("OCL text does not contain a recognisable 'context <Class> inv|pre|post' header; write for example "
+            "'context Book inv pages_positive: self.pages > 0' or "
+            "'context Book::reserve(days: int) pre: days > 0'")
 
 
 def parse_constraint_text(
@@ -183,9 +214,9 @@ def parse_constraint_text(
 
     * ``kind`` — ``"invariant"`` / ``"precondition"`` / ``"postcondition"``.
     * ``constraint`` — the parsed :class:`OCLConstraint`. If the OCL header
-      carried a name (only valid for invariants), it is set on
-      ``constraint.name``; otherwise ``constraint.name`` is left at the
-      ``"parsed"`` default for the caller to rename.
+      carried a name, it is set on ``constraint.name``; otherwise
+      ``constraint.name`` is left at the ``"parsed"`` default for the caller
+      to rename.
     * ``class_name`` — the context class name as written in the header.
     * ``method_name`` — for pre/post, the target method name; ``None`` for
       invariants.
@@ -196,19 +227,11 @@ def parse_constraint_text(
     """
     match = _HEADER_RE.search(text)
     if match is None:
-        raise ValueError(
-            "OCL text does not contain a recognisable "
-            "'context <Class> inv|pre|post' header"
-        )
+        raise ValueError(_header_error(text))
     class_name = match.group("class")
     method_name = match.group("method")
     kw = match.group("kw").lower()
-    # The BOCL grammar only attaches a constraint name to invariants
-    # (``context X inv name: ...``). The header regex is permissive and
-    # would also capture a name segment after ``pre``/``post``; ignore
-    # it there so we don't silently override the auto-generated method-
-    # contract name with whatever followed the keyword.
-    name = match.group("name") if kw == "inv" else None
+    name = match.group("name")
 
     kind = _KIND_FROM_KW[kw]
 
@@ -233,7 +256,6 @@ def parse_constraint_text(
     # once at parse time eliminates that whole reconstruction layer.
     constraint.expression = text
     if name:
-        # Only invariants carry a name in BOCL; preserve it verbatim.
         constraint.name = name
     return kind, constraint, class_name, method_name
 
@@ -250,9 +272,10 @@ def process_ocl_constraints(
     """Split a textarea blob on ``context`` boundaries and parse each block.
 
     The WME's OCL constraint element holds free text that may contain
-    several `context X (inv|pre|post) ...` blocks pasted together. Each is
-    parsed independently; failures are reported as warnings so one bad
-    block does not lose the rest of the document.
+    several `context X (inv|pre|post) ...` blocks pasted together, and one
+    block may hold several ``inv``. Each rule is parsed independently;
+    failures are reported as warnings so one bad block does not lose the
+    rest of the document.
 
     Natural-language explanations can be attached to a constraint by either
     passing ``default_description`` (applied to every constraint extracted
@@ -274,26 +297,28 @@ def process_ocl_constraints(
     routing: list[tuple[str, OCLConstraint, Optional[str], Optional[str]]] = []
     warnings: list[str] = []
 
-    blocks = re.split(r"(?i)(?=\bcontext\b)", ocl_text)
+    starts = [
+        with_comment_lines_above(ocl_text, match.start())
+        for match in re.finditer(r"(?i)\bcontext\b", blank_comments(ocl_text))
+    ]
+    # A text before the first header has no class: it is reported like any other block that cannot be read.
+    if blank_comments(ocl_text[:starts[0]] if starts else ocl_text).strip():
+        starts.insert(0, 0)
+    blocks = [
+        block for start, end in zip(starts, [*starts[1:], len(ocl_text)])
+        for block in split_invariants(ocl_text[start:end])
+    ]
     block_idx = 0
 
     for block in blocks:
         block = block.strip()
-        if not block or not block.lower().startswith("context"):
-            continue
-        # Extract inline ``--`` description per block before collapsing
-        # newlines: OCL comments terminate at end-of-line, so newlines
-        # must still be present when we scan for them. We feed the
-        # parser the comment-stripped form (``parse_ocl``'s visitor
-        # rejects trailing comment tokens) but keep the original block
-        # — comments included — as the canonical text on
-        # ``constraint.expression`` below, so JSON↔BUML round-trips are
-        # bit-stable.
+        # Before the newlines go: a ``--`` comment ends at its line. On one
+        # line it has to follow the rule, or it would comment the rule out.
         cleaned_block, inline_description = _extract_inline_description(block)
-        line_for_parse = cleaned_block.replace("\n", " ").strip()
-        line_canonical = block.replace("\n", " ").strip()
+        line_for_parse = blank_comments(cleaned_block).replace("\n", " ").strip()
+        line_canonical = f"{line_for_parse} -- {inline_description}" if inline_description else line_for_parse
         block_idx += 1
-        header = _HEADER_RE.search(block)
+        header = _HEADER_RE.search(blank_comments(block))
         details = {
             "block_index": block_idx,
             "expression": block,
@@ -338,10 +363,12 @@ def process_ocl_constraints(
                 base_method = method_name or class_name
                 constraint.name = f"{base_method}_{_KW_FROM_KIND[kind]}_{counter}_{block_idx}"
 
-        # ``parse_constraint_text`` set ``constraint.expression`` to the
-        # comment-stripped form it parsed; restore the original — with
-        # ``--`` comments intact — so the canonical text round-trips
-        # bit-stable through JSON↔BUML emit.
+        warnings.extend(
+            f"Warning: The rule '{constraint.name}' is kept, but generated code does not check it: {slip}"
+            for slip in likely_slips(line_for_parse, domain_model, constraint.context)
+        )
+
+        # ``parse_constraint_text`` stored the text it parsed, without comments.
         constraint.expression = line_canonical
 
         # If we synthesised an invariant name, splice it back into the

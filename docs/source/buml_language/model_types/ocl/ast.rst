@@ -94,6 +94,10 @@ Literals
     :class:`StringLiteralExpression`, :class:`DateLiteralExpression`) hold
     the parsed value on a ``value`` attribute. Booleans are coerced to
     Python ``bool`` by the wrapping visitor.
+    A negated number such as ``-40`` is a literal with a negative value; the
+    minus of any other expression (``-self.balance``) is an
+    :class:`OperationCallExpression` named ``unary_minus`` with the operation
+    ``-`` and one argument.
 
 The wrapping visitor
 --------------------

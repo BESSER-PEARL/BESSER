@@ -7,7 +7,7 @@ from besser.BUML.metamodel.gui import GUIModel
 from besser.BUML.metamodel.state_machine.state_machine import (
     Action, Event, Condition, StateMachine, State, Session, TransitionBuilder,
 )
-from besser.BUML.metamodel.structural import NamedElement
+from besser.BUML.metamodel.structural import Metadata, NamedElement
 
 
 class File:
@@ -2467,9 +2467,11 @@ class Agent(StateMachine):
 
     Args:
         name (str): the agent name
+        metadata (Metadata): Metadata information for the agent, such as its description (None as default).
 
     Attributes:
         name (str): Inherited from StateMachine, represents the name of the agent.
+        metadata (Metadata): Inherited from StateMachine, metadata information for the agent (None as default).
         visibility (str): Inherited from StateMachine, determines the kind of visibility of the agent (public as default).
         states (list[state_machine.State]): Inherited from StateMachine, the states of the agent
         properties (list[ConfigProperty]): Inherited from StateMachine, the configuration properties of the agent.
@@ -2484,8 +2486,8 @@ class Agent(StateMachine):
             :class:`GUIReplyAction` references one of these keys through its ``gui_id``.
     """
 
-    def __init__(self, name: str):
-        super().__init__(name)
+    def __init__(self, name: str, metadata: Metadata = None):
+        super().__init__(name, metadata=metadata)
         self.platforms: list[Platform] = []
         self.default_ic_config: IntentClassifierConfiguration = None
         self.intents: list[Intent] = []
@@ -3037,7 +3039,7 @@ class Agent(StateMachine):
                 if body is None or not getattr(body, "actions", None):
                     continue
                 for action in body.actions:
-                    if isinstance(action, (LLMReply, LLMChatReply)):
+                    if isinstance(action, (LLMReply, LLMChatReply, WebCrawlLLMReply)):
                         _check(
                             f"State '{state.name}' {label} {action.__class__.__name__}",
                             action.llm_name,

@@ -1,0 +1,19 @@
+.long-text-cut {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.long-text-more {
+  justify-self: start;
+  margin: 2px 0 0;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: var(--bsr-accent, var(--ds-primary, #2563eb));
+  font: inherit;
+  font-size: 0.9em;
+  text-decoration: underline;
+  cursor: pointer;
+}

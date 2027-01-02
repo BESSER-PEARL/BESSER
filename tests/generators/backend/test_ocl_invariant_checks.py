@@ -13,7 +13,7 @@ result per label), where both were shipped as TODOs:
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, Constraint, DomainModel, IntegerType, Multiplicity, Property, StringType,
+    BinaryAssociation, Class, Constraint, DomainModel, Generalization, IntegerType, Multiplicity, Property, StringType,
 )
 from besser.generators.backend.ocl_invariants import collect_invariants
 
@@ -80,8 +80,10 @@ def test_the_caselens_rules_are_translated():
     "context Order inv Rule: self.items->isEmpty() = false",
     "context Order inv Rule: self.items->isEmpty() implies self.code = 'draft'",
     # Outside the translated subset.
-    "context Order inv Rule: self.items->forAll(i | i.qty > 0)",
-    "context Order inv Rule: self.items->collect(qty)->sum() < 100",
+    "context Order inv Rule: Order.allInstances()->size() < 100",
+    # The same minimum, written with an iterator.
+    "context Order inv Rule: self.items->exists(i | i.qty > 0)",
+    "context Order inv Rule: self.items->collect(qty)->sum() > 100",
 ])
 def test_a_rule_outside_the_subset_is_left_to_the_todo(rule):
     assert _translated(_order_model(rule)) == {}
@@ -92,9 +94,10 @@ def test_a_minimum_on_items_that_need_one_of_several_orders_is_left_to_the_todo(
     assert _translated(_order_model("context Order inv Rule: self.items->size() >= 1", orders_per_item="*")) == {}
 
 
-def test_the_size_of_a_string_is_left_to_the_todo():
-    """Review of #877: ``size()`` of a string is its length, which was checked as a collection of one."""
-    assert _translated(_order_model("context Item inv Rule: self.order.code.size() = 3")) == {}
+def test_the_size_of_a_string_is_its_length():
+    """Review of #877: ``size()`` of a string was checked as a collection of one."""
+    python = _translated(_order_model("context Item inv Rule: self.order.code.size() = 3"))["Rule"]
+    assert python == "(len(_val(_nav(_nav(obj, 'order'), 'code'))) == 3)"
 
 
 def test_uniqueness_by_an_end_with_several_records_is_left_to_the_todo():
@@ -103,8 +106,12 @@ def test_uniqueness_by_an_end_with_several_records_is_left_to_the_todo():
     assert "ByLabels" not in _translated(model)
 
 
-def test_a_rule_that_holds_on_empty_parts_is_translated():
-    assert set(_translated(_order_model("context Order inv Rule: self.items->isUnique(qty)"))) == {"Rule"}
+@pytest.mark.parametrize("rule", [
+    "self.items->isUnique(qty)", "self.items->forAll(i | i.qty > 0)", "self.items->collect(qty)->sum() < 100",
+    "self.items->size() <= 10",
+])
+def test_a_rule_that_holds_on_empty_parts_is_translated(rule):
+    assert set(_translated(_order_model(f"context Order inv Rule: {rule}"))) == {"Rule"}
 
 
 def test_the_schema_no_longer_hands_the_rules_over_as_todos(tmp_path):
@@ -276,3 +283,127 @@ def test_a_unique_invariant_refuses_a_duplicate_value_with_409(run_generated_bac
     schemas = (tmp_path / "pydantic_classes.py").read_text(encoding="utf-8")
     assert "TODO: OCL constraint" not in schemas
     assert "OCL constraint 'uniqueLogin' is enforced by a unique column (sql_alchemy.py)" in schemas
+
+
+NEGATIVE_CLIENT = """
+    def order(code):
+        return client.post("/order/", json={"code": code}).json()["order"]["id"]
+
+    responses = [client.post("/item/", json={"qty": qty, "order": order(code)})
+                 for qty, code in ((-4, "a"), (-5, "b"), (3, "draft"))]
+    print(json.dumps([[r.status_code, "inv Rule" in r.text] for r in responses]))
+"""
+
+
+def test_a_negative_number_in_a_rule_checked_at_commit_is_enforced(run_generated_backend):
+    """The check for unexpected nodes refused the minus sign, so no backend was generated at all."""
+    rule = "context Item inv Rule: self.qty > -5 and self.order.code <> 'draft'"
+
+    outcome = run_generated_backend(_order_model(rule), NEGATIVE_CLIENT)
+    assert outcome == [[200, False], [422, True], [422, True]]
+
+
+@pytest.mark.parametrize("body, python", [
+    ("self.labels->notEmpty() implies self.number > -1.5", "-1.5)"),
+    ("self.labels->size() > -1", "-1)"),
+])
+def test_a_negative_number_is_translated(body, python):
+    """As above, for a real number and for the size of a collection."""
+    translated = _translated(_caselens_model(f"context Request inv Negative: {body}"))
+    assert python in translated["Negative"]
+
+
+def _family_model(rule: str) -> DomainModel:
+    """A child with one parent; both have an age, only the parent a quota."""
+    parent = Class(name="Parent", attributes={Property(name="age", type=IntegerType),
+                                              Property(name="quota", type=IntegerType)})
+    child = Class(name="Child", attributes={Property(name="age", type=IntegerType)})
+    family = BinaryAssociation(name="Family", ends={
+        Property(name="parent", type=parent, multiplicity=Multiplicity(1, 1)),
+        Property(name="children", type=child, multiplicity=Multiplicity(0, "*")),
+    })
+    constraint = Constraint(name="Rule", context=child, expression=f"context Child inv Rule: {rule}", language="OCL")
+    return DomainModel(name="Family", types={parent, child}, associations={family}, constraints={constraint})
+
+
+@pytest.mark.parametrize("rule", [
+    "self.parent.age >= 18",
+    "18 <= self.parent.age",
+    "self.parent.quota >= 18",
+    "self.parent.age >= 18 and self.parent.age < 90",
+    "self.parent.age >= 18 and self.age < 90",
+])
+def test_a_rule_on_an_attribute_of_a_related_record_is_checked_on_that_record(rule, run_generated_backend):
+    """``self.parent.age >= 18`` became a validator of the child's own age: a child of 5 was refused and a
+    parent of 3 accepted. With an attribute only the parent has, main_api did not import; with two
+    comparisons the validator read ``.age`` of the parent's id and every POST answered 500."""
+    seen = run_generated_backend(_family_model(rule), """
+        adult = client.post("/parent/", json={"age": 40, "quota": 40}).json()["parent"]["id"]
+        minor = client.post("/parent/", json={"age": 3, "quota": 3}).json()["parent"]["id"]
+        print(json.dumps([client.post("/child/", json={"age": age, "parent": parent}).status_code
+                          for age, parent in ((5, adult), (20, minor))]))
+    """)
+    assert seen == [200, 422]
+
+
+def test_a_computation_on_a_related_record_is_checked_on_that_record(run_generated_backend):
+    """``self.parent.age + 1 > 5`` was a validator of ``parent`` reading ``.age`` of an id: POST answered 500."""
+    seen = run_generated_backend(_family_model("self.parent.age + 1 > 5"), """
+        parents = [client.post("/parent/", json={"age": age, "quota": 1}).json()["parent"]["id"] for age in (40, 4)]
+        print(json.dumps([client.post("/child/", json={"age": 5, "parent": parent}).status_code
+                          for parent in parents]))
+    """)
+    assert seen == [200, 422]
+
+
+def _team_model(context, rule):
+    """People, some of them employees, in teams: a many-to-many association and a subclass."""
+    person = Class("Person", {Property("name", StringType), Property("age", IntegerType)})
+    employee, team = Class("Employee", {Property("salary", IntegerType)}), Class("Team", {Property("name", StringType)})
+    many = Multiplicity(0, "*")
+    classes = {cls.name: cls for cls in (person, employee, team)}
+    return DomainModel(
+        "Org", types=set(classes.values()), generalizations={Generalization(person, employee)},
+        associations={BinaryAssociation("member_of", {Property("teams", team, multiplicity=many),
+                                                      Property("members", person, multiplicity=many)})},
+        constraints={Constraint("Rule", classes[context], f"context {context} inv Rule: {rule}", "OCL")})
+
+
+@pytest.mark.parametrize("rule", [
+    "self.members->collect(m | m.age)->first() * 2 > 60",
+    "(if self.members->isEmpty() then null else self.members.age->max() endif) * 2 > 60",
+    "(if self.members->isEmpty() then null else self.members.age->max() * 2 endif) > 60",
+])
+def test_an_operation_on_an_element_that_is_not_there_leaves_the_rule_undefined(rule, run_generated_backend):
+    answers = run_generated_backend(_team_model("Team", rule), """
+young, old = (client.post("/person/", json={"name": "P", "age": age}).json()["person"]["id"] for age in (20, 40))
+print(json.dumps([client.post("/team/", json={"name": "T", "members": members}).status_code
+                  for members in ([], [old], [young])]))
+""")
+    assert answers == [200, 200, 422]
+
+
+def test_a_link_taken_away_from_the_other_side_is_checked(run_generated_backend):
+    model = _team_model("Team", "self.members->exists(m | m.age > 30) or self.members->isEmpty()")
+    answers = run_generated_backend(model, """
+young, old = (client.post("/person/", json={"name": "P", "age": age}).json()["person"]["id"] for age in (20, 40))
+team = client.post("/team/", json={"name": "T", "members": [young, old]}).json()["team"]["id"]
+answers = [client.put(f"/person/{old}/", json={"name": "P", "age": 40, "teams": []}),
+           client.delete(f"/person/{old}/teams/{team}/"),
+           client.put(f"/person/{young}/", json={"name": "P", "age": 20, "teams": []}),
+           client.put(f"/person/{old}/", json={"name": "P", "age": 40, "teams": []})]
+print(json.dumps([answer.status_code for answer in answers]))
+""")
+    assert answers == [422, 422, 200, 200]
+
+
+def test_a_rule_of_a_subclass_holds_for_a_change_through_its_parent(run_generated_backend):
+    answers = run_generated_backend(_team_model("Employee", "self.age >= 18 and self.salary >= 0"), """
+employee = client.post("/employee/", json={"name": "E", "age": 30, "salary": 1}).json()["employee"]["id"]
+answers = [client.put(f"/person/{employee}/", json={"name": "E", "age": 17}),
+           client.put(f"/person/{employee}/", json={"name": "E", "age": 19}),
+           client.post("/employee/", json={"name": "F", "age": 17, "salary": 1}),
+           client.post("/person/", json={"name": "G", "age": 17})]
+print(json.dumps([answer.status_code for answer in answers]))
+""")
+    assert answers == [422, 200, 422, 200]

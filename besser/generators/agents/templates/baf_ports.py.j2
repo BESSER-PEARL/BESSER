@@ -1,0 +1,68 @@
+def _give_free_ports(platform):
+    """Let this agent run next to others: with the ports that every agent has at first, only one could start.
+
+    When another program has the port of the WebSocket or of the chat page, this agent takes a free one for this run.
+    The terminal shows the addresses. A port that you change in config.yaml stays.
+    """
+    # The states and intents are variables of this file, and one may have the name of a builtin or a module.
+    from builtins import OSError, sorted
+    from errno import EADDRINUSE
+    from logging import getLogger
+    from socket import AI_PASSIVE, SO_REUSEADDR, SOCK_STREAM, SOL_SOCKET, create_server, getaddrinfo, socket
+    from baf.platforms import websocket as ws
+
+    open_websocket = platform.initialize
+
+    def find_port(host, port):
+        """``port``, any free one for 0, or None when another program has it on an address of the host: Streamlit opens
+        its port on all of them."""
+        try:
+            # IPv4 comes first, so the port is known when a computer without IPv6 refuses the other address.
+            for family, _, _, _, address in sorted(
+                    getaddrinfo(agent.get_property(host) or None, port, type=SOCK_STREAM, flags=AI_PASSIVE)):
+                with create_server((address[0], port, *address[2:]), family=family) as probe:
+                    port = probe.getsockname()[1]
+        except OSError as error:
+            return None if error.errno == EADDRINUSE else port  # Streamlit tells any other problem itself
+        return port
+
+    def move(host, port):
+        agent.set_property(port, find_port(host, 0))
+        getLogger(__name__).warning(
+            'This agent runs next to another program: for this run, %s is %s instead of %s.',
+            port.name, agent.get_property(port), port.default_value)
+
+    def is_open_to_all(port):
+        """Whether a program listens on ``port`` of every interface, like an agent of a web app. macOS would still give
+        this agent the port on localhost, where it would then answer for the other one."""
+        with socket() as probe:
+            probe.setsockopt(SOL_SOCKET, SO_REUSEADDR, 1)
+            try:
+                probe.bind(('', port))
+            except OSError as error:
+                return error.errno == EADDRINUSE
+        return False
+
+    def initialize():
+        port = agent.get_property(ws.WEBSOCKET_PORT)
+        may_move = port == ws.WEBSOCKET_PORT.default_value
+        moved = may_move and is_open_to_all(port)
+        if not moved:
+            try:
+                open_websocket()
+            except OSError as error:
+                if not may_move or error.errno != EADDRINUSE:
+                    raise
+                moved = True
+        if moved:
+            move(ws.WEBSOCKET_HOST, ws.WEBSOCKET_PORT)
+            open_websocket()
+        # The chat page of the other agent may be about to open, so this one moves together with the WebSocket.
+        page = agent.get_property(ws.STREAMLIT_PORT)
+        if platform._use_ui and page == ws.STREAMLIT_PORT.default_value and (
+                moved or find_port(ws.STREAMLIT_HOST, page) is None):
+            move(ws.STREAMLIT_HOST, ws.STREAMLIT_PORT)
+
+    platform.initialize = initialize
+
+

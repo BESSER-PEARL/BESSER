@@ -5,10 +5,13 @@ Builds the system prompt that guides the LLM's behavior during Phase 2,
 including domain model context, file inventory, and scoped task lists.
 """
 
+import ast
 import json
 import logging
 import os
 import re
+import tempfile
+from collections import Counter
 from typing import Any
 
 from besser.spec_driven_agent.validation.contract_checks import build_data_contract
@@ -26,13 +29,17 @@ from besser.spec_driven_agent.model_serializer import (
     to_prompt_json,
 )
 from besser.spec_driven_agent.agent.model_inspection import model_recap
-from besser.spec_driven_agent.agent.runbook import runbook_section
+from besser.spec_driven_agent.agent.runbook import find_backend, runbook_section
 from besser.spec_driven_agent.agent.tools import DESIGNED_PAGE_EXCEPTION, EDIT_RECOVERY_LADDER
-from besser.spec_driven_agent.planning.model_rules import converted_rule_fingerprints, is_dropped_by_model_change
+from besser.spec_driven_agent.planning.model_rules import (
+    VALIDATED_WHERE, converted_rule_fingerprints, is_dropped_by_model_change,
+)
 from besser.spec_driven_agent.planning.stack_metadata import idiom_guidance_section, routed_frontend_framework
 from besser.spec_driven_agent.providers.llm_client import SYSTEM_CACHE_SPLIT
-from besser.utilities.workspace_fs import walk_plain
-from besser.spec_driven_agent.planning.target import OTHER, Target
+from besser.spec_driven_agent.repair.scaffold_repair import writes_run_instructions
+from besser.utilities.workspace_fs import read_plain_text, walk_plain
+from besser.spec_driven_agent.planning.target import BACKEND, OTHER, Target, gains_first_ui
+from besser.spec_driven_agent.state.project_files import walk_project
 
 logger = logging.getLogger(__name__)
 
@@ -42,8 +49,8 @@ logger = logging.getLogger(__name__)
 _FRONTEND_FILE_RE = re.compile(r"\.(?:jsx?|tsx?|html|vue|svelte)\b|package\.json")
 
 
-def _other_target_rule(target: Target) -> str:
-    """Rule 15 for a target that is not a web app (planning/target.py)."""
+def _target_rule(target: Target) -> str:
+    """Rule 15 for a target other than a web app that no generator built (planning/target.py)."""
     ui = (
         "    It is used through screens: build a complete, navigable UI for that\n"
         "    platform - every entity reachable, working create / edit / delete -\n"
@@ -51,12 +58,13 @@ def _other_target_rule(target: Target) -> str:
         "    control is visible at the default window size.\n"
         if target.has_user_interface else ""
     )
+    extra = "a web frontend or a web backend" if target.kind == OTHER else "a web frontend"
     return f"""\
 15. **Build exactly the requested target: {target.description or "what the user asked for"}.**
     No BESSER generator produces it. Use the stack the user named, or the most
     standard one for this target when they named none, with its standard project
     manifest and entry point so it builds and runs with that stack's usual commands.
-{ui}    Do NOT add a web frontend or a web backend the user did not ask for.
+{ui}    Do NOT add {extra} the user did not ask for.
 """
 
 
@@ -92,6 +100,11 @@ RUNBOOK_POINTER = (
     "\n\nvalidate_app checks the app: call it after your edits. Boot the app yourself "
     "only if you change the backend.\n"
 )
+# In place of the runbook when no FastAPI backend it can drive is there.
+OWN_COMMANDS_NOTE = (
+    "\n\nBefore you finish, build the project, start it and run its tests with its own commands "
+    "through `run_command`, and fix what fails. Say which of these you could not run.\n"
+)
 
 def build_system_prompt(
     domain_model,
@@ -123,6 +136,7 @@ def build_system_prompt(
     recap_model: bool = False,
     recap_sections: bool = False,
     architecture: str = "",
+    generated_stack: bool = True,
 ) -> str:
     """
     Build the system prompt with all available models, inventory, the user's
@@ -177,6 +191,8 @@ def build_system_prompt(
         routed_stack: The routing answer's ``unsupported_stack``, ``None``
             without one; picks the idiom block and a frontend framework other
             than React.
+        generated_stack: The app is on the stack BESSER generates (FastAPI,
+            SQLAlchemy, React). False words the rules for any stack.
         scaffold_family: The generated scaffold's family (``"fastapi"``,
             ``"django"``), ``None`` without one.
         runbook_in_scope: False when a modify run's work does not reach the
@@ -377,7 +393,8 @@ def build_system_prompt(
     # Model-derived data contract — the hard rules a weak model breaks
     # first (id types, server-owned fields, honest 501s). Per project, like
     # the serialized models.
-    contract_section = _data_contract_section(domain_model)
+    has_screens = target is None or target.is_web_app or target.has_user_interface
+    contract_section = _data_contract_section(domain_model, generated_stack, has_screens)
 
     # Build inventory section
     inventory_section = ""
@@ -447,7 +464,9 @@ def build_system_prompt(
     # the end of the variable tail, where the last substantive instruction
     # before "summarize what you changed" is the one about verifying first.
     runbook_block = ""
-    if allow_shell and output_dir and modify_mode and not runbook_in_scope:
+    if allow_shell and output_dir and find_backend(output_dir) is None:
+        runbook_block = OWN_COMMANDS_NOTE
+    elif allow_shell and output_dir and modify_mode and not runbook_in_scope:
         runbook_block = RUNBOOK_POINTER
     elif allow_shell and output_dir:
         try:
@@ -497,7 +516,18 @@ def build_system_prompt(
     has_scaffold = bool(scaffold_snapshot) or bool(
         inventory and "produced 0 files" not in inventory
     )
-    if has_scaffold:
+    # What the app is turned into may be a shape packaging has no README for.
+    changed, first_ui = previous_target is not None, gains_first_ui(previous_target, target)
+    if has_scaffold and output_dir and (changed and not first_ui or not writes_run_instructions(output_dir)):
+        hygiene_rule = (
+            "7. **Standard hygiene.** Never recreate or rewrite a project file that exists\n"
+            "   (`package.json`, `pyproject.toml`, ...) - add a dependency with\n"
+            "   `modify_file`. Where the project has none, add its stack's standard project\n"
+            "   file and a brief `README.md` with a runnable quick-start command. Do not\n"
+            "   add `tests/`, `Dockerfile` or `.env.example` unless the user request\n"
+            "   mentions them."
+        )
+    elif has_scaffold:
         hygiene_rule = (
             "7. **Standard hygiene.** The scaffold already ships its project files\n"
             "   (`package.json`, `requirements.txt`, ...): never recreate or rewrite\n"
@@ -537,23 +567,33 @@ def build_system_prompt(
         )
     else:
         write_back = ""
-        rewrite_scope = "   in full. Do not rewrite a file\n"
-        styling_rule = (
-            "13. **Styling/theme requests must actually RENDER.** When the user names\n"
-            "    colours or a visual theme, define them as concrete CSS — real hex\n"
+        colours = (
+            "define them as concrete CSS — real hex\n"
             "    values or CSS variables — and apply them consistently across the UI\n"
             "    (backgrounds, buttons, headers, links, accents), not just one element.\n"
             "    `rose`, `amber`, `teal`, `indigo` and `emerald` are not CSS colour\n"
             "    keywords, so `color: rose` renders nothing; use the hex value (rose →\n"
-            "    `#f43f5e`). A theme that's only mentioned in a comment\n"
+            "    `#f43f5e`)." if target is None or target.is_web_app else
+            "define them as concrete colour\n"
+            "    values in the platform's own theme, and apply them consistently across\n"
+            "    the UI, not just to one element."
+        )
+        rewrite_scope = "   in full. Do not rewrite a file\n"
+        styling_rule = (
+            "13. **Styling/theme requests must actually RENDER.** When the user names\n"
+            f"    colours or a visual theme, {colours} A theme that's only mentioned in a comment\n"
             "    but not visibly applied is a failure. Aim for a clean, modern,\n"
             "    cohesive look (consistent spacing, a primary + accent colour, readable\n"
             "    contrast)."
         )
         stylesheet_bullet = (
             "    - One shared stylesheet applied across the whole app (cards or clean tables,\n"
-            "      the look Rule 13 aims for), not unstyled browser-default HTML."
+            "      the look Rule 13 aims for), not unstyled browser-default HTML. It fits a\n"
+            "      phone too: rows of links, buttons and fields wrap, a wide table scrolls\n"
+            "      in a box of its own."
         )
+    if not has_screens:
+        styling_rule = ""
     # Rule 15 orders a CRUD frontend; a backend-only run (no GUI, no frontend in
     # the scaffold, no web_app target) must not be told to build one.
     if target is not None:
@@ -563,16 +603,20 @@ def build_system_prompt(
             gui_model is not None or bool(design_system)
             or bool(_FRONTEND_FILE_RE.search(f"{inventory}\n{scaffold_snapshot}"))
         )
-    # React unless the routed stack names another frontend framework or a Django
-    # scaffold renders the pages.
-    frontend = "Django" if scaffold_family == "django" else routed_frontend_framework(routed_stack) or "React"
+    # React only for BESSER's own frontend or a first one with no stack named; "" when
+    # the frontend is the existing project's, or the user's stack names no framework.
+    if scaffold_family == "django" and not changed:
+        frontend = "Django"
+    else:
+        frontend = routed_frontend_framework(routed_stack) or (
+            "React" if not routed_stack and (not modify_mode or generated_stack and not changed or first_ui) else "")
     react_bullet = """\
     - With Vite and JSX files that do not import React: `vite.config` without
       `plugins: [react()]` from `@vitejs/plugin-react`. Every page then dies
       with "React is not defined".
 """ if frontend == "React" else ""
-    # Server-rendered Django pages have no package.json, JSON API client or URL joining.
-    spa = frontend != "Django"
+    # Server-rendered pages have no package.json, JSON API client or URL joining.
+    spa = frontend not in ("Django", "")
     manifest_bullet = """\
     - Internal consistency: `package.json` dependencies match the imports, each
       with a concrete semver range (`"^18.3.1"`, never `"latest"` or `"*"`); the
@@ -588,7 +632,11 @@ def build_system_prompt(
       `type="datetime-local"`; email -> `type="email"`; enum -> a `<select>` of
       its literals; a reference to another entity -> a `<select>` filled from
       that entity's list route, sending the chosen id.
-""" if spa else ""
+""" if spa else """\
+    - Create/Edit forms have one control per writable field, typed by the field:
+      number, checkbox, date or email input, a select of an enum's literals or of
+      the records a reference can point to - never one raw text box for them all.
+""" if not frontend else ""
     shared_handler_bullet = """\
     - Create and Edit sharing one handler keyed on a placeholder (`?edit=new`,
       an empty id): Create MUST POST to the collection route; only an existing
@@ -614,6 +662,18 @@ def build_system_prompt(
         dead_link = """\
     - A "New"/"Create" link to a path the router does not declare: it renders
       blank. Put the form on the list page or declare that route."""
+    elif not frontend:
+        home_wiring = """\
+      wired to working routes. The app must NEVER be blank or answer 404 on load."""
+        crud_wiring = """\
+      each saving through the backend, not only shown."""
+        fetch_states = "An empty state on every list, and errors shown on the page."
+        dead_submit = """\
+    - A form whose submit does nothing. It MUST save the record (create and
+      edit), then show the updated list."""
+        dead_link = """\
+    - A "New"/"Create" link to a page that does not exist: add that page or put
+      the form on the list page."""
     else:
         home_wiring = """\
       wired to the URL patterns. The app must NEVER answer 404 on load: a
@@ -628,11 +688,19 @@ def build_system_prompt(
         dead_link = """\
     - A "New"/"Create" link to a URL no pattern matches: it answers 404.
       Declare that pattern or put the form on the list page."""
+    if frontend:
+        frontend_scope = f"For the {frontend} frontend"
+    elif modify_mode and not first_ui:
+        frontend_scope = ("In the frontend's own framework" + (", unless the request replaces it" if changed else ""))
+    else:
+        frontend_scope = "For the frontend, in the stack the user named"
+    product = "" if generated_stack or not (target and target.description) else (
+        f"    What the user wants built: {target.description}.\n")
     crud_rule = f"""\
 15. **A domain-model app needs a COMPLETE, NAVIGABLE CRUD frontend** — unless
     GUI screens specify the UI, or the request scopes the UI to the screens it
     names: then build those. Read-only lists are NOT enough.
-    For the {frontend} frontend, build:
+{product}    {frontend_scope}, build:
     - A home route (`"/"`, a landing page) AND a nav bar/header (links or a menu)
       present on every screen, linking every entity's list and its "new" page,
 {home_wiring}
@@ -649,39 +717,55 @@ def build_system_prompt(
       that collects input but submits nowhere is worse than no form.
 {shared_handler_bullet}{dead_link}
 {url_join_bullet}{react_bullet}""" if needs_frontend else ""
-    if builds_other:
-        crud_rule = _other_target_rule(target)
+    if builds_other or (target is not None and target.kind == BACKEND and not generated_stack):
+        crud_rule = _target_rule(target)
     if has_scaffold:
-        if builds_other and previous_target is not None:
-            stack_rule = f"""\
-- **The user now wants a {target.description or "different kind of software"}, not
-  the existing {previous_target.description or previous_target.kind}.** Build it next to the existing
-  project, in the stack the user named or the standard one for it, and reuse
-  the existing domain logic and API where they fit."""
-        else:
-            stack_rule = """\
-- **Keep the existing tech stack and framework.** The scaffold below is already
-  built in a specific stack; extend it in that SAME framework. NEVER switch
-  frameworks — e.g. do NOT replace a FastAPI backend with Flask or Django, or a
-  React frontend with Vue. If the user's wording seems to imply a different
-  stack, ignore that and use the one that is already generated."""
-        role = f"""\
-You are an expert full-stack developer extending a deterministic scaffold.
-Preserve working code and verify its actual behavior; generated code is a
-starting point, not proof that the application satisfies the specification.
-
-## HARD CONSTRAINTS — breaking any of these FAILS the task
-{stack_rule}
+        keep_files = """\
 - **Never delete or wholesale-rewrite the generated scaffold.** Do NOT call
   `delete_file` on any file shown below, and do NOT overwrite a generated file
   with a from-scratch rewrite in a different design. Edit files in place; add
   new files only for genuinely new functionality.
 - **Only ADD what the user asked for**, on top of what already exists."""
+        if changed and builds_other:
+            stack_rule = f"""\
+- **The user now wants a {target.description or "different kind of software"}, not
+  the existing {previous_target.description or previous_target.kind}.** Build it next to the existing
+  project, in the stack the user named or the standard one for it, and reuse
+  the existing domain logic and API where they fit."""
+        elif changed:
+            stack_rule = f"""\
+- **The user now wants a {target.description or target.kind}, not
+  the existing {previous_target.description or previous_target.kind}.** Build the parts the request
+  replaces or adds in the stack the user named{f" ({routed_stack})" if routed_stack else ", if any"}. Every part it does not
+  replace keeps its framework, its data and its working code."""
+            # Screens added to an API replace nothing.
+            if not first_ui or routed_stack:
+                keep_files = """\
+- **Delete only what the request replaces or drops**, once its replacement
+  works, with everything that referred to it. Edit the files you keep in place."""
+        else:
+            examples = """ — e.g. do NOT replace a FastAPI backend with Flask or Django, or a
+  React frontend with Vue""" if generated_stack else ""
+            stack_rule = f"""\
+- **Keep the existing tech stack and framework.** The scaffold below is already
+  built in a specific stack; extend it in that SAME framework. NEVER switch
+  frameworks{examples}. If the user's wording seems to imply a different
+  stack, ignore that and use the one that is already generated."""
+        role = f"""\
+You are an expert {"full-stack developer" if has_screens else "software engineer"} extending \
+{"a deterministic scaffold" if generated_stack else "an existing project"}.
+Preserve working code and verify its actual behavior; generated code is a
+starting point, not proof that the application satisfies the specification.
+
+## HARD CONSTRAINTS — breaking any of these FAILS the task
+{stack_rule}
+{keep_files}"""
         plan_first_step = "What does the user request imply on top of the generated scaffold?"
     else:
-        role = """\
+        named = f" ({routed_stack})" if routed_stack else ""
+        role = f"""\
 You are an expert software engineer. No generator produced a scaffold for this
-request: you write the whole project, in the stack the user asked for, from the
+request: you write the whole project, in the stack the user asked for{named}, from the
 specification and the models below. Verify its actual behavior; a file that
 exists is not proof that the software satisfies the specification."""
         plan_first_step = "What does the user request need, and in which stack and project layout?"
@@ -699,17 +783,42 @@ exists is not proof that the software satisfies the specification."""
    generated code, not as new domain rules.""" if object_json else "",
         ("""\
 6. **OCL constraints must run.** For every constraint listed under the
-   class, emit a runtime check in the language idiomatic to the target
+   class, emit a runtime check in the language idiomatic to the target"""
+         + ("""
    (Pydantic `@field_validator`, Zod refine, or a valid local SQL CHECK).
-""" if domain_model is not None and converted_rule_fingerprints(domain_model)
+""" if generated_stack else ".\n") if domain_model is not None and converted_rule_fingerprints(domain_model)
             else "6. **Rules must run.**\n") + """\
    Cross-record/relationship invariants need shared transactional enforcement
    across every mutation path that can break them: create, update, link/unlink,
-   related-entity edits and deletion. SQLite CHECK constraints cannot contain
-   subqueries or refer to another table's columns. Reject invalid changes
+   related-entity edits and deletion.""" + (""" SQLite CHECK constraints cannot contain
+   subqueries or refer to another table's columns.""" if generated_stack else "") + """ Reject invalid changes
    atomically; do not partially persist an aggregate before validation succeeds.""",
     ]
     model_rules = "\n".join(rule for rule in model_rules if rule)
+    if has_screens:
+        styling_rule += "\n"
+        half_built = """\
+a form with no submit handler, an endpoint with no UI, a
+    component that's never imported/rendered, a "TODO\""""
+    else:
+        half_built = """\
+an operation with no effect, an endpoint answering fixed data, a
+    module that's never used, a "TODO\""""
+    if target is None or target.is_web_app:
+        auth_flow = """\
+a registration / sign-up form AND a login form, secure
+    password hashing (bcrypt / passlib / argon2 — never plaintext), token
+    or session handling (e.g. JWT), protected routes/endpoints, and the
+    frontend forms wired to working backend auth endpoints. "Login" implies
+    the user can also CREATE AN ACCOUNT unless they say otherwise. No auth
+    stubs — a user must be able to register, then log in, end to end."""
+    else:
+        auth_flow = """\
+registration AND login, secure password hashing (bcrypt /
+    argon2 — never plaintext), session or token handling, and access checks on
+    everything it protects. "Login" implies the user can also CREATE AN ACCOUNT
+    unless they say otherwise. No auth stubs — a user must be able to register,
+    then log in, end to end."""
     stable_header = f"""\
 {role}{primary_banner}
 
@@ -775,19 +884,12 @@ Keep the plan short (a few lines), then proceed with surgical edits.
 12. **Implement every explicit request FULLY — no stubs, no token mentions.**
     When the user asks for a feature, behaviour, or styling, build it
     completely and wire it end-to-end. A requested feature that's only
-    half-built — a form with no submit handler, an endpoint with no UI, a
-    component that's never imported/rendered, a "TODO" — is a bug. Rule 1
+    half-built — {half_built} — is a bug. Rule 1
     keeps you to what the user asked for; it does NOT excuse implementing
     it shallowly. Before finishing, re-check that every feature the user
     named actually works in the generated code.
-{styling_rule}
-14. **Authentication, when requested, is COMPLETE and wired.** Generate the
-    full flow: a registration / sign-up form AND a login form, secure
-    password hashing (bcrypt / passlib / argon2 — never plaintext), token
-    or session handling (e.g. JWT), protected routes/endpoints, and the
-    frontend forms wired to working backend auth endpoints. "Login" implies
-    the user can also CREATE AN ACCOUNT unless they say otherwise. No auth
-    stubs — a user must be able to register, then log in, end to end.
+{styling_rule}14. **Authentication, when requested, is COMPLETE and wired.** Generate the
+    full flow: {auth_flow}
     Never weaken authentication, password hashing, crypto, authorisation or
     input validation to make a check or test pass: when one fails on a
     security path, find the cause (dependency, configuration, test input)
@@ -803,7 +905,7 @@ Keep the plan short (a few lines), then proceed with surgical edits.
     if modify_mode:
         modify_directive = (
             "You are MODIFYING an existing, working app. Preserve everything "
-            "that already works; make the smallest change that satisfies the "
+            f"that already works{' and the request does not replace' if changed else ''}; make the smallest change that satisfies the "
             "request; prefer `modify_file` over `write_file`; do NOT "
             "regenerate untouched files. `write_file` on an existing file "
             "is refused when the rewrite drops code the file has.\n\n"
@@ -812,7 +914,7 @@ Keep the plan short (a few lines), then proceed with surgical edits.
     # What the scaffold holds is listed above; naming parts here claimed some a generator never makes.
     request_intro = (
         "The generator output above is your starting point. Your job is to\n"
-        "implement what the user asked for, on top of it:"
+        f"implement what the user asked for, {'starting from it' if changed else 'on top of it'}:"
         if has_scaffold else
         "No generator ran. Build what the user asked for, from the specification and the models:"
     )
@@ -891,7 +993,7 @@ def prompt_sections(system: str) -> dict[str, str]:
     return {name: system[start:end] for (name, start), end in zip(cuts, bounds)}
 
 
-def _data_contract_section(domain_model) -> str:
+def _data_contract_section(domain_model, generated_stack: bool = True, has_screens: bool = True) -> str:
     """Render the NON-NEGOTIABLE data-contract rules for the system prompt.
 
     These four rules target the commonest façade failures in generated apps:
@@ -901,57 +1003,84 @@ def _data_contract_section(domain_model) -> str:
     blunt — it must land on the weakest model the pipeline serves (free
     local qwen), not just the frontier ones. ``contract_checks.py``
     enforces the same rules mechanically; this section is what lets the
-    model get them right the first time.
+    model get them right the first time. On another stack than the one BESSER
+    generates the same rules are worded for any language.
     """
     contract = build_data_contract(domain_model)
     if contract is None:
         return ""
 
+    generated = "server-generated " if generated_stack else "generated "
     pk_lines = []
     for cls in sorted(contract.pk_types):
         attr_name, type_name = contract.pk_types[cls]
         ts = _TS_TYPES.get(type_name.lower(), type_name)
-        pk_lines.append(f"- `{cls}.{attr_name}`: **{type_name}** (TypeScript: `{ts}`)")
+        pk_lines.append(f"- `{cls}.{attr_name}`: **{type_name}**" + (f" (TypeScript: `{ts}`)" if generated_stack else ""))
     if pk_lines:
         pk_block = (
             "Declared identifier attributes (these types are LAW in every layer):\n"
             + "\n".join(pk_lines)
-            + "\n\nClasses with no declared id attribute get a server-generated "
+            + f"\n\nClasses with no declared id attribute get a {generated}"
             "integer `id`.\n"
         )
     else:
         pk_block = (
             "No class declares an id attribute — every class gets a "
-            "server-generated integer `id`.\n"
+            f"{generated}integer `id`.\n"
         )
 
-    return f"""
-## Data contract — NON-NEGOTIABLE rules derived from the domain model
-
-{pk_block}
+    if generated_stack:
+        id_rule = """\
 1. **Id types are the model's types — in EVERY layer.** Path parameters,
    SQLAlchemy columns, ForeignKey columns, Pydantic schemas, and
    TypeScript interfaces all use the exact type above. NEVER call
    `parseInt()`/`Number()` on a string id, never declare an `int` path
    param for a string id, and a ForeignKey column uses the SAME type as
-   the primary key it references.
-2. **Server-owned fields.** A surrogate `id` (on a class with no declared
-   id attribute), `createdAt`/`created_at`, `updatedAt`/`updated_at`, and
-   **every attribute the model marks `is_derived`** are assigned or
-   computed by the backend. They NEVER appear in create-request schemas or
+   the primary key it references."""
+        server_owned = """\
+the backend. They NEVER appear in create-request schemas or
    create forms, and the client never sends them. A derived attribute must
    be COMPUTED — from the values the request does carry — not accepted. (A
    declared identifier attribute, whatever its name — `isbn`, `code`, or
    `id` itself — IS client-supplied and belongs in the create schema and
-   the create form.)
+   the create form.)"""
+        no_fake = """\
 3. **No fake success.** A modeled method you did not implement must
    return HTTP 501 (Not Implemented) with a clear message — NEVER a fake
-   `{{"status": "executed"}}` or a silent 200. A button wired to an
-   unimplemented action must surface that error, not pretend it worked.
+   `{"status": "executed"}` or a silent 200. A button wired to an
+   unimplemented action must surface that error, not pretend it worked."""
+    else:
+        id_rule = """\
+1. **Id types are the model's types — in EVERY layer.** Storage, interfaces
+   and references all use the target language's type for the one above; a
+   reference has the SAME type as the identifier it points to. NEVER convert
+   a string id to a number."""
+        server_owned = """\
+the software. Whoever creates a record never supplies them, and a
+   derived attribute must be COMPUTED, not accepted. (A declared identifier
+   attribute, whatever its name — `isbn`, `code`, or `id` itself — IS
+   supplied on create.)"""
+        no_fake = """\
+3. **No fake success.** A modeled method you did not implement must fail
+   with a clear "not implemented" error (HTTP 501 from an API) — NEVER
+   report success for work it did not do."""
+    junk_rule = """\
 4. **No junk pages.** A placeholder/empty screen (a page whose only
    content is its own title, lorem text, or a name like `gf`) must NOT
    become a route or a nav link — skip it entirely.
-"""
+""" if has_screens else ""
+
+    return f"""
+## Data contract — NON-NEGOTIABLE rules derived from the domain model
+
+{pk_block}
+{id_rule}
+2. **Server-owned fields.** A surrogate `id` (on a class with no declared
+   id attribute), `createdAt`/`created_at`, `updatedAt`/`updated_at`, and
+   **every attribute the model marks `is_derived`** are assigned or
+   computed by {server_owned}
+{no_fake}
+{junk_rule}"""
 
 
 def _render_gap_section(gap_tasks: list[str] | None) -> str:
@@ -1077,7 +1206,7 @@ _INCLUDE_ROUTER_PREFIX_RE = re.compile(
 )
 _UVICORN_PORT_RE = re.compile(r"uvicorn\.run\([^)]*\bport\s*=\s*(\d+)", re.DOTALL)
 _IMPORT_ALIAS_RE = re.compile(
-    r"^\s*(?:from\s+[\w.]*\brouters\s+import\s+(?P<mod1>\w+)(?:\s+as\s+(?P<alias1>\w+))?"
+    r"^[^\S\n]*(?:from\s+[\w.]*\brouters\s+import\s+(?P<mod1>\w+)(?:\s+as\s+(?P<alias1>\w+))?"
     r"|import\s+[\w.]*routers\.(?P<mod2>\w+)(?:\s+as\s+(?P<alias2>\w+))?)",
     re.MULTILINE,
 )
@@ -1103,7 +1232,7 @@ def _norm_path(*parts: str) -> str:
 
 def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
                             response_model=None, mutation_coverage: bool = True,
-                            use_client: bool = False, recap: bool = False) -> str:
+                            use_client: bool = False, recap: bool = False, generated: bool = True) -> str:
     """List the EXACT HTTP routes the generated backend serves.
 
     The LLM-authored frontend otherwise reconstructs each URL from the router
@@ -1124,7 +1253,8 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
     routes they do not cover; the checks that parse the routes leave it off.
     ``recap``: for a small context window, routes counted per path group
     (``ENDPOINT_RECAP_NOTE``) and the mutation inventory cut to its request
-    shapes, each only where that is shorter.
+    shapes, each only where that is shorter. ``generated``: False for a
+    backend no BESSER generator wrote, whose framework is not named.
     """
     port = None
     app_prefix_by_module: dict[str, str] = {}
@@ -1198,6 +1328,9 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
             )
     else:
         header = (
+            "The backend already serves the routes below, read from its source: call them "
+            "verbatim, a request to any other path will 404."
+            if not generated else
             "The FastAPI backend is ALREADY generated and serves only the routes below "
             f"(base URL {base_url}); a request to any other path will 404. Call them "
             "from the frontend verbatim: do NOT add an `/api` prefix, do NOT "
@@ -1251,14 +1384,15 @@ _CRUD_FUNCTIONS = {
     "list": ("list()", "GET", ""), "listDetailed": ("listDetailed()", "GET", ""),
     "create": ("create(body)", "POST", ""), "get": ("get(id)", "GET", "{id}/"),
     "update": ("update(id, body)", "PUT", "{id}/"), "delete": ("delete(id)", "DELETE", "{id}/"),
-    "count": ("count()", "GET", "count/"), "page": ("page({skip, limit})", "GET", "paginated/"),
+    "count": ("count()", "GET", "count/"), "page": ("page({skip, limit, sort, ...filters})", "GET", "paginated/"),
     "search": ("search(filters)", "GET", "search/"), "bulkCreate": ("bulkCreate(items)", "POST", "bulk/"),
     "bulkDelete": ("bulkDelete(ids)", "DELETE", "bulk/"),
 }
 _ID_WORD = re.compile(r"\bid\b")
 _CRUD_LEGEND = (
     "CRUD(id) at P: list() listDetailed() GET P; create(body) POST P; get(id) update(id, body) delete(id) "
-    "GET, PUT, DELETE P{id}/; count() GET Pcount/; page({skip, limit}) GET Ppaginated/; search(filters) "
+    "GET, PUT, DELETE P{id}/; count() GET Pcount/; page({skip, limit, sort, ...filters}) "
+    "GET Ppaginated/, with limit from 1 to 1000 and sort \"name,-other\" (see the PageQuery types); search(filters) "
     "GET Psearch/; bulkCreate(items) POST and bulkDelete(ids) DELETE Pbulk/."
 )
 
@@ -1396,6 +1530,8 @@ def create_response_keys(domain_model) -> dict[str, list[str]]:
     for an N:M end, ``<other end>_ids`` for a 1:N end or an association-class link,
     in that order. An N:M end is keyed by its own name instead when the class links
     to itself (both ends are listed) or has several N:M links to the same class.
+    Before them come the same lists under the plain name of each end to many, unless
+    another value has that key.
     An association class itself returns the bare record.
     """
     from besser.BUML.metamodel.structural import AssociationClass
@@ -1404,7 +1540,7 @@ def create_response_keys(domain_model) -> dict[str, list[str]]:
                       if isinstance(cls, AssociationClass)}
     keys: dict[str, list[str]] = {}
     for cls in domain_model.get_classes():
-        many_to_many, linked, one_to_many = [], [], []
+        many_to_many, linked, linked_to_many, one_to_many = [], [], [], []
         if not isinstance(cls, AssociationClass):
             for owner in [cls, *sorted(cls.all_parents(), key=lambda parent: parent.name)]:
                 for association in sorted(owner.associations, key=lambda association: association.name):
@@ -1421,20 +1557,30 @@ def create_response_keys(domain_model) -> dict[str, list[str]]:
                         continue
                     if association.name in by_association:
                         linked.append(f"{other.name}_ids")
+                        if other.multiplicity.max > 1:
+                            linked_to_many.append(other.name)
                     elif own.multiplicity.max > 1 and other.multiplicity.max > 1:
                         many_to_many.append(other)
                         if is_self and own.is_navigable:
                             many_to_many.append(own)
                     elif own.multiplicity.max == 1 and other.multiplicity.max > 1:
-                        one_to_many.append(f"{other.name}_ids")
+                        one_to_many.append(other.name)
         targets = [end.type.name for end in many_to_many]
+        sent = [*(end.name for end in many_to_many), *linked_to_many, *one_to_many]
         many_to_many = [
             f"{end.name}_ids" if end.type.name == cls.name or targets.count(end.type.name) > 1
             else f"{end.type.name.lower()}_ids"
             for end in many_to_many]
-        id_lists = list(dict.fromkeys(many_to_many + linked + one_to_many))
-        keys[cls.name] = [cls.name.lower(), *id_lists] if id_lists else []
+        id_lists = list(dict.fromkeys(many_to_many + linked + [f"{name}_ids" for name in one_to_many]))
+        sent = [name for name in sent if name not in (cls.name.lower(), *id_lists)]
+        keys[cls.name] = [cls.name.lower(), *sent, *id_lists] if id_lists else []
     return keys
+
+
+def _short_keys(names: list[str]) -> list[str]:
+    """``names`` with each pair ``x`` and ``x_ids`` as one ``x*``."""
+    pairs = {name: f"{name}_ids" for name in names if f"{name}_ids" in names}
+    return [f"{name}*" if name in pairs else name for name in names if name not in pairs.values()]
 
 
 def _response_shape_note(domain_model) -> str:
@@ -1451,9 +1597,9 @@ def _response_shape_note(domain_model) -> str:
         return ""
     wrapped = sorted(name for name, names in keys.items() if names)
     if wrapped:
-        listed = "; ".join(f"{name} {{{', '.join(keys[name])}}}" for name in wrapped)
-        create = (f"POST and PUT return these top-level keys for {listed} - a created {wrapped[0]}'s id is "
-                  f"{{{{N.{keys[wrapped[0]][0]}.id}}}} in test_api; every other entity's POST and PUT return "
+        listed = "; ".join(f"{name} {{{', '.join(_short_keys(keys[name]))}}}" for name in wrapped)
+        create = (f"POST and PUT return these top-level keys (x* is x and x_ids) for {listed} - a "
+                  f"created {wrapped[0]}'s id is {{{{N.{keys[wrapped[0]][0]}.id}}}} in test_api; every other entity's POST and PUT return "
                   "the bare record ({{N.id}}).")
     else:
         create = "POST and PUT return the bare record ({{N.id}} in test_api)."
@@ -1461,7 +1607,7 @@ def _response_shape_note(domain_model) -> str:
     example = (f" (GET /{bare[0].lower()}/1/ -> {{\"{bare[0].lower()}\": {{...}}}})" if bare else "")
     return (f"Response shapes (generated routers): {create} GET /<entity>/{{id}}/ wraps EVERY entity except an "
             "association class under its lowercased name, also one whose POST is bare"
-            f"{example}, with the same _ids lists. List rows are flat, with an `<end>_id` column per to-one "
+            f"{example}, with the same lists of ids. List rows are flat, with an `<end>_id` column per to-one "
             "end; ?detailed=true nests related objects.")
 
 
@@ -1625,7 +1771,52 @@ def recap_inventory(inventory: str, named: str) -> str:
     return "\n".join(out[:anchor] + [INVENTORY_RECAP_NOTE] + grouped + kept + out[anchor:])
 
 
-def build_inventory(output_dir: str, domain_model, generator_name: str) -> str:
+# The generators whose output serves create, read, update and delete for every class.
+_CRUD_GENERATORS = ("generate_fastapi_backend", "generate_web_app", "generate_rest_api", "generate_django")
+
+
+# Where the generated backend runs a rule for every route (docs/source/generators/backend.rst, "Rules on a
+# record"). Near the top of the inventory, which the planner reads cut to its first characters.
+RULES_PLACE = (
+    "Rules on records belong in extensions.py beside main_api.py (loaded at start, never regenerated), not in "
+    "routers: before_insert and before_update listeners on the class (propagate=True for subclasses) raising "
+    "HTTPException. Every route writing the record or a link to it runs them. For a many-to-many link, use a "
+    "before_commit listener on database.SessionLocal. If database.py has FUNCTIONS, write check_X(x, db), "
+    "before_delete_X, after_change_X for a class X instead, for links too. Attributes in its COMPUTED need no code."
+)
+_LOADS_EXTENSIONS = 'import_module("extensions")'
+
+
+def links_skip_listeners(output_dir: str, backend: str) -> bool:
+    """Whether a router of ``backend`` (a folder of ``output_dir``) writes the key of linked records with a
+    bulk statement and does not also set it on each record: a bulk statement runs no listener, so a rule in
+    ``extensions.py`` can be got round from the other side of the link. So are the apps made with BESSER
+    up to 9.0.3; a later router sets both (``router.py.j2``)."""
+    folder = os.path.join(output_dir, backend, "routers")
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
+        text = read_plain_text(os.path.join(folder, name)) if name.endswith(".py") else None
+        try:
+            tree = ast.parse(text or "")
+        except (SyntaxError, ValueError):
+            continue
+        for function in ast.walk(tree):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            nodes = list(ast.walk(function))
+            in_bulk = Counter(
+                key.attr for node in nodes
+                if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "update"
+                and any(keyword.arg == "synchronize_session" for keyword in node.keywords)
+                and node.args and isinstance(node.args[0], ast.Dict)
+                for key in node.args[0].keys if isinstance(key, ast.Attribute))
+            on_records = Counter(target.attr for node in nodes if isinstance(node, ast.Assign)
+                                 for target in node.targets if isinstance(target, ast.Attribute))
+            if in_bulk - on_records:
+                return True
+    return False
+
+
+def build_inventory(output_dir: str, domain_model, generator_name: str | None, options: dict | None = None) -> str:
     """
     Describe what the generator produced -- for the LLM's context.
 
@@ -1635,7 +1826,9 @@ def build_inventory(output_dir: str, domain_model, generator_name: str) -> str:
             driven by a non-class primary (state machine, agent, etc.).
             When None, the domain-specific lines (entities, enums,
             associations) are omitted rather than showing empty values.
-        generator_name: Name of the generator that was used.
+        generator_name: Name of the generator that was used, or None for a
+            project no generator wrote.
+        options: The generator's options the app was made with.
 
     Returns:
         A human-readable inventory string.
@@ -1647,8 +1840,8 @@ def build_inventory(output_dir: str, domain_model, generator_name: str) -> str:
     # top-level names: a few hundred tokens). Code files first, so a cap
     # can only ever drop assets and notes.
     files: list[tuple[int, str, str]] = []
-    for root, dirs, filenames in walk_plain(output_dir):
-        dirs[:] = [d for d in dirs if d not in _SNAPSHOT_SKIP_DIRS]
+    loads_extensions = False
+    for root, _dirs, filenames in walk_project(output_dir, _SNAPSHOT_SKIP_DIRS, written_only=True):
         for f in filenames:
             ext = os.path.splitext(f)[1].lower()
             if f.startswith(".besser_") or f in _SNAPSHOT_SKIP_NAMES:
@@ -1658,6 +1851,10 @@ def build_inventory(output_dir: str, domain_model, generator_name: str) -> str:
             full = os.path.join(root, f)
             rel = os.path.relpath(full, output_dir).replace(chr(92), '/')
             size = os.path.getsize(full)
+            if f == "main_api.py":
+                with open(full, encoding="utf-8", errors="ignore") as source:
+                    loads_extensions |= (_LOADS_EXTENSIONS in source.read()
+                                         and not links_skip_listeners(output_dir, os.path.dirname(rel)))
             symbols = _symbol_map(full)
             files.append((
                 0 if ext in _SYMBOL_PATTERNS else 1,
@@ -1666,7 +1863,13 @@ def build_inventory(output_dir: str, domain_model, generator_name: str) -> str:
             ))
     files.sort()
 
-    lines = [f"Generator `{generator_name}` produced {len(files)} files:"]
+    # First, where the planner and the agent read it before a file list that may be cut: what is
+    # there already, then where the rules still to write belong.
+    lines = _provided_by_generated_code([rel for _, rel, _ in files], output_dir, domain_model)
+    if loads_extensions:
+        lines.append(RULES_PLACE)
+    lines.append(f"Generator `{generator_name}` produced {len(files)} files:" if generator_name
+                 else f"The existing project has {len(files)} files:")
     for _, _, entry in files[:_INVENTORY_MAX_FILES]:
         lines.append(f"  - {entry}")
     if len(files) > _INVENTORY_MAX_FILES:
@@ -1677,7 +1880,8 @@ def build_inventory(output_dir: str, domain_model, generator_name: str) -> str:
             # Sorted: both are sets of id-hashed elements, so their order changes between runs.
             class_names = sorted(c.name for c in domain_model.get_classes())
             enum_names = sorted(e.name for e in domain_model.get_enumerations())
-            lines.append(f"\nEntities with full CRUD: {', '.join(class_names)}")
+            served = generator_name in _CRUD_GENERATORS and not (options or {}).get("http_methods")
+            lines.append(f"\n{'Entities with full CRUD' if served else 'Model classes'}: {', '.join(class_names)}")
             if enum_names:
                 lines.append(f"Enumerations: {', '.join(enum_names)}")
             lines.append(f"Associations: {len(domain_model.associations)} relationships")
@@ -1692,8 +1896,9 @@ def build_inventory(output_dir: str, domain_model, generator_name: str) -> str:
         lines.append("Frontend: React + TypeScript + Vite + Tailwind CSS")
         lines.append("Generated components (src/components/): configure them through the props and options "
                      "listed above (a TableBlock's `options` are TableComponent's TableOptions); edit their "
-                     "source only to fix a defect in it.")
-        lines.append("Docker: docker-compose.yml + Dockerfiles")
+                     "source only to fix a defect in it. add_component adds one that is not listed.")
+        if (options or {}).get("docker") is not False:
+            lines.append("Docker: docker-compose.yml + Dockerfiles")
         # List frontend pages
         pages = []
         for root, dirs, filenames in walk_plain(output_dir):
@@ -1712,3 +1917,76 @@ def build_inventory(output_dir: str, domain_model, generator_name: str) -> str:
         )
 
     return "\n".join(lines)
+
+
+# The start of the docstring the schema template gives a validator it wrote; an invariant it could
+# not enforce is a comment there.
+_OCL_VALIDATOR_DOC = "OCL Constraint: "
+
+
+def _ocl_validators(source: str) -> dict[str, set[tuple[str, str]]]:
+    """{invariant: {(class, code of its validator)}} of a generated ``pydantic_classes.py``; the
+    validator's own name, which counts the rules of a field, is left out."""
+    found: dict[str, set[tuple[str, str]]] = {}
+    for cls in ast.parse(source).body:
+        for item in cls.body if isinstance(cls, ast.ClassDef) else ():
+            doc = ast.get_docstring(item) if isinstance(item, ast.FunctionDef) else None
+            if doc and doc.startswith(_OCL_VALIDATOR_DOC):
+                item.name = ""
+                found.setdefault(doc.removeprefix(_OCL_VALIDATOR_DOC), set()).add((cls.name, ast.dump(item)))
+    return found
+
+
+def _validators_of_model(domain_model) -> list[dict[str, set[tuple[str, str]]]]:
+    """The validators the schema generator writes for ``domain_model`` now, in the backend whose
+    ``database.py`` checks rules before a commit and in the one without it."""
+    from besser.generators.pydantic_classes import PydanticGenerator
+
+    written = []
+    for at_commit in (True, False):
+        with tempfile.TemporaryDirectory() as folder:
+            PydanticGenerator(domain_model, backend=True, output_dir=folder, rules_checked_at_commit=at_commit).generate()
+            with open(os.path.join(folder, "pydantic_classes.py"), encoding="utf-8") as handle:
+                written.append(_ocl_validators(handle.read()))
+    return written
+
+
+def enforced_invariants(output_dir: str, paths, domain_model) -> dict[str, list[str]]:
+    """{schema file: names} of the invariants of ``domain_model`` that a generated request schema validates.
+
+    A name counts only when its validators in the ``pydantic_classes.py`` are the ones the generator
+    writes for the model as it is now: a rule changed in the diagram since the file was generated, or a
+    validator someone edited, is not enforced as the model says. Without a model nothing counts."""
+    found: dict[str, list[str]] = {}
+    expected = None
+    for rel in paths:
+        if rel.rsplit("/", 1)[-1] != "pydantic_classes.py" or not getattr(domain_model, "constraints", None):
+            continue
+        try:
+            with open(os.path.join(output_dir, rel), encoding="utf-8") as handle:
+                in_file = _ocl_validators(handle.read())
+            if in_file and expected is None:
+                expected = _validators_of_model(domain_model)
+        except Exception as exc:  # an unreadable file, or a model the generator refuses
+            logger.warning("Which invariants %s enforces is not known: %s: %s", rel, type(exc).__name__, exc)
+            continue
+        names = sorted(name for name, code in in_file.items() if any(code == wanted.get(name) for wanted in expected))
+        if names:
+            found[rel] = names
+    return found
+
+
+def _provided_by_generated_code(paths: list[str], output_dir: str, domain_model) -> list[str]:
+    """What the generated code already does that a planner or an agent otherwise sets out to add
+    or to check, read from the generated files themselves. Empty when none of it is there."""
+    provided = [f"  - These invariants of the model are enforced by the generated request schemas ({rel}): "
+                f"{', '.join(names)} ({VALIDATED_WHERE})."
+                for rel, names in enforced_invariants(output_dir, paths, domain_model).items()]
+    provided += ["  - A request the backend refuses (a 4xx answer with a `detail`) is shown to the user "
+                 f"as that message by the generated forms, tables and method buttons ({rel}): the `detail` "
+                 "is all the user reads, so it names what was refused and why (which record, which values)."
+                 for rel in paths if rel.endswith("src/components/runtime/errorText.ts")]
+    if not provided:
+        return []
+    return ["Already provided by the generated code (a task that adds, shows or re-checks one of these "
+            "adds nothing):", *provided, ""]

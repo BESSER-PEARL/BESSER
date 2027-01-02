@@ -1,18 +1,20 @@
 """
 Tool definitions for the LLM-augmented generator.
 
-Five categories:
+Six categories:
 1. **Generator tools** — BESSER's built-in code generators
 2. **File tools** — read, write, modify, search files in the workspace
 3. **Model tools** — look up the run's domain model
-4. **Execution tools** — run commands, install deps, test code
-5. **Validation tools** — check the application, test its API, keep the checklist
+4. **Frontend tools** — add a library component to the generated web app
+5. **Execution tools** — run commands, install deps, test code
+6. **Validation tools** — check the application, test its API, keep the checklist
 """
 
 import json
 import re
 from typing import Any
 
+from besser.generators.react.used_files import component_names
 from besser.generators.registry import agent_tools
 
 
@@ -112,7 +114,7 @@ FILE_TOOLS: list[dict[str, Any]] = [
         "name": "write_file",
         "description": (
             "Create a new file, or replace an existing file's whole content. An existing "
-            "file must have been read in full (or written) this run. Refused, the file "
+            "file must be in this conversation in full (read or written) and unchanged since. Refused, the file "
             "unchanged, when a parseable file would no longer parse or import, or when "
             "a rewrite of a file this run did not create (generated and over 200 lines; "
             "in a modify run, over 15 lines) drops its code: over 40% of its lines, a "
@@ -273,6 +275,26 @@ MODEL_TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {"name": {"type": "string"}},
             "additionalProperties": False,
+        },
+    },
+]
+
+# ======================================================================
+# Frontend tools
+# ======================================================================
+
+FRONTEND_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "add_component",
+        "description": (
+            "Add a component of BESSER's React library to the generated web app, which has only those its pages use: "
+            "the component, the files it imports, its styles and its npm packages. Prefer it to writing a similar "
+            "component yourself. The components: " + ", ".join(component_names()) + "."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
         },
     },
 ]
@@ -449,6 +471,7 @@ def get_all_tools_including_generators() -> list[dict[str, Any]]:
         GENERATOR_TOOLS
         + FILE_TOOLS
         + MODEL_TOOLS
+        + FRONTEND_TOOLS
         + EXECUTION_TOOLS
         + VALIDATION_TOOLS
     )
@@ -462,6 +485,7 @@ _TOOL_MODEL_REQUIREMENTS: dict[str, frozenset[str]] = {
     # Generators: from their registry entry
     **{tool.name: tool.requires for tool in agent_tools()},
     "read_model": frozenset({"domain"}),
+    "add_component": frozenset({"domain", "gui"}),
 }
 
 

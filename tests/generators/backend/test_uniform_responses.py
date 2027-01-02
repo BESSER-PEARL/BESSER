@@ -139,7 +139,7 @@ CLASSES = ["plain", "owner", "pet", "course", "student", "node", "animal", "dog"
 def test_post_put_and_get_answer_one_shape(uniform, name):
     answers = uniform[name]
     get = answers["get"]
-    assert set(get) - {name} == {key for key in get if key.endswith("_ids")}
+    assert all(isinstance(ids, list) for key, ids in get.items() if key != name)
     for route in ("post", "put", "paginated"):
         body = answers[route]
         assert set(body) == set(get), f"{route} /{name}/ answers {sorted(body)}, GET {sorted(get)}"
@@ -153,10 +153,10 @@ def test_put_and_a_detailed_page_answer_the_object_get_reads_back(uniform, name)
 
 
 def test_the_ids_per_to_many_end_keep_their_names(uniform):
-    assert set(uniform["owner"]["post"]) == {"owner", "pets_ids", "animals_ids"}
+    assert set(uniform["owner"]["post"]) == {"owner", "pets", "animals", "pets_ids", "animals_ids"}
     assert uniform["student"]["post"]["course_ids"] == [uniform["course"]["get"]["course"]["id"]]
-    assert set(uniform["course"]["post"]) == {"course", "student_ids"}
-    assert set(uniform["node"]["post"]) == {"node", "children_ids"}
+    assert set(uniform["course"]["post"]) == {"course", "students", "student_ids"}
+    assert set(uniform["node"]["post"]) == {"node", "children", "children_ids"}
     assert uniform["node"]["post"]["node"]["parent_id"] is not None
     assert uniform["dog"]["get"]["dog"]["breed"] == "pug"
 
@@ -222,6 +222,7 @@ def test_web_app_passes_the_option_to_its_backend(monkeypatch, tmp_path, uniform
     class Recorder:
         traced_files = {}
         ai_files = set()
+        _unused_left_out = {}
 
         def __init__(self, model, **kwargs):
             built.update(kwargs)
@@ -240,3 +241,38 @@ def test_web_app_passes_the_option_to_its_backend(monkeypatch, tmp_path, uniform
 def test_the_option_is_declared_off_by_default(generator_id):
     option = get_generator(generator_id).options["uniform_responses"]
     assert option["type"] == "boolean" and option["default"] is False
+
+
+def test_the_ids_of_a_link_to_many_come_back_under_the_name_they_are_sent_with(run_generated_backend, tmp_path):
+    """Also beside the old key, which wins where both have one name; the contract and API.md list the same keys."""
+    def many(name, near, near_type, far, far_type, most="*"):
+        return BinaryAssociation(name, {Property(near, near_type, multiplicity=Multiplicity(0, most)),
+                                        Property(far, far_type, multiplicity=Multiplicity(0, "*"))})
+
+    animal, keeper, toy, cage = (Class(name, {Property("name", StringType)}) for name in ("Animal", "Keeper", "Toy", "Cage"))
+    lives = many("lives", "animals", animal, "cages", cage)
+    model = DomainModel("Zoo", types={animal, keeper, toy, cage, AssociationClass("Stay", set(), lives)}, associations={
+        lives, many("cares", "animals", animal, "caretakers", keeper), many("owns", "owner", animal, "toys", toy, 1),
+        many("parents", "animal", animal, "toy_ids", animal)})
+
+    found = run_generated_backend(model, """
+        for name in ("keeper", "toy", "cage"):
+            for _ in range(2):
+                client.post(f"/{name}/", json={"name": name})
+        sent = {"caretakers": [1, 2], "toys": [2], "cages": [1], "toy_ids": []}
+        created = client.post("/animal/", json={"name": "a", **sent}).json()
+        read = client.get("/animal/1/").json()
+        page = client.get("/animal/paginated/?detailed=true").json()["data"]
+        changed = client.put("/animal/1/", json={"name": "a", "caretakers": [2], "toys": [1, 2], "cages": []}).json()
+        print(json.dumps([created, read, page, changed, client.get("/keeper/2/").json()]))
+    """)
+
+    created, read, (item,), changed, keeper_read = found
+    assert created == read == item == {
+        "animal": {"id": 1, "name": "a"}, "caretakers": [1, 2], "toys": [2], "cages": [1], "toy_ids": [],
+        "keeper_ids": [1, 2], "toys_ids": [2], "cages_ids": [1], "toy_ids_ids": [], "animal_ids": []}
+    assert (changed["caretakers"], changed["toys"], changed["cages"]) == ([2], [1, 2], [])
+    assert keeper_read == {"keeper": {"id": 2, "name": "keeper"}, "animals": [1], "animal_ids": [1]}
+    contract = json.loads((tmp_path / "api_contract.json").read_text(encoding="utf-8"))
+    listed = next(entity for entity in contract["entities"] if entity["name"] == "Animal")["record_ids"]
+    assert sorted(field["name"] for field in listed) == sorted(set(created) - {"animal"})

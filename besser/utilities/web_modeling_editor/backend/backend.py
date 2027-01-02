@@ -14,7 +14,7 @@ import os
 from typing import Optional
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -79,10 +79,15 @@ from besser.utilities.web_modeling_editor.backend.routers import (
 )
 
 # Per-app state, built in the lifespan (see dependencies.py)
+from besser.utilities.web_modeling_editor.backend.dependencies import guard_server_ai_key
 from besser.utilities.web_modeling_editor.backend.services.agent_simulation import AgentSimulatorState
 from besser.utilities.web_modeling_editor.backend.services.deployment.session_store import GitHubSessions
 from besser.utilities.web_modeling_editor.backend.services.kg.validation import consistency_check_slots
-from besser.utilities.web_modeling_editor.backend.services.reverse_engineering import sdmx_import_slots
+from besser.utilities.web_modeling_editor.backend.services.reverse_engineering import (
+    sdmx_import_slots,
+    text_import_slots,
+)
+from besser.utilities.web_modeling_editor.backend.services.server_ai_key import server_ai_rate_limiter
 from besser.utilities.web_modeling_editor.backend.services.validators.alloy.semantic_consistency import (
     semantic_check_slots,
 )
@@ -214,6 +219,10 @@ def _validate_env_vars() -> None:
                 "Optional environment variable %s is not set. "
                 "Related functionality will be unavailable.", var,
             )
+    if optional["OPENAI_API_KEY"] and not settings.github_client_id and not settings.server_ai_allow_anonymous:
+        logger.warning(
+            "OPENAI_API_KEY is set but GitHub sign-in is not, so the AI features refuse every request without its "
+            "own key. Set BESSER_SERVER_AI_ALLOW_ANONYMOUS=true to serve them to anyone who can reach this server.")
 
 
 @asynccontextmanager
@@ -235,8 +244,10 @@ async def lifespan(app: FastAPI):
     # Routes reach this state through the dependencies in dependencies.py.
     app.state.github_sessions = GitHubSessions.create(get_settings())
     app.state.agent_simulator = AgentSimulatorState.create(get_settings())
+    app.state.server_ai_limiter = server_ai_rate_limiter(get_settings())
     app.state.kg_consistency_slots = consistency_check_slots()
     app.state.sdmx_import_slots = sdmx_import_slots()
+    app.state.text_import_slots = text_import_slots()
     app.state.semantic_check_slots = semantic_check_slots()
     runtime = SpecDrivenRuntime.create(get_settings())
     app.state.spec_driven = runtime
@@ -254,7 +265,9 @@ async def lifespan(app: FastAPI):
         name="spec-driven-registry-sweeper",
     )
     durable_run_sweeper = asyncio.create_task(
-        runtime.durable_runs.periodic_sweep(get_settings().llm_download_ttl_seconds),
+        # A run's record stays as long as its download.
+        runtime.durable_runs.periodic_sweep(
+            get_settings().llm_download_ttl_seconds, record_ttl_seconds=get_settings().llm_archive_ttl_seconds),
         name="spec-driven-durable-run-sweeper",
     )
     # A run's owner record (its principal's hash) goes with its download (decision D10).
@@ -300,6 +313,8 @@ app = FastAPI(
     description="Backend services for web modeling editor",
     version=API_VERSION,
     lifespan=lifespan,
+    # Every route, so that none can use the server's OpenAI key unchecked.
+    dependencies=[Depends(guard_server_ai_key)],
 )
 
 # Security middlewares (applied before CORS so headers are set on all responses)
@@ -431,6 +446,7 @@ def get_api_root():
             "get_json_model": "/besser_api/get-json-model",
             "validate_diagram": "/besser_api/validate-diagram",
             "csv_to_domain_model": "/besser_api/csv-to-domain-model",
+            "text_to_domain_model": "/besser_api/text-to-domain-model",
             "get_json_model_from_image": "/besser_api/get-json-model-from-image",
             "get_json_model_from_kg": "/besser_api/get-json-model-from-kg (deprecated, use kg/import-owl + kg/to-class-diagram)",
             "knowledge_graph": "/besser_api/kg/...",

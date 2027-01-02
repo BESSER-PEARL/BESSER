@@ -173,6 +173,21 @@ def test_a_file_another_file_still_uses_is_kept(app):
     assert "`backend/routers/library.py`" in regeneration.note()
 
 
+@pytest.mark.parametrize("line, kept", [
+    ("LIMIT = 8  # as in backend/routers/library.py", False),
+    ('def limit():\n    """As in backend/routers/library.py."""', False),
+    ("from backend.routers import library  # the routes", True),
+    ('APP = "backend.routers.library:router"', True),
+], ids=["comment", "docstring", "import", "string"])
+def test_a_python_file_that_only_speaks_of_a_file_does_not_keep_it(app, line, kept):
+    (app / "launch.py").write_text(line + "\n", encoding="utf-8")
+
+    regeneration = _regenerate(app, shelf_model(library=None))
+
+    assert ("backend/routers/library.py" in regeneration.kept_in_use) is kept
+    assert (app / "backend" / "routers" / "library.py").is_file() is kept
+
+
 def test_attribution_records_the_regenerated_files(app):
     regeneration = _regenerate(app, shelf_model(isbn=True, library=None))
 

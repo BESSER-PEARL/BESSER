@@ -1,7 +1,10 @@
 import datetime
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Union
 from besser.BUML.metamodel.structural import (
+    Class,
     NamedElement,
     Property,
     Type,
@@ -10,7 +13,22 @@ from besser.BUML.metamodel.structural import (
     Enumeration,
     UNLIMITED_MAX_MULTIPLICITY,
     ValidationIssue,
+    Metadata,
 )
+
+_removed: ContextVar = ContextVar("besser_removed_links", default=None)
+
+
+@contextmanager
+def removed_links():
+    """The links that go inside the ``with`` block because an association end gets other objects, in a list."""
+    removed = []
+    token = _removed.set(removed)
+    try:
+        yield removed
+    finally:
+        _removed.reset(token)
+
 
 class AttributeLink():
     """An attribute link is a named slot in an instance, which holds the value of an attribute
@@ -242,40 +260,71 @@ class Object(Instance):
                 return True
         return False
 
+    def add_link(self, target: "Object", end_name: str, name: str = None):
+        """Link this object to ``target`` at the association end ``end_name`` and keep every other link, also
+        one the multiplicity of the association does not allow: ``ObjectModel.validate`` reports it. Calling it
+        twice with the same object stores two links. ``name`` names the link, by default after the two objects.
+
+        Raises:
+            ValueError: The class of this object has no association end ``end_name``.
+            TypeError: ``target`` is not an object.
+        """
+        tgt_end = next((end for end in self.classifier.all_association_ends() if end.name == end_name), None)
+        if tgt_end is None:
+            raise ValueError(f"Association end '{end_name}' not found in class '{self.classifier.name}'")
+        self._check_objects(end_name, [target], target, "Object")
+        src_end = next(end for end in tgt_end.owner.ends if end is not tgt_end)
+        self._create_link(src_end, tgt_end, target, tgt_end.owner, name)
+
+    def _objects_for(self, key: str, value) -> set:
+        """The objects of ``value``, an object or a set of objects, for the association end ``key``."""
+        objects = value if isinstance(value, set) else [value]
+        self._check_objects(key, objects, value, "Object or set of Objects")
+        return set(objects)
+
+    @staticmethod
+    def _check_objects(key: str, objects, value, expected: str):
+        if not all(isinstance(target, Object) for target in objects):
+            raise TypeError(
+                f"Invalid value type for association end '{key}': expected {expected}, "
+                f"but received {type(value).__name__} with value '{value}'."
+            )
+
     def _handle_association_end(self, key: str, value) -> bool:
-        """Handle the case where the key matches an association end."""
+        """Handle the case where the key matches an association end: link this object to ``value`` (an object, a set
+        of objects, or None for no object) and to no other. The links that go are taken from both objects."""
         for tgt_end in self.classifier.all_association_ends():
             if tgt_end.name != key:
                 continue
 
             association = tgt_end.owner
             src_end = next((end for end in association.ends if end != tgt_end), None)
-            old_links = [e_link.owner for e_link in self.link_ends() if e_link.association_end.name == key]
-
-            if isinstance(value, Object):
-                self._create_link(src_end, tgt_end, value, association)
-            elif isinstance(value, set):
-                for item in value:
-                    self._create_link(src_end, tgt_end, item, association)
-            else:
-                raise TypeError(
-                    f"Invalid value type for association end '{key}': expected Object or set of Objects, "
-                    f"but received {type(value).__name__} with value '{value}'."
-                )
-
-            for old_link in old_links:
-                self._delete_link(old_link)
+            targets = set() if value is None else self._objects_for(key, value)
+            for target, link in self._linked_at(tgt_end):
+                if target not in targets:
+                    link._remove()
+            for target in targets - {target for target, _ in self._linked_at(tgt_end)}:
+                if src_end.multiplicity.max == 1:  # the target can have one object there: this one from now on
+                    for _, link in target._linked_at(src_end):
+                        link._remove()
+                self._create_link(src_end, tgt_end, target, association)
             return True
         return False
 
-    def _create_link(self, src_end, tgt_end, target, association):
+    def _linked_at(self, association_end: Property) -> list:
+        """The (object, link) pairs of this object at ``association_end``, with this object at the opposite end."""
+        return [(end.object, link) for link in self.__links for end in link.connections
+                if end.association_end is association_end
+                and any(other is not end and other.object is self for other in link.connections)]
+
+    def _create_link(self, src_end, tgt_end, target, association, name=None):
         """Create a link between the source end and the target object.
 
-        The link is named after the two objects. Object names may contain
+        Without a ``name``, the link is named after the two objects. Object names may contain
         spaces or hyphens (the editor allows them) but a link name may not,
         so they become underscores in the link name only.
         """
-        link_name = re.sub(r"[\s-]", "_", f"{self.name_}_to_{target.name_}")
+        link_name = name or re.sub(r"[\s-]", "_", f"{self.name_}_to_{target.name_}")
         Link(
             name=link_name,
             association=association,
@@ -439,6 +488,14 @@ class Link(NamedElement):
             end.owner = self
         self.__connections = connections
 
+    def _remove(self):
+        """Take the link from the objects it connects."""
+        for end in self.connections:
+            end.object._delete_link(self)
+        removed = _removed.get()
+        if removed is not None:
+            removed.append(self)
+
     def add_to_connection(self, linkEnd):
         """Method to add linkend"""
         linkEnd.owner = self
@@ -453,14 +510,16 @@ class ObjectModel(NamedElement):
     Args:
         name (str): the name of the object model
         objects (set[Object]): set of objects in the model
+        metadata (Metadata): Metadata information for the model, such as its description (None as default)
 
     Attributes:
         name (str): inherited from NamedElement, represents the name of the model
+        metadata (Metadata): inherited from NamedElement, metadata information for the model (None as default)
         objects (set[Object]): set of objects in the model
     """
 
-    def __init__(self, name: str, objects: set[Object] = None):
-        super().__init__(name)
+    def __init__(self, name: str, objects: set[Object] = None, metadata: Metadata = None):
+        super().__init__(name, metadata=metadata)
         self.objects: set[Object] = objects if objects is not None else set()
 
     @property
@@ -509,6 +568,7 @@ class ObjectModel(NamedElement):
         warnings: list[str] = []
 
         self._validate_unique_object_names(errors)
+        self._validate_classifiers(errors)
         self._validate_links(errors)
         self._validate_multiplicities(errors)
         self._validate_enum_values(errors)
@@ -532,6 +592,29 @@ class ObjectModel(NamedElement):
                 ))
             else:
                 seen_names[obj_name] = obj
+
+    def _validate_classifiers(self, errors: list[str]):
+        """Validate that no object is of an abstract class, and that its slots are attributes of its class."""
+        for obj in sorted(self.__objects, key=lambda o: o.name_):
+            cls = obj.classifier
+            if not isinstance(cls, Class):
+                continue
+            if cls.is_abstract:
+                concrete = sorted(c.name for c in cls.all_specializations() if not c.is_abstract)
+                hint = f" Use one of its concrete subclasses, such as '{concrete[0]}'." if concrete else ""
+                errors.append(ValidationIssue(
+                    f"Object '{obj.name_}' is an instance of the abstract class '{cls.name}', "
+                    f"which cannot have instances.{hint}",
+                    obj,
+                ))
+            attributes = cls.all_attributes()
+            for slot in obj.slots:
+                if slot.attribute not in attributes:
+                    errors.append(ValidationIssue(
+                        f"Object '{obj.name_}' has a value for the attribute '{slot.attribute.name}', "
+                        f"which its class '{cls.name}' does not have.",
+                        obj,
+                    ))
 
     def _validate_links(self, errors: list[str]):
         """Validate that each link is well-formed and typed correctly."""

@@ -35,7 +35,7 @@ Endpoints
        :doc:`configuration`). A resume counts against both caps the same way.
    * - ``/spec-driven/preview``
      - POST
-     - Pre-flight plan (primary model + target generator). No API key, no
+     - Pre-flight plan (primary model, estimated turns and cost). No API key, no
        LLM call. For ``mode: "modify"`` it also returns ``model_change``
        (see :ref:`spec-driven-preview-model-change`).
    * - ``/spec-driven/config``
@@ -110,7 +110,7 @@ Endpoints
        ``.env`` files) are left as they are. A file the app's own
        ``.gitignore`` files exclude is sent only when the repository already
        tracks it, as ``git add`` does, or when it is a built file the app's
-       code opens. ``warnings`` names each file over GitHub's 100 MB,
+       code opens or the project's own source in a folder named as a build's. ``warnings`` names each file over GitHub's 100 MB,
        which is left out. ``deploy_config.owner`` is the
        owner of an existing repo (an organization or another user; the
        signed-in user when omitted). ``deploy_config.base_commit_sha``
@@ -319,9 +319,18 @@ Request body
        the ids the server has configured are honoured (the primary, an entry in
        ``BESSER_FREE_LLM_ALT_MODELS``, or the fallback model); any other value
        is ignored and the run pins to the primary rather than erroring.
+   * - ``simple_llm``
+     - object (optional)
+     - A second, cheaper model for the simple steps of the run:
+       ``{provider, llm_model, api_key, base_url}``, each under the rules of the
+       field of that name above, so it needs a key of its own unless its provider
+       is a keyless tier, and ``sponsored`` needs the ``demo_token``. An error names
+       the field (``simple_llm``). Left out or ``null``, the run uses one model. With a
+       Claude, OpenAI or Mistral first model it usually makes the run cost more, not
+       less. See :ref:`spec-driven-two-models`.
    * - ``max_cost_usd``
      - float
-     - Soft spend cap, clamped to the server hard cap (default 5.0, max 5.0).
+     - Soft spend cap for all the run's models together, clamped to the server hard cap (default 5.0, max 5.0).
    * - ``max_runtime_seconds``
      - int
      - Soft runtime cap, clamped to the server hard cap (default 2400, max 2400).
@@ -446,7 +455,9 @@ SSE event types
    * - Event
      - Meaning
    * - ``start``
-     - Run accepted; carries ``runId``, provider, model, and caps.
+     - Run accepted; carries ``runId``, ``provider``, ``llmModel`` and the caps ``maxCost`` and
+       ``maxRuntime``. In a run with a second model (``simple_llm``) also ``simpleLlm``:
+       its ``provider`` and ``llmModel``. A run with one model has no such field.
    * - ``phase``
      - Pipeline advanced to a phase: ``select``, ``generate``, ``gap``,
        ``customize``, ``validate``. Carries the run's ``usd``, ``turns`` and
@@ -545,7 +556,7 @@ SSE event types
        additive), ``cancelled`` (true
        when a cancel request was honoured after the run had written files, so
        the output is what it had made by then; a run the server stopped because
-       nobody followed it reads the same; it is stored with the event, so a
+       nobody followed it adds ``reason: "abandoned"``; it is stored with the event, so a
        replay carries it, and the run's status is ``cancelled``, or
        ``abandoned`` for the server's stop; when the cancel stopped work that
        was still running, the run is ``incomplete`` with ``blockerCount`` 0, as
@@ -638,11 +649,17 @@ SSE event types
      - ``INVALID_KEY`` / ``UPSTREAM_LLM`` / ``INTERNAL`` / ``BAD_REQUEST`` /
        ``CANCELLED`` are terminal; ``COST_CAP`` / ``TIMEOUT`` / ``INCOMPLETE``
        are non-terminal warnings emitted just before ``done``. Carries
-       ``code`` and ``message``. A run the server process stopped ends with
+       ``code`` and ``message``. A key refused after it answered earlier in the
+       run is ``INCOMPLETE``, not ``INVALID_KEY``, when the run wrote files (a
+       resumed run keeps ``INVALID_KEY`` and its workspace). A refused key of the second model
+       (``simple_llm``) is always ``INCOMPLETE``, and names that model: the first one does its
+       steps. A run with a second model starts with one ``INCOMPLETE`` when that usually costs
+       more (:ref:`when a second model saves money <spec-driven-two-models-cost>`). A run the
+       server process stopped ends with
        ``INTERNAL``, ``resumeAvailable`` and ``cause``: ``"shutdown"`` when a
        SIGTERM ended it (new starts then answer ``503`` with ``Retry-After``),
-       ``"worker_lost"`` when the next start found it without a terminal
-       frame (see :doc:`runs`); the ``CANCELLED`` event of a run
+       ``"worker_lost"`` when the next start, or the next read after a store
+       failure, found it without a terminal frame (see :doc:`runs`); the ``CANCELLED`` event of a run
        stopped because no subscriber came back adds ``reason: "abandoned"``
        and ``resumeAvailable``.
 
@@ -686,7 +703,8 @@ The response is a Server-Sent Events stream::
 
 Then issue a ``GET`` to the ``downloadUrl`` to retrieve the ZIP — it is
 re-fetchable for ``BESSER_LLM_ARCHIVE_TTL_SECONDS`` (24 hours by default),
-longer than the run's workspace, which a modify run or a push needs.
+longer than the run's workspace. A modify run or a push starts from the
+workspace, or from the ZIP once the workspace is gone.
 
 .. note::
    The frames above are shown without their sequence number for readability.

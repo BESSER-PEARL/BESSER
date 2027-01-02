@@ -6,6 +6,7 @@ import actually produces.
 """
 
 import copy
+import uuid
 
 from besser.BUML.metamodel.state_machine.agent import Agent, AgentReply
 from besser.BUML.metamodel.state_machine.state_machine import Body
@@ -28,6 +29,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
 from besser.utilities.web_modeling_editor.backend.services.converters.layout_adoption import (
     adopt_existing_layout,
     adopt_layout,
+    adopt_project,
 )
 
 
@@ -153,6 +155,58 @@ def test_renamed_state_keeps_its_place_when_its_connections_say_so(tmp_path):
     assert report["edgesKept"] == 3 and report["edgesAdded"] == 1
 
 
+def orders_model(customer="Customer", order_multiplicity=Multiplicity(0, "*")):
+    """Order with two relations to the same class, the multiplicities as the editor draws them."""
+    order, person = Class("Order"), Class(customer)
+    return class_buml_to_json(DomainModel("Shop", types={order, person}, associations={
+        BinaryAssociation(name, ends={
+            Property(f"{name}_orders", order, multiplicity=order_multiplicity),
+            Property(name, person, multiplicity=Multiplicity(1, 1)),
+        }) for name in ("buyer", "payer")
+    }))
+
+
+def drawn_orders():
+    """``orders_model`` as drawn in the editor: marked as unedited, each relation with bends of its own."""
+    model = laid_out(orders_model())
+    for index, edge in enumerate(model["edges"]):
+        edge["data"]["multiplicitiesAsDrawn"] = "source"
+        edge["data"]["points"] = [{"x": index, "y": index}]
+    return model
+
+
+def test_relations_with_the_drawn_multiplicities_keep_their_layout_after_a_class_rename():
+    existing = drawn_orders()
+    model, report = adopt_layout(existing, orders_model(customer="Client"))
+
+    old = by_name(existing)["Customer"]
+    assert [item["to"] for item in report["renamed"]] == ["Client"]
+    assert (by_name(model)["Client"]["id"], by_name(model)["Client"]["position"]) == (old["id"], old["position"])
+    assert report["edgesKept"] == 2
+
+
+def test_parallel_relations_with_the_drawn_multiplicities_are_not_swapped():
+    existing, imported = drawn_orders(), orders_model()
+    old = {edge["data"]["name"]: edge for edge in existing["edges"]}
+    imported["edges"].sort(key=lambda edge: edge["data"]["name"])
+    existing["edges"].sort(key=lambda edge: edge["data"]["name"], reverse=True)
+
+    model, _ = adopt_layout(existing, imported)
+
+    for edge in model["edges"]:
+        before = old[edge["data"]["name"]]
+        assert (edge["id"], edge["data"]["points"]) == (before["id"], before["data"]["points"])
+
+
+def test_multiplicities_from_the_file_are_not_marked_as_drawn():
+    model, report = adopt_layout(drawn_orders(), orders_model(order_multiplicity=Multiplicity(1, 5)))
+
+    assert report["edgesKept"] == 2
+    for edge in model["edges"]:
+        assert "1..5" in (edge["data"]["sourceMultiplicity"], edge["data"]["targetMultiplicity"])
+        assert "multiplicitiesAsDrawn" not in edge["data"]
+
+
 def test_unconnected_renamed_class_reads_as_removed_and_added():
     existing = laid_out(library_model(extra_class="Shelf"))
     model, report = adopt_layout(existing, library_model(extra_class="Rack"))
@@ -269,3 +323,22 @@ def test_empty_existing_diagram_keeps_the_imported_layout(tmp_path):
                                             imported, "AgentDiagram")
     assert [n["position"] for n in model["nodes"]] == [n["position"] for n in imported["nodes"]]
     assert [w["code"] for w in warnings] == ["layout-adopted"] + ["element-added"] * 3
+
+
+def test_a_project_keeps_the_ids_of_every_diagram_and_the_references_between_them():
+    def project(prefix, model):
+        """A class diagram, a diagram ``adopt_layout`` does not handle that names one of its classes, and a new one."""
+        book = next(node["id"] for node in model["nodes"] if node["data"]["name"] == "Book")
+        return {"id": f"{prefix}-project", "diagrams": {
+            "ClassDiagram": [{"id": f"{prefix}-classes", "title": "Library", "model": model}],
+            "KnowledgeGraphDiagram": [{"id": f"{prefix}-graph", "title": "Example",
+                               "model": {"type": "KnowledgeGraphDiagram", "nodes": [{"id": str(uuid.uuid4()), "classId": book}]}}],
+            "NNDiagram": []}}
+
+    existing = project("old", laid_out(library_model()))
+
+    assert adopt_project(existing, project("new", library_model())) == existing
+
+    changed = adopt_project(existing, project("new", library_model(extra_class="Rack")))
+    assert changed["diagrams"]["KnowledgeGraphDiagram"] == existing["diagrams"]["KnowledgeGraphDiagram"]
+    assert _ids(existing["diagrams"]["ClassDiagram"][0]["model"])[0] < _ids(changed["diagrams"]["ClassDiagram"][0]["model"])[0]

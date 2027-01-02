@@ -42,6 +42,7 @@ from besser.spec_driven_agent.providers.llm_client import (
     LLMProvider,
     create_llm_client,
 )
+from besser.spec_driven_agent.pipeline.model_router import SecondModel
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.utilities.workspace_fs import walk_plain
 
@@ -89,6 +90,10 @@ class LLMGenerator(GeneratorInterface):
         enable_toolchain_validation: Let validation shell out to ``tsc`` /
             ``cargo`` / ``kotlinc`` / ``javac`` when they are installed. Off by default;
             slower and dependent on what the host happens to have.
+        simple_llm: A second, cheaper model for the simple steps of the run: a dict with ``provider``,
+            ``llm_model``, ``api_key`` and ``base_url``, each as the argument of that name. Left out,
+            the first model's provider picks its own cheap model for planning calls. Where it has one
+            (Claude, OpenAI, Mistral), a second model usually makes the run cost more, not less.
     """
 
     def __init__(
@@ -112,6 +117,7 @@ class LLMGenerator(GeneratorInterface):
         primary_kind: str | None = None,
         allow_shell_tools: bool = False,
         enable_toolchain_validation: bool = False,
+        simple_llm: dict | None = None,
     ):
         # ``model`` (DomainModel) is optional — generation
         # can also be driven from a state machine, agent, GUI, object,
@@ -147,6 +153,9 @@ class LLMGenerator(GeneratorInterface):
         self.max_cost_usd = max_cost_usd
         self.max_runtime_seconds = max_runtime_seconds
 
+        # Also personalizes a web app's agent: an OpenAI key, never one for another service.
+        self._openai_api_key = api_key if provider == "openai" and not base_url else None
+
         # Create client via factory (handles API key resolution per provider)
         self.llm_client: LLMProvider = create_llm_client(
             provider=provider,
@@ -154,6 +163,10 @@ class LLMGenerator(GeneratorInterface):
             model=llm_model,
             base_url=base_url,
         )
+        try:
+            self.simple_llm = SecondModel.create(**simple_llm) if simple_llm else None
+        except ValueError as exc:
+            raise type(exc)(f"simple_llm (the second model): {exc}") from exc
 
     def generate(self) -> str:
         """
@@ -178,6 +191,7 @@ class LLMGenerator(GeneratorInterface):
             gui_model=self.gui_model,
             agent_model=self.agent_model,
             agent_config=self.agent_config,
+            openai_api_key=self._openai_api_key,
             object_model=self.object_model,
             state_machines=self.state_machines,
             quantum_circuit=self.quantum_circuit,
@@ -188,6 +202,7 @@ class LLMGenerator(GeneratorInterface):
             primary_kind=self.primary_kind,
             allow_shell_tools=self.allow_shell_tools,
             enable_toolchain_validation=self.enable_toolchain_validation,
+            simple_llm=self.simple_llm,
         )
         result = self._orchestrator.run(self.instructions)
 

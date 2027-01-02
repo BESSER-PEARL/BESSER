@@ -172,7 +172,6 @@ def test_run_calls_phase1_but_modify_skips_it(tmp_path, monkeypatch):
     calls: list[str] = []
     monkeypatch.setattr(orch, "_run_phase1", lambda instr: calls.append("phase1"))
     # Neutralise the rest of the pipeline so this is a pure control-flow test.
-    monkeypatch.setattr(orch, "_run_phase0_5_metadata", lambda instr: None)
     monkeypatch.setattr(orch, "_apply_adaptive_budget", lambda: None)
     monkeypatch.setattr(orch, "_validate_phase1_output", lambda: [])
     monkeypatch.setattr(orch, "_run_phase2", lambda instr, extra_issues=None: None)
@@ -701,7 +700,6 @@ def test_modify_run_raises_output_budget(tmp_path, monkeypatch):
         orch2._generator_used = "python"
 
     monkeypatch.setattr(orch2, "_run_phase1", _fake_phase1)
-    monkeypatch.setattr(orch2, "_run_phase0_5_metadata", lambda instr: None)
     monkeypatch.setattr(orch2, "_validate_phase1_output", lambda: [])
     monkeypatch.setattr(orch2, "_run_phase2", lambda instr, extra_issues=None: None)
     monkeypatch.setattr(orch2, "_create_snapshot", lambda: None)

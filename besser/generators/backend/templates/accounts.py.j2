@@ -1,0 +1,973 @@
+"""Accounts: only a signed-in account may use this API.
+
+main_api.py calls ``install(app)``, which puts ``SignedIn`` in front of the whole app: a request
+without a session is refused before any route sees it, also a route, a mounted app, static files or
+a WebSocket you add in extensions.py (a middleware you add there runs before it, and one that
+answers by itself answers anyone). A request is let through without a session only when its
+method and path are in ``PUBLIC_ROUTES``; add yours there:
+``accounts.PUBLIC_ROUTES.add(("GET", "/catalog/"))``. In your own route,
+``account: Account = Depends(accounts.signed_in)`` is who calls it and
+``Depends(accounts.administrator)`` refuses a member.
+
+The first account is made with ``POST /auth/sign-up`` and is the administrator: it takes the setup
+code that the log of this backend shows at its start, so that only who runs the app can make it.
+Sign-up then closes and the administrator adds the others, each with a link that is good once and on
+which its person chooses a password. ``python accounts.py NAME`` makes such a link for an account
+whose password is forgotten. A session is a random token sent as
+``Authorization: Bearer <token>``. The database keeps only its SHA-256, so there is no secret
+key in this app. Passwords are stored as argon2 hashes.
+
+The accounts are in their own tables, ``besser_account``, ``besser_session`` and ``besser_invitation``,
+beside the tables of the model; no class of the model is an account.
+{% if providers %}
+
+An account can also be made for an e-mail address. Its person signs in with {{ providers }}: see
+sign_in_providers.py. The first sign-in ties the account to that identity at the provider, and from then
+on the address opens it to nobody else. These accounts add the tables ``besser_email``,
+``besser_identity``, ``besser_sign_in`` and ``besser_removed``.
+{% endif %}
+"""
+
+import hashlib
+import ipaddress
+import logging
+import math
+import os
+import re
+import secrets
+import sys
+import threading
+import time
+import unicodedata
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from typing import List, Literal, Optional
+
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
+from fastapi.concurrency import run_in_threadpool
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+from limits import parse
+from limits.storage import MemoryStorage
+from limits.strategies import MovingWindowRateLimiter
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import DateTime, ForeignKey, Integer, String, delete, func, select
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from starlette.requests import HTTPConnection
+
+from database import SessionLocal
+
+logger = logging.getLogger(__name__)
+
+ADMINISTRATOR = "administrator"
+MEMBER = "member"
+#: How long a sign-in lasts.
+SESSION_LIFETIME = timedelta(hours=12)
+#: How long the link for a new account or a forgotten password is good for, once.
+INVITATION_LIFETIME = timedelta(days=7)
+#: Sign-in attempts allowed before 429: for one user name from one address (so that nobody is kept out
+#: by what others type), for one user name from everywhere (a right password starts both counts again),
+#: and for one address. Counted in the memory of this process.
+ATTEMPTS_PER_NAME = parse("5 per 15 minutes")
+ATTEMPTS_PER_NAME_ANYWHERE = parse("50 per 15 minutes")
+ATTEMPTS_PER_CLIENT = parse("60 per 15 minutes")
+#: The requests let through without a session, as (method, path): the exact path, so one with a
+#: parameter cannot be open. install() adds the pages of the API's docs.
+PUBLIC_ROUTES = {
+    ("GET", "/"),
+    ("GET", "/health"),
+    ("GET", "/auth/status"),
+    ("POST", "/auth/sign-up"),
+    ("POST", "/auth/sign-in"),
+    ("POST", "/auth/invitation"),
+    ("POST", "/auth/invitation/accept"),
+}
+
+
+############################################
+#
+#   Tables
+#
+############################################
+
+class _Base(DeclarativeBase):
+    """A base of its own: the classes of the model never meet these two."""
+
+
+class _AccountRow(_Base):
+    __tablename__ = "besser_account"
+
+    # Numbered here, not by the database: two first accounts made at the same moment both ask
+    # for number 1, and the database refuses the second.
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    username: Mapped[str] = mapped_column(String(254), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(255))
+    role: Mapped[str] = mapped_column(String(20))
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+
+
+class _SessionRow(_Base):
+    __tablename__ = "besser_session"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("besser_account.id", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+
+
+class _InvitationRow(_Base):
+    """The link on which the person of an account chooses a password: one at a time."""
+
+    __tablename__ = "besser_invitation"
+
+    account_id: Mapped[int] = mapped_column(ForeignKey("besser_account.id", ondelete="CASCADE"), primary_key=True,
+                                            autoincrement=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+
+
+{% if providers %}
+class _EmailRow(_Base):
+    """The address of the person an account is for."""
+
+    __tablename__ = "besser_email"
+
+    account_id: Mapped[int] = mapped_column(ForeignKey("besser_account.id", ondelete="CASCADE"), primary_key=True,
+                                            autoincrement=False)
+    email: Mapped[str] = mapped_column(String(254), unique=True)
+
+
+class _IdentityRow(_Base):
+    """Who signs in to an account at a provider: one identity for an account, one account for an identity."""
+
+    __tablename__ = "besser_identity"
+
+    account_id: Mapped[int] = mapped_column(ForeignKey("besser_account.id", ondelete="CASCADE"), primary_key=True,
+                                            autoincrement=False)
+    # The SHA-256 of the issuer and the subject: the same on every database, whatever it does with capitals.
+    identity: Mapped[str] = mapped_column(String(64), unique=True)
+
+
+class _SignInRow(_Base):
+    """A sign-in on its way: to the provider, then, with ``account_id``, back to the page that started it."""
+
+    __tablename__ = "besser_sign_in"
+
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    challenge: Mapped[str] = mapped_column(String(43))
+    provider: Mapped[Optional[str]] = mapped_column(String(20))
+    browser_hash: Mapped[Optional[str]] = mapped_column(String(64))
+    nonce: Mapped[Optional[str]] = mapped_column(String(43))
+    code_verifier: Mapped[Optional[str]] = mapped_column(String(43))
+    account_id: Mapped[Optional[int]] = mapped_column(Integer)
+
+
+class _RemovedRow(_Base):
+    """Who had an account that an administrator removed: ``SIGN_IN_DOMAINS`` gives that person no new one."""
+
+    __tablename__ = "besser_removed"
+
+    # The SHA-256 of an address, or an identity as in ``besser_identity``.
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+
+
+{% endif %}
+#: In place of a password hash: the account has no password, so none is right.
+NO_PASSWORD = "!"
+
+_engine = SessionLocal.kw["bind"]
+_Base.metadata.create_all(_engine)
+# Sessions of its own: the rules database.py checks at each commit are about the model's records.
+_Sessions = sessionmaker(bind=_engine, autoflush=False, expire_on_commit=False)
+
+_hasher = PasswordHasher()
+# One argon2 hash takes 64 MiB for a moment: two are computed at a time and eight requests may
+# wait for their turn. Any more are told to come back, so that sign-ins never use up the threads
+# every other request needs.
+_hashing = threading.BoundedSemaphore(2)
+_in_line = threading.BoundedSemaphore(10)
+# Verified when the user name is unknown, so that answer takes as long as a wrong password.
+_STAND_IN_HASH = _hasher.hash(secrets.token_urlsafe(16))
+_limiter = MovingWindowRateLimiter(MemoryStorage())
+_SCHEME = {"type": "http", "scheme": "bearer", "description": "The access_token that POST /auth/sign-in answers."}
+
+
+def _letters(code: str) -> str:
+    """A setup code however it is typed: small letters, spaces and dashes make no difference."""
+    return re.sub(r"[\s-]", "", code).upper()
+
+
+def _new_setup_code() -> str:
+    """Two groups of letters and digits that are not taken for one another."""
+    letters = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(8))
+    return f"{letters[:4]}-{letters[4:]}"
+
+
+#: What the first account is made with: ``SETUP_CODE`` in the environment, else a new one at each start. With more
+#: than one worker process, set it: each would have its own.
+SETUP_CODE = os.environ.get("SETUP_CODE", "")
+if len(_letters(SETUP_CODE)) < 8:
+    if SETUP_CODE:
+        logger.warning("SETUP_CODE has fewer than 8 letters and digits and is not used.")
+    SETUP_CODE = _new_setup_code()
+
+
+############################################
+#
+#   What the routes take and answer
+#
+############################################
+
+def _normal_username(value: str) -> str:
+    """One spelling per user name: 'Ada' and 'ada' are the same account."""
+    return unicodedata.normalize("NFKC", value).strip().casefold()
+
+
+{% if providers %}
+def _normal_email(value: str) -> str:
+    """One spelling per address. Only A to Z change: two addresses that just look alike stay two."""
+    return re.sub("[A-Z]+", lambda capitals: capitals[0].lower(), value.strip())
+
+
+{% endif %}
+class Account(BaseModel):
+    id: int
+    username: str
+    role: Literal["administrator", "member"]
+{% if providers %}
+    provider_only: bool  # it has no password
+{% endif %}
+
+
+class SessionOpened(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_at: str
+    account: Account
+
+
+class SignIn(BaseModel):
+    username: str = Field(max_length=254)
+    password: str = Field(max_length=128)
+
+    @field_validator("username")
+    @classmethod
+    def one_spelling(cls, value: str) -> str:
+        return _normal_username(value)
+
+
+class NewPassword(BaseModel):
+    password: str = Field(min_length=8, max_length=128)
+
+
+class NewUserName(BaseModel):
+    username: str = Field(min_length=3, max_length=254)
+
+    @field_validator("username")
+    @classmethod
+    def one_spelling_without_spaces(cls, value: str) -> str:
+        value = _normal_username(value)
+        if not 3 <= len(value) <= 254 or any(c.isspace() or not c.isprintable() for c in value):
+            raise ValueError("A user name has 3 to 254 characters and no spaces")
+        return value
+
+
+class SignUp(NewPassword, NewUserName):
+    setup_code: str = Field(default="", max_length=128)  # left out, the answer says where it is
+
+
+class NewAccount(NewUserName):
+    role: Literal["administrator", "member"] = MEMBER
+    password: Optional[str] = Field(default=None, min_length=8, max_length=128)
+
+
+class Invitation(BaseModel):
+    """For the person of an account: with the token, they choose a password at ``POST /auth/invitation/accept``."""
+
+    invitation: str
+    expires_at: str
+
+
+class AddedAccount(Account):
+    invitation: Optional[str] = None  # when it was added without a password
+    expires_at: Optional[str] = None
+
+
+class InvitationToken(BaseModel):
+    token: str = Field(max_length=100)
+
+
+class AcceptedInvitation(InvitationToken, NewPassword):
+    pass
+
+
+class InvitedPerson(BaseModel):
+    username: str
+
+
+class ListedAccount(Account):
+    #: Whether its person has yet to choose the first password.
+    waiting: bool = False
+{% if providers %}
+    email: Optional[str] = None
+    # Whether somebody signed in with the address: from then on it opens the account to nobody else.
+    email_used: bool = False
+{% endif %}
+
+
+{% if providers %}
+class EmailAddress(BaseModel):
+    email: str = Field(max_length=254)
+
+    @field_validator("email")
+    @classmethod
+    def an_address(cls, value: str) -> str:
+        value = _normal_email(value)
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value) or not value.isprintable():
+            raise ValueError("This is not an e-mail address")
+        return value
+
+
+class NewPerson(EmailAddress):
+    role: Literal["administrator", "member"] = MEMBER
+
+
+{% endif %}
+class AccountChange(BaseModel):
+    role: Optional[Literal["administrator", "member"]] = None
+    password: Optional[str] = Field(default=None, min_length=8, max_length=128)
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class Status(BaseModel):
+    sign_up_open: bool
+
+
+############################################
+#
+#   Who is calling
+#
+############################################
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _digest(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _account(row: _AccountRow) -> Account:
+    return Account(id=row.id, username=row.username, role=row.role{% if providers %}, provider_only=row.password_hash == NO_PASSWORD{% endif %})
+
+
+def _path(scope) -> str:
+    """The path as the routes see it: without the prefix the app is served under, if any."""
+    path, root = scope["path"], scope.get("root_path", "")
+    return path[len(root):] if root and path.startswith(root + "/") else path
+
+
+def _token(scope) -> Optional[str]:
+    """The token of ``Authorization: Bearer <token>``; None for any other header or none."""
+    for name, value in scope.get("headers") or ():
+        if name == b"authorization":
+            scheme, _, token = value.decode("latin-1").partition(" ")
+            return token.strip() or None if scheme.lower() == "bearer" else None
+    return None
+
+
+def _account_of(token: str) -> Optional[Account]:
+    with _Sessions() as db:
+        row = db.execute(
+            select(_AccountRow).join(_SessionRow, _SessionRow.account_id == _AccountRow.id)
+            .where(_SessionRow.token_hash == _digest(token), _SessionRow.expires_at > _now())
+        ).scalar_one_or_none()
+        return _account(row) if row is not None else None
+
+
+class SignedIn:
+    """In front of the whole app (ASGI middleware): lets a request through when it carries a session
+    or is one of ``PUBLIC_ROUTES``, and refuses any other before a route, a mounted app or a
+    WebSocket sees it."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
+        # HEAD is GET without the body: open where GET is.
+        method = "GET" if scope.get("method") == "HEAD" else scope.get("method")
+        if scope["type"] == "http" and (method, _path(scope)) in PUBLIC_ROUTES:
+            return await self.app(scope, receive, send)
+        token, status, refusal = _token(scope), 401, "Sign in to continue"
+        try:
+            account = await run_in_threadpool(_account_of, token) if token else None
+        except SQLAlchemyError as failure:
+            logger.error("The session could not be looked up: %s", type(failure).__name__)
+            account, status, refusal = None, 503, "The accounts cannot be read at the moment. Try again."
+        if account is None:
+            if scope["type"] == "websocket":
+                return await send({"type": "websocket.close", "code": 1008})
+            headers = {"WWW-Authenticate": "Bearer"} if status == 401 else {"Retry-After": "1"}
+            return await JSONResponse({"error": refusal, "message": refusal, "detail": refusal}, status_code=status,
+                                      headers=headers)(scope, receive, send)
+        await self.app(scope, receive, send)
+
+
+def signed_in(request: HTTPConnection) -> Account:
+    """The account of the session the request carries, read when the route runs: a session ended
+    while the request was on its way is refused. A route in ``PUBLIC_ROUTES`` that asks for it
+    answers 401 to a request without a session."""
+    account = _account_of(_token(request.scope) or "")
+    if account is None:
+        raise HTTPException(status_code=401, detail="Sign in to continue", headers={"WWW-Authenticate": "Bearer"})
+    return account
+
+
+def administrator(account: Account = Depends(signed_in)) -> Account:
+    """The signed-in account when it is an administrator; 403 for a member."""
+    if account.role != ADMINISTRATOR:
+        raise HTTPException(status_code=403, detail="Only an administrator can do this")
+    return account
+
+
+############################################
+#
+#   Passwords and sessions
+#
+############################################
+
+@contextmanager
+def _turn():
+    """A turn at hashing; 503 when too many requests already wait for one."""
+    if not _in_line.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail="Too many people sign in at this moment. Try again.",
+                            headers={"Retry-After": "1"})
+    try:
+        with _hashing:
+            yield
+    finally:
+        _in_line.release()
+
+
+def _hash(password: str) -> str:
+    with _turn():
+        return _hasher.hash(password)
+
+
+#: The words that most guessed passwords are made of.
+_COMMON = frozenset("""
+    password passwort passwd motdepasse contrasena senha admin administrator root user login welcome letmein changeme
+    secret default guest test qwerty qwertz azerty qwertyuiop asdfgh asdfghjkl zxcvbn zxcvbnm qazwsx qazwsxedc iloveyou
+    princess sunshine football baseball basketball superman batman dragon monkey shadow master michael jennifer jordan
+    charlie whatever trustno starwars pokemon computer internet samsung google facebook summer winter spring autumn
+    hello freedom killer hunter abc abcd abcdef abcdefgh besser
+""".split())
+_LOOKALIKES = str.maketrans("013457@$!", "oleastasi")
+
+
+def _check_password(password: str, username: str) -> None:
+    """Refuse (422) a password that is among the first ones somebody would try for this account."""
+    plain = password.casefold()
+    words = {re.sub(r"[\W\d_]+", "", plain), re.sub(r"[\W\d_]+", "", plain.rstrip("0123456789!?.*#$").translate(_LOOKALIKES))}
+    steps = {ord(after) - ord(before) for before, after in zip(plain, plain[1:])}
+    name = username.partition("@")[0]
+    halves = {word[:len(word) // 2] for word in words if word and word[:len(word) // 2] * 2 == word}
+    left = plain.replace(name, "") if len(name) > 2 else plain
+    if ((words | halves) & _COMMON or words == {""} and len(plain) < 12 or len(set(plain)) < 4
+            or steps <= {0, 1} or steps <= {0, -1} or len(left) < 4):
+        raise HTTPException(status_code=422, detail="This password is easy to guess. Use a longer one that only you "
+                                                    "would think of, such as four words that do not belong together.")
+
+
+def _password_is(password_hash: str, password: str) -> bool:
+    """Whether the password is the hashed one. Called inside ``_turn()``."""
+    if password_hash == NO_PASSWORD:
+        password_hash, password = _STAND_IN_HASH, ""  # wrong, and it takes as long as any other
+    try:
+        return _hasher.verify(password_hash, password)
+    except (VerificationError, InvalidHashError):
+        return False
+
+
+def _client(request: Request) -> str:
+    """The address an attempt is counted for. Whoever has an IPv6 address has a whole network of 2^64 of them."""
+    address = request.client.host if request.client else "unknown"
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    return str(ipaddress.ip_network((ip, 64), strict=False)) if ip.version == 6 and not ip.ipv4_mapped else address
+
+
+def _count_attempt(limit, key: str) -> None:
+    """Count one attempt, before the password is looked at; 429 when it is one too many."""
+    if not _limiter.hit(limit, "sign-in", key):
+        wait = max(1, math.ceil(_limiter.get_window_stats(limit, "sign-in", key).reset_time - time.time()))
+        minutes = math.ceil(wait / 60)
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many attempts. Try again in {minutes} minute{'s' if minutes > 1 else ''}.",
+            headers={"Retry-After": str(wait)})
+
+
+def _save(db) -> None:
+    """Commit. A failure of the database is answered without its text, which can hold a password hash."""
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise
+    except SQLAlchemyError as failure:
+        db.rollback()
+        logger.error("The accounts could not be saved: %s", type(failure).__name__)
+        raise HTTPException(status_code=503, detail="The accounts could not be saved. Try again.") from None
+
+
+def _open_session(db, row: _AccountRow, checked_hash: Optional[str] = None) -> SessionOpened:
+    """Store a new session of the account. With ``checked_hash``, the password hash that was just
+    verified: 401 when the password was changed meanwhile."""
+    db.execute(delete(_SessionRow).where(_SessionRow.expires_at <= _now()))
+    token, expires_at = secrets.token_urlsafe(32), _now() + SESSION_LIFETIME
+    db.add(_SessionRow(token_hash=_digest(token), account_id=row.id, expires_at=expires_at))
+    if checked_hash is not None:
+        # The session is written first, which holds back a change of the password until the commit;
+        # then the hash is read again (and locked, where the database can).
+        db.flush()
+        stored = db.scalar(select(_AccountRow.password_hash).where(_AccountRow.id == row.id).with_for_update())
+        if stored != checked_hash:
+            db.rollback()
+            raise HTTPException(status_code=401, detail="Wrong user name or password")
+    _save(db)
+    return SessionOpened(access_token=token, expires_at=expires_at.isoformat(timespec="seconds") + "Z",
+                         account=_account(row))
+
+
+def _invite(db, account_id: int) -> Invitation:
+    """A new link for the person of the account, in place of an earlier one. The caller commits."""
+    db.execute(delete(_InvitationRow).where(_InvitationRow.account_id == account_id))
+    token, expires_at = secrets.token_urlsafe(32), _now() + INVITATION_LIFETIME
+    db.add(_InvitationRow(account_id=account_id, token_hash=_digest(token), expires_at=expires_at))
+    return Invitation(invitation=token, expires_at=expires_at.isoformat(timespec="seconds") + "Z")
+
+
+def _invited(db, token: str) -> _AccountRow:
+    """The account whose person was given this link."""
+    row = db.execute(
+        select(_AccountRow).join(_InvitationRow, _InvitationRow.account_id == _AccountRow.id)
+        .where(_InvitationRow.token_hash == _digest(token), _InvitationRow.expires_at > _now())
+    ).scalar_one_or_none()
+    if row is None:
+        # Not 401: that is the answer to a session that has ended.
+        raise HTTPException(status_code=400, detail="This link is no longer valid: it was used, it is too old, or a newer "
+                                                    "one was made. Ask an administrator of the app for a new link.")
+    return row
+
+
+def _set_password(db, row: _AccountRow, password_hash: str) -> None:
+    """A new password ends the sessions of the account and the link to choose one. The caller commits."""
+    row.password_hash = password_hash
+    db.execute(delete(_SessionRow).where(_SessionRow.account_id == row.id))
+    db.execute(delete(_InvitationRow).where(_InvitationRow.account_id == row.id))
+
+
+def _listed(db, row: _AccountRow) -> ListedAccount:
+{% if providers %}
+    email = db.get(_EmailRow, row.id)
+    used = db.get(_IdentityRow, row.id) is not None
+    return ListedAccount(**_account(row).model_dump(), email=email.email if email else None, email_used=used,
+                         waiting=row.password_hash == NO_PASSWORD and email is None)
+{% else %}
+    return ListedAccount(**_account(row).model_dump(), waiting=row.password_hash == NO_PASSWORD)
+{% endif %}
+
+
+{% if providers %}
+def _forget_identity(db, account_id: int) -> bool:
+    """Undo what ties the account to an address and an identity. Whether somebody had signed in with it."""
+    db.execute(delete(_SignInRow).where(_SignInRow.account_id == account_id))
+    db.execute(delete(_EmailRow).where(_EmailRow.account_id == account_id))
+    return db.execute(delete(_IdentityRow).where(_IdentityRow.account_id == account_id)).rowcount > 0
+
+
+def _remember_removed(db, row: _AccountRow) -> None:
+    """Keep out whoever this account is for: by its address, by its user name where that is one, by its identity."""
+    keys = {_digest(row.username)}
+    keys.update(_digest(email) for email in db.scalars(select(_EmailRow.email).where(_EmailRow.account_id == row.id)))
+    keys.update(db.scalars(select(_IdentityRow.identity).where(_IdentityRow.account_id == row.id)))
+    for key in sorted(keys):
+        db.merge(_RemovedRow(key_hash=key))
+
+
+def _was_removed(db, email: str, identity: str) -> bool:
+    keys = (_digest(email), _digest(_normal_username(email)), identity)
+    return db.scalar(select(func.count()).select_from(_RemovedRow).where(_RemovedRow.key_hash.in_(keys))) > 0
+
+
+def add_person(db, email: str, role: str = MEMBER) -> Optional[_AccountRow]:
+    """A new account without a password for the person with this address, which is also its user name.
+    None when an account has the name or the address already."""
+    name = _normal_username(email)
+    for _ in range(3):  # as in add_account: the number can be taken at the same moment
+        if (db.scalar(select(func.count()).select_from(_AccountRow).where(_AccountRow.username == name))
+                or db.scalar(select(func.count()).select_from(_EmailRow).where(_EmailRow.email == email))):
+            return None
+        number = (db.scalar(select(func.max(_AccountRow.id))) or 0) + 1
+        row = _AccountRow(id=number, username=name, password_hash=NO_PASSWORD, role=role, created_at=_now())
+        db.add(row)
+        try:
+            db.flush()
+            db.add(_EmailRow(account_id=number, email=email))
+            _save(db)
+        except IntegrityError:
+            db.rollback()
+            continue
+        return row
+    return None
+
+
+{% endif %}
+def _administrators(db) -> int:
+    """How many administrators can sign in; the rows are locked until the commit, where the database can."""
+    rows = db.execute(select(_AccountRow.id, _AccountRow.password_hash).where(_AccountRow.role == ADMINISTRATOR)
+                      .with_for_update()).all()
+{% if providers %}
+    by_email = set(db.scalars(select(_EmailRow.account_id)))
+    return sum(password_hash != NO_PASSWORD or number in by_email for number, password_hash in rows)
+{% else %}
+    return sum(password_hash != NO_PASSWORD for _, password_hash in rows)
+{% endif %}
+
+
+class _NoEcho(APIRoute):
+    """A refused body is not sent back: FastAPI's 422 quotes what it was given, here a password. And no browser or
+    proxy keeps an answer: it can hold a session."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def quiet(request: Request):
+            try:
+                response = await handler(request)
+                response.headers["Cache-Control"] = "no-store"
+                return response
+            except RequestValidationError as refused:
+                errors = [{key: value for key, value in error.items() if key not in ("input", "ctx")}
+                          for error in refused.errors()]
+                raise RequestValidationError(errors) from None
+
+        return quiet
+
+
+############################################
+#
+#   Routes
+#
+############################################
+
+# Answered as they are: the answers of the model's routes are rewritten by main_api.py, these are not.
+router = APIRouter(prefix="/auth", tags=["Accounts"], default_response_class=JSONResponse, route_class=_NoEcho)
+_AccountId = Path(ge=1, le=2**31 - 1)
+
+
+@router.get("/status", response_model=Status)
+def status():
+    """Whether the first account still has to be made."""
+    with _Sessions() as db:
+        return Status(sign_up_open=db.scalar(select(func.count()).select_from(_AccountRow)) == 0)
+
+
+@router.post("/sign-up", response_model=SessionOpened, status_code=201)
+def sign_up(body: SignUp, request: Request):
+    """Make the first account, the administrator, and sign it in. Closed once an account exists. ``setup_code`` is in
+    the log of this backend."""
+    closed = HTTPException(status_code=403, detail="Sign-up is closed: an administrator adds the accounts")
+    with _Sessions() as db:
+        if db.scalar(select(func.count()).select_from(_AccountRow)):
+            raise closed
+        _count_attempt(ATTEMPTS_PER_CLIENT, f"sign-up {_client(request)}")
+        if not secrets.compare_digest(_letters(body.setup_code).encode(), _letters(SETUP_CODE).encode()):
+            raise HTTPException(status_code=403, detail="The setup code is not right. The backend writes it to its log "
+                                                        "each time it starts: use the newest one.")
+        _check_password(body.password, body.username)
+        row = _AccountRow(id=1, username=body.username, password_hash=_hash(body.password),
+                          role=ADMINISTRATOR, created_at=_now())
+        db.add(row)
+        try:
+            db.flush()
+        except IntegrityError:
+            raise closed from None
+        except SQLAlchemyError:
+            raise HTTPException(status_code=503, detail="The account could not be saved. Try again.") from None
+        logger.info("The first account was made: %s", row.username)
+        return _open_session(db, row)
+
+
+@router.post("/sign-in", response_model=SessionOpened)
+def sign_in(body: SignIn, request: Request):
+    """Open a session. An unknown user name and a wrong password get the same answer."""
+    with _Sessions() as db:
+        # The turn first: a request told to come back (503) has not used up an attempt. Then the name:
+        # tries at a name that is already refused do not use up the count of the address.
+        with _turn():
+            _count_attempt(ATTEMPTS_PER_NAME, f"{body.username} {_client(request)}")
+            _count_attempt(ATTEMPTS_PER_CLIENT, _client(request))
+            _count_attempt(ATTEMPTS_PER_NAME_ANYWHERE, body.username)
+            row = db.execute(select(_AccountRow).where(_AccountRow.username == body.username)).scalar_one_or_none()
+            right = _password_is(row.password_hash if row is not None else _STAND_IN_HASH, body.password)
+        if row is None or not right:
+            raise HTTPException(status_code=401, detail="Wrong user name or password")
+        opened = _open_session(db, row, checked_hash=row.password_hash)
+        _limiter.clear(ATTEMPTS_PER_NAME, "sign-in", f"{body.username} {_client(request)}")
+        _limiter.clear(ATTEMPTS_PER_NAME_ANYWHERE, "sign-in", body.username)
+        if _hasher.check_needs_rehash(row.password_hash):
+            row.password_hash = _hash(body.password)
+            _save(db)
+        return opened
+
+
+@router.post("/sign-out", status_code=204)
+def sign_out(request: Request):
+    """End the session of this request."""
+    with _Sessions() as db:
+        db.execute(delete(_SessionRow).where(_SessionRow.token_hash == _digest(_token(request.scope) or "")))
+        _save(db)
+    return Response(status_code=204)
+
+
+@router.get("/account", response_model=Account)
+def own_account(account: Account = Depends(signed_in)):
+    """The signed-in account."""
+    return account
+
+
+@router.post("/password", status_code=204)
+def change_password(body: PasswordChange, account: Account = Depends(signed_in)):
+    """Change the own password. Every session of the account ends: sign in again with the new one."""
+    with _Sessions() as db:
+        row = db.get(_AccountRow, account.id)
+        with _turn():
+            _count_attempt(ATTEMPTS_PER_NAME, f"password {account.id}")
+            right = row is not None and _password_is(row.password_hash, body.current_password)
+        if not right:
+            raise HTTPException(status_code=401, detail="The current password is wrong")
+        _limiter.clear(ATTEMPTS_PER_NAME, "sign-in", f"password {account.id}")
+        _check_password(body.new_password, account.username)
+        _set_password(db, row, _hash(body.new_password))
+        _save(db)
+    return Response(status_code=204)
+
+
+@router.post("/invitation", response_model=InvitedPerson)
+def invitation(body: InvitationToken):
+    """Whose link this is: shown where the person chooses a password."""
+    with _Sessions() as db:
+        return InvitedPerson(username=_invited(db, body.token).username)
+
+
+@router.post("/invitation/accept", response_model=SessionOpened)
+def accept_invitation(body: AcceptedInvitation):
+    """Set the password that the person of the link chose, and sign them in. The link is then used up."""
+    with _Sessions() as db:
+        row = _invited(db, body.token)
+        _check_password(body.password, row.username)
+        password_hash = _hash(body.password)
+        # Of two requests with the same link one gets it
+        if db.execute(delete(_InvitationRow).where(_InvitationRow.token_hash == _digest(body.token))).rowcount != 1:
+            _invited(db, body.token)
+        _set_password(db, row, password_hash)
+        return _open_session(db, row)
+
+
+@router.get("/accounts", response_model=List[ListedAccount], dependencies=[Depends(administrator)])
+def list_accounts():
+    """Every account. Administrator only."""
+    with _Sessions() as db:
+        return [_listed(db, row) for row in db.execute(select(_AccountRow).order_by(_AccountRow.id)).scalars()]
+
+
+@router.post("/accounts", response_model=AddedAccount, status_code=201, dependencies=[Depends(administrator)])
+def add_account(body: NewAccount):
+    """Add an account. The answer holds the ``invitation`` with which its person chooses a password, unless ``password``
+    gives the first one. Administrator only."""
+    if body.password is not None:
+        _check_password(body.password, body.username)
+    password_hash = NO_PASSWORD if body.password is None else _hash(body.password)
+    with _Sessions() as db:
+        for _ in range(3):  # two accounts added at the same moment ask for the same number: the second asks again
+            taken = db.scalar(select(func.count()).select_from(_AccountRow).where(_AccountRow.username == body.username))
+            if taken:
+                break
+            number = (db.scalar(select(func.max(_AccountRow.id))) or 0) + 1
+            row = _AccountRow(id=number, username=body.username, password_hash=password_hash, role=body.role,
+                              created_at=_now())
+            db.add(row)
+            try:
+                db.flush()
+                invited = _invite(db, number).model_dump() if body.password is None else {}
+                _save(db)
+            except IntegrityError:
+                db.rollback()
+                continue
+            return AddedAccount(**_account(row).model_dump(), **invited)
+        raise HTTPException(status_code=409, detail="An account with this user name already exists")
+
+
+@router.post("/accounts/{account_id}/invitation", response_model=Invitation, dependencies=[Depends(administrator)])
+def invite_again(account_id: int = _AccountId):
+    """A new link on which the person of this account chooses a password, for one who forgot it or whose link is too old.
+    An earlier link ends; the password stays until the new link is used. Administrator only."""
+    with _Sessions() as db:
+        if db.get(_AccountRow, account_id) is None:
+            raise HTTPException(status_code=404, detail="Account not found")
+        invited = _invite(db, account_id)
+        try:
+            _save(db)
+        except IntegrityError:  # two at the same moment, or the account was removed meanwhile
+            raise HTTPException(status_code=409, detail="The account was just changed. Try again.") from None
+        return invited
+
+
+{% if providers %}
+@router.post("/accounts/by-email", response_model=ListedAccount, status_code=201,
+             dependencies=[Depends(administrator)])
+def add_account_by_email(body: NewPerson):
+    """Add an account for the person with this address at a provider. Administrator only."""
+    with _Sessions() as db:
+        row = add_person(db, body.email, body.role)
+        if row is None:
+            raise HTTPException(status_code=409, detail="An account with this user name or address already exists. "
+                                                        "To let this person sign in, save the address in that account.")
+        return _listed(db, row)
+
+
+@router.put("/accounts/{account_id}/email", response_model=ListedAccount, dependencies=[Depends(administrator)])
+def change_email(body: EmailAddress, account_id: int = _AccountId):
+    """Say whose account it is: the next person to sign in with this address gets it. Whoever signed in to it
+    at a provider before no longer can, and its sessions then end. Administrator only."""
+    taken = HTTPException(status_code=409, detail="Another account has this address")
+    with _Sessions() as db:
+        row = db.get(_AccountRow, account_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Account not found")
+        if db.scalar(select(_EmailRow.account_id).where(_EmailRow.email == body.email)) not in (None, account_id):
+            raise taken
+        if _forget_identity(db, account_id):
+            db.execute(delete(_SessionRow).where(_SessionRow.account_id == account_id))
+        db.add(_EmailRow(account_id=account_id, email=body.email))
+        try:
+            _save(db)
+        except IntegrityError:
+            raise taken from None
+        return _listed(db, row)
+
+
+{% endif %}
+@router.put("/accounts/{account_id}", response_model=Account, dependencies=[Depends(administrator)])
+def change_account(body: AccountChange, account_id: int = _AccountId):
+    """Change the role of an account, or give it a new password (its sessions end). Administrator only."""
+    with _Sessions() as db:
+        row = db.get(_AccountRow, account_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Account not found")
+        if body.role is not None:
+            row.role = body.role
+        if body.password is not None:
+            _check_password(body.password, row.username)
+            _set_password(db, row, _hash(body.password))
+        try:
+            db.flush()
+            if _administrators(db) == 0:
+                db.rollback()
+                raise HTTPException(status_code=409, detail="This is the last administrator who can sign in: make another one first")
+        except SQLAlchemyError:
+            db.rollback()
+            raise HTTPException(status_code=503, detail="The accounts could not be saved. Try again.") from None
+        _save(db)
+        return _account(row)
+
+
+@router.delete("/accounts/{account_id}", status_code=204, dependencies=[Depends(administrator)])
+def remove_account(account_id: int = _AccountId):
+    """Remove an account and end its sessions. {% if providers %}Its person stays out until an administrator adds them again.
+    {%+ endif %}Administrator only."""
+    with _Sessions() as db:
+        row = db.get(_AccountRow, account_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Account not found")
+        db.execute(delete(_SessionRow).where(_SessionRow.account_id == row.id))
+        db.execute(delete(_InvitationRow).where(_InvitationRow.account_id == row.id))
+{% if providers %}
+        _remember_removed(db, row)
+        _forget_identity(db, row.id)
+{% endif %}
+        db.delete(row)
+        try:
+            db.flush()
+            if _administrators(db) == 0:
+                db.rollback()
+                raise HTTPException(status_code=409, detail="This is the last administrator who can sign in: make another one first")
+        except SQLAlchemyError:
+            db.rollback()
+            raise HTTPException(status_code=503, detail="The accounts could not be saved. Try again.") from None
+        _save(db)
+    return Response(status_code=204)
+
+
+def install(app) -> None:
+    """Called by main_api.py before anything else is added to the app: put ``SignedIn`` in front
+    of it, add the routes above, and say in its OpenAPI document which routes need a session."""
+    app.add_middleware(SignedIn)
+    app.include_router(router)
+    if status().sign_up_open:
+        # A warning, and alone: whoever starts the app has to find it among its other lines.
+        logger.warning("This app has no account yet. To make the first one, its administrator, use the setup code %s",
+                       SETUP_CODE)
+{% if providers %}
+    import sign_in_providers  # here, because it uses this file
+
+    sign_in_providers.install(app)
+{% endif %}
+    PUBLIC_ROUTES.update(("GET", path) for path in (app.docs_url, app.redoc_url, app.openapi_url,
+                                                    app.swagger_ui_oauth2_redirect_url) if path)
+    described = app.openapi
+
+    def openapi():
+        document = described()
+        document.setdefault("components", {}).setdefault("securitySchemes", {})["HTTPBearer"] = _SCHEME
+        for path, operations in document.get("paths", {}).items():
+            for method, operation in operations.items():
+                if isinstance(operation, dict) and (method.upper(), path) not in PUBLIC_ROUTES:
+                    operation.setdefault("security", [{"HTTPBearer": []}])
+        return document
+
+    app.openapi = openapi
+
+
+def _link_for(name: str) -> str:
+    """What ``python accounts.py NAME`` prints: for an administrator who forgot the password and has nobody to ask."""
+    with _Sessions() as db:
+        row = db.execute(select(_AccountRow).where(_AccountRow.username == _normal_username(name))).scalar_one_or_none()
+        if row is None:
+            names = db.scalars(select(_AccountRow.username).where(_AccountRow.role == ADMINISTRATOR).order_by(_AccountRow.id))
+            raise SystemExit(f"There is no account {name}. The administrators are: {', '.join(names) or 'nobody yet'}.")
+        invited = _invite(db, row.id)
+        _save(db)
+    app_url = (os.environ.get("APP_URL") or "http://localhost:3000").rstrip("/")
+    return (f"Open this link within {INVITATION_LIFETIME.days} days to choose a new password for {row.username}. "
+            f"It works once.\n{app_url}/#invite={invited.invitation}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit("Name the account: python accounts.py NAME")
+    print(_link_for(sys.argv[1]))

@@ -248,6 +248,26 @@ def test_recurrent_and_convolutional_first_layers_must_read_one_value_and_the_ca
         TimeSeriesForecasterGenerator(conv, CONFIG, output_dir=str(tmp_path))
 
 
+@pytest.mark.parametrize("in_features, options, fits", [
+    (26, {}, True),  # the defaults: a window of 24 and the calendar
+    (10, {}, True),  # generated with --option window=8, or window=10 calendar=false
+    (1, {}, True),  # without the calendar
+    (10, {"window": 8}, True),
+    (10, {"window": 10}, True),  # calendar=false
+    (10, {"window": 9}, False),
+    (10, {"window": 8, "calendar": False}, False),
+    (10, {"horizon": 7}, False),
+])
+def test_check_model_asks_whether_some_options_fit_the_network(in_features, options, fits):
+    problems = TimeSeriesForecasterGenerator.check_model(linear_net(in_features, 3), **options)
+    assert (problems == []) == fits, problems
+
+
+def test_check_model_names_what_no_option_mends():
+    assert "'mse' loss" in TimeSeriesForecasterGenerator.check_model(linear_net(26, 12, loss="crossentropy"))[0]
+    assert "has no layers" in TimeSeriesForecasterGenerator.check_model(NN(name="empty"))[0]
+
+
 def test_a_classifier_is_refused_with_every_reason_at_once(tmp_path):
     """BESSER's lstm.py example (a text classifier): embedding first, two softmax outputs, no
     configuration. Every problem is listed, not only the first."""

@@ -113,6 +113,19 @@ if __name__ == "__main__":
     import httpx
 
     with httpx.Client(base_url=sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8000", timeout=30) as api:
+{% if accounts %}
+        # The app has accounts: sign in first, with APP_USERNAME and APP_PASSWORD, or typed here.
+        import getpass
+        import os
+
+        opened = api.post("/auth/sign-in", json={
+            "username": os.environ.get("APP_USERNAME") or input("User name: "),
+            "password": os.environ.get("APP_PASSWORD") or getpass.getpass("Password: ")})
+        if opened.status_code != 200:
+            sys.exit(f"Not signed in: {opened.json().get('detail', opened.text)}. "
+                     "The first account is made in the app, or with POST /auth/sign-up (see the README).")
+        api.headers["Authorization"] = "Bearer " + opened.json()["access_token"]
+{% endif %}
         # Number after the objects the database already holds, so a second run does not repeat a key.
         reset(api.get("/statistics").json()["total_entities"] + 1)
         created, problems = seed(api)

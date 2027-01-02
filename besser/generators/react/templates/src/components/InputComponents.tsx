@@ -1,12 +1,12 @@
-import React, { useState, useRef } from "react";
+import React, { useEffect, useState, useRef } from "react";
 
 // ─── Alert ────────────────────────────────────────────────────────────────────
 
 const _ALERT_COLORS: Record<string, { bg: string; border: string; text: string; icon: string }> = {
-  info:    { bg: "#eff6ff", border: "#bfdbfe", text: "#1e40af", icon: "ℹ" },
-  success: { bg: "#f0fdf4", border: "#bbf7d0", text: "#166534", icon: "✓" },
-  warning: { bg: "#fffbeb", border: "#fde68a", text: "#92400e", icon: "⚠" },
-  error:   { bg: "#fef2f2", border: "#fecaca", text: "#991b1b", icon: "✕" },
+  info:    { bg: "var(--bsr-info-surface, #eff6ff)", border: "var(--bsr-border, #bfdbfe)", text: "var(--bsr-accent, #1e40af)", icon: "ℹ" },
+  success: { bg: "var(--bsr-ok-surface, #f0fdf4)", border: "var(--bsr-border, #bbf7d0)", text: "var(--bsr-ok, #166534)", icon: "✓" },
+  warning: { bg: "var(--bsr-warn-surface, #fffbeb)", border: "var(--bsr-border, #fde68a)", text: "var(--bsr-warn, #92400e)", icon: "⚠" },
+  error:   { bg: "var(--bsr-danger-surface, #fef2f2)", border: "var(--bsr-border, #fecaca)", text: "var(--bsr-danger, #991b1b)", icon: "✕" },
 };
 
 export interface AlertBlockProps {
@@ -31,7 +31,7 @@ export function AlertBlock({
       className={className}
       role="alert"
       style={{
-        display: "flex", alignItems: "flex-start", gap: "10px",
+        display: "flex", flexDirection: "row", alignItems: "flex-start", gap: "10px",
         padding: "10px 14px", borderRadius: "6px",
         border: `1px solid ${colors.border}`,
         background: colors.bg, color: colors.text, fontSize: "0.88em",
@@ -46,12 +46,32 @@ export function AlertBlock({
       </div>
       {dismissible && (
         <button
+          type="button"
           onClick={() => setDismissed(true)}
           style={{ background: "none", border: "none", cursor: "pointer", color: colors.text, padding: 0, lineHeight: 1 }}
           aria-label="Dismiss"
         >×</button>
       )}
     </div>
+  );
+}
+
+// ─── What the browser checks and submits for a control drawn with buttons ────────
+
+// The value of the control; empty when nothing is chosen, which a required control refuses
+function SubmittedValue({ name, value, required }: { name?: string; value: string; required?: boolean }) {
+  return (
+    <input
+      type="text"
+      name={name}
+      value={value}
+      required={required}
+      readOnly={!required}
+      tabIndex={-1}
+      aria-hidden="true"
+      onChange={() => undefined}
+      style={{ position: "absolute", bottom: 0, left: 0, width: "1px", height: "1px", padding: 0, border: 0, opacity: 0, pointerEvents: "none" }}
+    />
   );
 }
 
@@ -71,10 +91,10 @@ export function ToggleInput({
 }: ToggleInputProps) {
   const [checked, setChecked] = useState(defaultChecked);
   return (
-    <div style={{ marginBottom: "4px" }}>
+    <div style={{ display: "flex" }}>
       <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", cursor: disabled ? "default" : "pointer", userSelect: "none" }}>
         {label && (
-          <span style={{ fontSize: "0.875em", fontWeight: 500, color: "#374151" }}>{label}</span>
+          <span style={{ fontSize: "0.875em", fontWeight: 500, color: "var(--ds-text, var(--bsr-text, #374151))" }}>{label}</span>
         )}
         <span style={{ position: "relative", display: "inline-block", width: "44px", height: "24px", flexShrink: 0 }}>
           <input
@@ -84,10 +104,10 @@ export function ToggleInput({
             checked={checked}
             disabled={disabled}
             required={required}
-            style={{ opacity: 0, width: 0, height: 0, position: "absolute" }}
+            style={{ opacity: 0, position: "absolute", inset: "-10px 0", width: "44px", height: "44px", margin: 0 }}
             onChange={(e) => setChecked(e.target.checked)}
           />
-          <span style={{ position: "absolute", inset: 0, background: checked ? "#2563eb" : "#cbd5e1", borderRadius: "24px", transition: "background 0.2s", pointerEvents: "none" }} />
+          <span style={{ position: "absolute", inset: 0, background: checked ? "var(--ds-primary, var(--bsr-primary, #2563eb))" : "var(--bsr-border, #cbd5e1)", borderRadius: "24px", transition: "background 0.2s", pointerEvents: "none" }} />
           <span style={{ position: "absolute", top: "3px", left: checked ? "23px" : "3px", width: "18px", height: "18px", borderRadius: "50%", background: "#fff", transition: "left 0.2s", boxShadow: "0 1px 3px rgba(0,0,0,0.2)", pointerEvents: "none" }} />
         </span>
       </label>
@@ -103,30 +123,31 @@ export interface SliderInputProps {
   min?: number;
   max?: number;
   step?: number;
-  defaultValue?: number;
+  // null: the record has no value, and the slider submits none until it is moved
+  defaultValue?: number | null;
   disabled?: boolean;
 }
 
 export function SliderInput({
   id, name, min = 0, max = 100, step = 1, defaultValue, disabled,
 }: SliderInputProps) {
-  const [value, setValue] = useState<number>(defaultValue ?? min);
+  const [value, setValue] = useState(defaultValue === undefined ? min : defaultValue);
   return (
     <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
       <input
         type="range"
         id={id}
-        name={name}
         min={min}
         max={max}
         step={step}
-        value={value}
+        value={value ?? min}
         disabled={disabled}
         style={{ flex: 1 }}
         onChange={(e) => setValue(Number(e.target.value))}
       />
-      <span style={{ minWidth: "2.5em", textAlign: "right", fontSize: "0.875em", color: "#374151" }}>
-        {value}
+      <input type="hidden" name={name} value={value ?? ""} disabled={disabled} />
+      <span style={{ minWidth: "2.5em", textAlign: "right", fontSize: "0.875em", color: "var(--ds-text, var(--bsr-text, #374151))" }}>
+        {value ?? "–"}
       </span>
     </div>
   );
@@ -140,25 +161,26 @@ export interface RatingInputProps {
   maxStars?: number;
   defaultValue?: number;
   disabled?: boolean;
+  required?: boolean;
 }
 
 export function RatingInput({
-  id, name, maxStars = 5, defaultValue = 0, disabled,
+  id, name, maxStars = 5, defaultValue = 0, disabled, required,
 }: RatingInputProps) {
   const [rating, setRating] = useState(defaultValue);
   const [hover, setHover] = useState(0);
   return (
-    <div id={id} style={{ display: "flex", gap: "2px" }}>
+    <div id={id} style={{ display: "flex", gap: "2px", position: "relative" }}>
+      <SubmittedValue name={name} value={rating ? String(rating) : ""} required={required} />
       {Array.from({ length: maxStars }, (_, i) => i + 1).map((star) => (
         <button
           key={star}
           type="button"
-          name={name}
           aria-label={`${star} star${star !== 1 ? "s" : ""}`}
           style={{
             background: "none", border: "none", padding: "0 2px",
             cursor: disabled ? "default" : "pointer", fontSize: "1.5em",
-            color: star <= (hover || rating) ? "#f59e0b" : "#d1d5db",
+            color: star <= (hover || rating) ? "#f59e0b" : "var(--bsr-muted, #d1d5db)",
             transition: "color 0.1s",
           }}
           disabled={disabled}
@@ -177,14 +199,17 @@ export interface TagsInputProps {
   id?: string;
   name?: string;
   placeholder?: string;
+  // The stored values of a record, or one text ("a, b")
+  defaultValue?: string | string[];
   disabled?: boolean;
   required?: boolean;
 }
 
 export function TagsInput({
-  id, name, placeholder = "Add tags…", disabled, required,
+  id, name, placeholder = "Add tags…", defaultValue = "", disabled, required,
 }: TagsInputProps) {
-  const [tags, setTags] = useState<string[]>([]);
+  const [tags, setTags] = useState<string[]>(() => (
+    Array.isArray(defaultValue) ? defaultValue : defaultValue.split(",").map((tag) => tag.trim()).filter(Boolean)));
   const [inputValue, setInputValue] = useState("");
 
   const addTag = (raw: string) => {
@@ -200,7 +225,7 @@ export function TagsInput({
       id={id}
       style={{
         display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px",
-        padding: "4px 8px", border: "1px solid #cbd5e1", borderRadius: "4px", minHeight: "38px",
+        padding: "4px 8px", border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))", borderRadius: "var(--ds-radius, 4px)", minHeight: "38px",
       }}
     >
       {tags.map((tag) => (
@@ -208,7 +233,7 @@ export function TagsInput({
           key={tag}
           style={{
             display: "inline-flex", alignItems: "center", gap: "4px",
-            padding: "2px 8px", background: "#eff6ff", color: "#1d4ed8",
+            padding: "2px 8px", background: "var(--ds-background, var(--bsr-info-surface, #eff6ff))", color: "var(--bsr-accent, var(--ds-primary, #1d4ed8))",
             borderRadius: "12px", fontSize: "0.82em",
           }}
         >
@@ -220,9 +245,9 @@ export function TagsInput({
           >×</button>
         </span>
       ))}
+      <input type="hidden" name={name} value={tags.join(", ")} />
       <input
         type="text"
-        name={name}
         value={inputValue}
         placeholder={tags.length === 0 ? placeholder : undefined}
         disabled={disabled}
@@ -269,13 +294,13 @@ export function OTPInput({ id, name, length = 6, disabled }: OTPInputProps) {
   };
 
   return (
-    <div id={id} style={{ display: "flex", gap: "8px" }}>
+    <div id={id} style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+      <input type="hidden" name={name} value={values.join("")} />
       {values.map((v, i) => (
         <input
           key={i}
           ref={(r) => { refs.current[i] = r; }}
           type="text"
-          name={i === 0 ? name : undefined}
           inputMode="numeric"
           maxLength={1}
           value={v}
@@ -284,7 +309,7 @@ export function OTPInput({ id, name, length = 6, disabled }: OTPInputProps) {
           onKeyDown={(e) => handleKeyDown(i, e)}
           style={{
             width: "40px", height: "44px", textAlign: "center",
-            border: "1px solid #cbd5e1", borderRadius: "6px",
+            border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))", borderRadius: "var(--ds-radius, 6px)",
             fontSize: "1.25em", fontFamily: "inherit",
           }}
         />
@@ -306,7 +331,7 @@ export function DateRangeInput({ id, name, disabled, required }: DateRangeInputP
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const dateStyle: React.CSSProperties = {
-    padding: "6px 10px", border: "1px solid #cbd5e1", borderRadius: "4px", fontFamily: "inherit",
+    padding: "6px 10px", border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))", borderRadius: "var(--ds-radius, 4px)", fontFamily: "inherit",
   };
   return (
     <div id={id} style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -320,7 +345,7 @@ export function DateRangeInput({ id, name, disabled, required }: DateRangeInputP
         style={dateStyle}
         onChange={(e) => setFrom(e.target.value)}
       />
-      <span style={{ color: "#94a3b8", fontSize: "0.9em" }}>to</span>
+      <span style={{ color: "var(--ds-muted, var(--bsr-muted, color-mix(in srgb, currentColor 70%, transparent)))", fontSize: "0.9em" }}>to</span>
       <input
         type="date"
         name={name ? `${name}_to` : undefined}
@@ -337,6 +362,9 @@ export function DateRangeInput({ id, name, disabled, required }: DateRangeInputP
 
 // ─── MultiSelect ──────────────────────────────────────────────────────────────
 
+// The background of a chosen value: the main colour, thinned over the colour of the fields
+const CHOSEN = "color-mix(in srgb, var(--ds-primary, var(--bsr-primary, #2563eb)) 15%, var(--ds-surface, var(--bsr-surface, #fff)))";
+
 export interface MultiSelectOption {
   label: string;
   value: string;
@@ -349,10 +377,12 @@ export interface MultiSelectInputProps {
   defaultValue?: string[];
   disabled?: boolean;
   required?: boolean;
+  // Shown when there is nothing to choose
+  emptyText?: string;
 }
 
 export function MultiSelectInput({
-  id, name, options = [], defaultValue = [], disabled,
+  id, name, options = [], defaultValue = [], disabled, required, emptyText,
 }: MultiSelectInputProps) {
   const [selected, setSelected] = useState<string[]>(defaultValue);
 
@@ -364,7 +394,7 @@ export function MultiSelectInput({
   };
 
   return (
-    <div id={id} style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+    <div id={id} style={{ display: "flex", flexDirection: "column", gap: "6px", position: "relative" }}>
       {selected.length > 0 && (
         <div style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
           {selected.map((val) => {
@@ -374,7 +404,7 @@ export function MultiSelectInput({
                 key={val}
                 style={{
                   display: "inline-flex", alignItems: "center", gap: "4px",
-                  padding: "2px 8px", background: "#eff6ff", color: "#1d4ed8",
+                  padding: "2px 8px", background: CHOSEN, color: "var(--ds-text, var(--bsr-text, #1d4ed8))",
                   borderRadius: "12px", fontSize: "0.82em",
                 }}
               >
@@ -390,33 +420,99 @@ export function MultiSelectInput({
           })}
         </div>
       )}
-      <div style={{ border: "1px solid #cbd5e1", borderRadius: "4px", overflow: "hidden" }}>
+      <div style={{ border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))", borderRadius: "var(--ds-radius, 4px)", maxHeight: "170px", overflowY: "auto" }}>
+        {options.length === 0 && emptyText && (
+          <div style={{ padding: "6px 10px", color: "var(--ds-muted, var(--bsr-muted, #64748b))" }}>{emptyText}</div>
+        )}
         {options.map((o, i) => {
           const isSelected = selected.includes(o.value);
           return (
-            <div
+            <button
               key={i}
+              type="button"
+              aria-pressed={isSelected}
+              disabled={disabled}
               onClick={() => toggle(o.value)}
               style={{
+                width: "100%", border: 0, borderRadius: 0, font: "inherit", textAlign: "left",
                 padding: "6px 10px",
+                minHeight: "var(--bsr-tap, auto)",
                 cursor: disabled ? "default" : "pointer",
-                background: isSelected ? "#dbeafe" : i % 2 === 0 ? "#fff" : "#f8fafc",
-                color: isSelected ? "#1d4ed8" : "#374151",
+                background: isSelected ? CHOSEN : i % 2 === 0 ? "var(--ds-surface, var(--bsr-surface, #fff))" : "var(--ds-background, var(--bsr-raised, #f8fafc))",
+                color: "var(--ds-text, var(--bsr-text, #374151))",
                 fontWeight: isSelected ? 500 : 400,
-                borderBottom: i < options.length - 1 ? "1px solid #e2e8f0" : "none",
+                borderBottom: i < options.length - 1 ? "1px solid var(--ds-border, var(--bsr-border, #e2e8f0))" : "none",
                 userSelect: "none" as const,
                 display: "flex", justifyContent: "space-between", alignItems: "center",
               }}
             >
               <span>{o.label}</span>
-              {isSelected && <span style={{ color: "#2563eb", fontWeight: 700 }}>✓</span>}
-            </div>
+              {isSelected && <span style={{ color: "var(--bsr-accent, var(--ds-primary, #2563eb))", fontWeight: 700 }}>✓</span>}
+            </button>
           );
         })}
       </div>
       {/* hidden inputs for form submission */}
       {selected.map((val) => (
         <input key={val} type="hidden" name={name} value={val} />
+      ))}
+      {required && <SubmittedValue value={selected.join(",")} required />}
+    </div>
+  );
+}
+
+// ─── Checkbox group ───────────────────────────────────────────────────────────
+
+/** Checkboxes of which at least one has to be ticked: a browser can only ask for each box by itself. */
+export function RequiredGroup({ id, style, children }: { id?: string; style?: React.CSSProperties; children: React.ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [ticked, setTicked] = useState("");
+  const read = () => setTicked(box.current?.querySelector("input:checked") ? "yes" : "");
+  useEffect(read, []);
+  return (
+    <div id={id} ref={box} style={{ position: "relative", ...style }} onChange={read}>
+      {children}
+      <SubmittedValue value={ticked} required />
+    </div>
+  );
+}
+
+// ─── Color ────────────────────────────────────────────────────────────────────
+
+export interface ColorInputProps {
+  id?: string;
+  name?: string;
+  defaultValue?: string;
+  disabled?: boolean;
+  required?: boolean;
+  className?: string;
+  style?: React.CSSProperties;
+}
+
+/** A colour picker always shows a colour: an optional one is submitted only once it is chosen. */
+export function ColorInput({ id, name, defaultValue, disabled, required, className, style }: ColorInputProps) {
+  const [color, setColor] = useState(defaultValue || (required ? "#000000" : ""));
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+      <input
+        type="color"
+        id={id}
+        value={color || "#000000"}
+        disabled={disabled}
+        className={className}
+        style={{ width: "48px", height: "36px", padding: "2px", border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))", borderRadius: "4px", cursor: "pointer", ...style }}
+        onChange={(e) => setColor(e.target.value)}
+      />
+      <input type="hidden" name={name} value={color} />
+      {!required && (color ? (
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => setColor("")}
+          style={{ padding: "4px 10px", background: "none", border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))", borderRadius: "4px", cursor: "pointer" }}
+        >Clear</button>
+      ) : (
+        <span style={{ fontSize: "0.875em", color: "var(--ds-muted, var(--bsr-muted, #64748b))" }}>No colour chosen</span>
       ))}
     </div>
   );

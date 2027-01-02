@@ -1,0 +1,13 @@
+{% extends "!layout.html" %}
+{#- The theme leaves out Sphinx's canonical link and meta tags. It prints only the tags of a page's
+    ``meta`` directive; ``metatags`` has those too, so clear the theme's own list or they appear twice. -#}
+{% block site_meta %}
+  {{- super() }}
+  {%- if pageurl %}
+      <link rel="canonical" href="{{ (pageurl | replace('index.html', '') if pagename == master_doc else pageurl) | e }}">
+  {%- endif %}
+  {%- if metatags %}
+      {{ metatags }}
+      {%- set _ = page.meta.update(meta=[]) %}
+  {%- endif %}
+{% endblock %}

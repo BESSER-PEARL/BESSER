@@ -10,9 +10,14 @@ domain of libraries, books and authors. The UML diagram is depicted in the follo
   :align: center
 
 The Python code to specify the B-UML model, including its classes, attributes, and relationships, is presented in the following
-code (lines 1-44). Additionally, the ``Python_Generator``, ``DjangoGenerator``, ``SQLAlchemyGenerator``, ``SQLGenerator``, ``RESTAPIGenerator``, ``Pydantic_Generator`` and ``BackendGenerator``
-code generators are implemented in this example (lines 50-61). Running this script will generate the ``output/`` folder with the
-``classes.py``, ``models.py``, ``sql_alchemy.py``, ``tables.sql``, ``rest_api.py`` and ``pydantic_classes.py`` files produced by each of the Generators respectively.
+code. It then runs six code generators on the model. Running this script writes:
+
+* ``output/classes.py`` (``PythonGenerator``);
+* ``output/sql_alchemy.py`` (``SQLAlchemyGenerator``);
+* ``output/tables_sqlite.sql`` (``SQLGenerator``);
+* ``output/rest_api.py``, ``output/pydantic_classes.py`` and ``output/requirements.txt`` (``RESTAPIGenerator``);
+* ``output/vocabulary.ttl`` (``RDFGenerator``);
+* ``output_backend/``, a complete FastAPI backend (``BackendGenerator``).
 
 .. literalinclude:: ../../../tests/BUML/metamodel/structural/library/library.py
    :language: python

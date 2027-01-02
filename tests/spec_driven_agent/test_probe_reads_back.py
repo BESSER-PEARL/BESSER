@@ -56,6 +56,29 @@ def _break(tmp_path, handler: str, statement: str) -> None:
     router.write_text(text.replace(head, head + f"    {statement}\n", 1), encoding="utf-8")
 
 
+@pytest.mark.parametrize("handler, method, wording", [
+    ("update_order", "PUT", "Updating order"), ("delete_order", "DELETE", "Deleting order")])
+def test_an_update_or_delete_that_crashes_is_an_observed_failure(tmp_path, handler, method, wording):
+    workspace = _scaffold(tmp_path)
+    assert collect_constructibility_report(workspace)["issues"] == []
+    _break(tmp_path, handler, 'raise RuntimeError("no such column")')
+
+    [issue] = collect_constructibility_report(workspace)["issues"]
+
+    assert issue.startswith(f"{READ_PREFIX} app/backend: {method} /order/{{order_id}}/ - ")
+    assert "RuntimeError: no such column" in issue and f"Fix site: {handler}" in issue
+    assert unresolved_defects([issue]) == [issue]
+    assert _finding_key(issue) == ("read contract", "app/backend", f"{method} /order/{{order_id}}/")
+    assert user_sentence(issue).startswith(wording) and method in user_sentence(issue)
+
+
+def test_an_update_the_app_refuses_is_no_finding(tmp_path):
+    workspace = _scaffold(tmp_path)
+    _break(tmp_path, "update_order", 'raise HTTPException(status_code=409, detail="orders are final")')
+    _break(tmp_path, "delete_order", 'raise HTTPException(status_code=403, detail="not yours")')
+    assert collect_constructibility_report(workspace)["issues"] == []
+
+
 def test_a_backend_whose_reads_all_fail_is_an_observed_failure(tmp_path):
     workspace = _scaffold(tmp_path)
     _break(tmp_path, "get_order", 'raise RuntimeError("reads fail")')
@@ -137,7 +160,7 @@ def test_a_record_the_list_shows_is_read_back_when_its_item_route_takes_another_
     """``GET /order/{reference}/`` cannot be read by the id; the collection already lists the record."""
     workspace = _scaffold(tmp_path)
     _rewrite(tmp_path, '@router.get("/order/{order_id}/", response_model=None, tags=["Order"])\n'
-                       "async def get_order(order_id: int, database: Session = Depends(get_db)) -> Order:\n"
+                       "async def get_order(order_id: Int64, database: Session = Depends(get_db)) -> Order:\n"
                        "    db_order = database.query(Order).filter(Order.id == order_id).first()",
              '@router.get("/order/{reference}/", response_model=None, tags=["Order"])\n'
              "async def get_order(reference: str, database: Session = Depends(get_db)) -> Order:\n"
@@ -181,7 +204,7 @@ def test_a_read_that_needs_a_login_is_retried_after_logging_in(tmp_path):
     workspace = _scaffold(tmp_path)
     backend = tmp_path / "app" / "backend"
     (backend / "auth.py").write_text(_READ_WALL, encoding="utf-8")
-    for head in ("def get_all_order(detailed: bool = False, ", "async def get_order(order_id: int, "):
+    for head in ("def get_all_order(detailed: bool = False, ", "async def get_order(order_id: Int64, "):
         _rewrite(tmp_path, head, head + "_user: str = Depends(get_current_user), ")
     _rewrite(tmp_path, "\n@router.get(", "\nfrom auth import get_current_user\n\n@router.get(")
     main = backend / "main_api.py"

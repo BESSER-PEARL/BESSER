@@ -52,6 +52,22 @@ def test_django_app_reports_no_missing_modules(tmp_path):
     assert _unresolvable_local_imports(str(tmp_path)) == []
 
 
+def test_a_package_a_dockerfile_installs_is_there_for_the_code_of_its_folder_only(tmp_path):
+    """``baf`` was accepted everywhere because a generated agent's Dockerfile installs it. A backend that
+    imported it got no blocker, although its image has no such package and it cannot start."""
+    _write(tmp_path, "agents/helper/Dockerfile", """
+        FROM python:3.11-slim
+        RUN apt-get update && pip install --no-cache-dir torch==2.6.0+cpu \\
+            "besser-agentic-framework[llms]==4.6.1" --extra-index-url https://example.invalid/whl && true
+    """)
+    _write(tmp_path, "agents/helper/tools/search.py", "import torch\nfrom baf.core.agent import Agent\n")
+    _write(tmp_path, "backend/requirements.txt", "fastapi\n")
+    _write(tmp_path, "backend/main_api.py", "import fastapi\nimport baf.core.agent\n")
+    assert _unresolvable_local_imports(str(tmp_path)) == [
+        "missing module: backend/main_api.py imports 'baf', which the app does not provide where it is "
+        "used - this app cannot start"]
+
+
 def test_flask_app_reports_no_missing_modules(tmp_path):
     _write(tmp_path, "requirements.txt", "Flask\nFlask-SQLAlchemy\npython-dotenv\n")
     _write(tmp_path, "app.py", """
@@ -326,4 +342,32 @@ def test_a_namespace_package_nested_without_top_level_files_resolves(tmp_path):
     """``services/`` holds only ``billing/``: still importable as a namespace package."""
     _write(tmp_path, "backend/services/billing/invoice.py", "x = 1\n")
     _write(tmp_path, "backend/main.py", "from services.billing.invoice import x\n")
+    assert _unresolvable_local_imports(str(tmp_path)) == []
+
+
+def test_packages_imported_under_another_name_are_there(tmp_path):
+    """``pymongo`` installs ``bson`` and ``gridfs`` too; the others are imported under a name of their own."""
+    _write(tmp_path, "requirements.txt", """
+        pymongo
+        dnspython
+        pyzmq
+        PyGithub
+    """)
+    _write(tmp_path, "app.py", """
+        import dns.resolver
+        import github
+        import gridfs
+        import zmq
+        from bson import ObjectId
+    """)
+    assert _unresolvable_local_imports(str(tmp_path)) == []
+    _write(tmp_path, "requirements.txt", "requests")
+    assert [issue.split("'")[1] for issue in _unresolvable_local_imports(str(tmp_path))] == [
+        "bson", "dns", "github", "gridfs", "zmq"]
+
+
+@pytest.mark.parametrize("declared", ["motor", "beanie", "Flask-PyMongo", "mongoengine", "bson"])
+def test_a_library_built_on_pymongo_brings_bson(tmp_path, declared):
+    _write(tmp_path, "requirements.txt", declared)
+    _write(tmp_path, "app.py", "from bson import ObjectId\n")
     assert _unresolvable_local_imports(str(tmp_path)) == []

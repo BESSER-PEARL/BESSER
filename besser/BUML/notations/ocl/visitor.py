@@ -1,14 +1,50 @@
+import difflib
+
 from besser.BUML.metamodel.ocl.ocl import (
+    CollectionItem, CollectionLiteralExp, CollectionRange,
     OperationCallExpression, LoopExp, IfExp, IteratorExp,
     IntegerLiteralExpression, RealLiteralExpression,
     BooleanLiteralExpression, StringLiteralExpression,
     DateLiteralExpression, EnumLiteralExpression, InfixOperator,
     PropertyCallExpression, TypeExp, VariableExp,
 )
-from besser.BUML.metamodel.structural.structural import Property
-from .error_handling import BOCLSyntaxError
+from besser.BUML.metamodel.ocl.substitute import substitute
+from besser.BUML.metamodel.ocl.walk import walk
+from besser.BUML.metamodel.structural.structural import AssociationClass, Enumeration, Property
+from .error_handling import BOCLSyntaxError, ITERATE_ADVICE
 from .BOCLVisitor import BOCLVisitor
 from .BOCLParser import BOCLParser
+
+
+#: Collection operations whose result holds elements of the source collection's type.
+_KEEP_ELEMENT_TYPE = {
+    "ASSET", "First", "Last", "INTERSECTION", "SUBSEQUENCE", "SUBORDEREDSET", "APPEND", "PREPEND",
+    "UNION", "SYMMETRICDIFFERENCE", "ASSEQUENCE", "ASBAG", "ASORDEREDSET", "INCLUDING", "EXCLUDING", "AT", "FLATTEN",
+}
+#: The ``->`` operations the grammar has no keyword for: OCL name -> (name in the tree, number of arguments).
+NAMED_OPERATIONS = {
+    "count": ("COUNT", 1), "includesAll": ("INCLUDESALL", 1), "excludesAll": ("EXCLUDESALL", 1),
+    "including": ("INCLUDING", 1), "excluding": ("EXCLUDING", 1), "at": ("AT", 1),
+    "max": ("MAX", 0), "min": ("MIN", 0), "flatten": ("FLATTEN", 0),
+    "asSequence": ("ASSEQUENCE", 0), "asBag": ("ASBAG", 0), "asOrderedSet": ("ASORDEREDSET", 0),
+}
+#: The iterators the grammar has no keyword for.
+NAMED_ITERATORS = ("one", "any", "sortedBy")
+#: The collection operations and iterators the grammar has a keyword for, to suggest one for a misspelt name.
+_KEYWORD_OPERATIONS = (
+    "forAll", "exists", "select", "reject", "collect", "closure", "isUnique", "size", "isEmpty", "notEmpty", "sum",
+    "includes", "excludes", "union", "intersection", "first", "last", "prepend", "append", "asSet",
+)
+#: A ``let`` is written out where its variables are used; past this many nodes it is refused.
+_MAX_LET_NODES = 2000
+
+
+def linked_ends(cls) -> list:
+    """The ends an object of the association class ``cls`` links, by name; none for another class.
+
+    Each holds exactly one object, whatever the multiplicity of the end.
+    """
+    return sorted(cls.association.ends, key=lambda end: end.name) if isinstance(cls, AssociationClass) else []
 
 
 class BOCLVisitorImpl(BOCLVisitor):
@@ -41,7 +77,7 @@ class BOCLVisitorImpl(BOCLVisitor):
         for attr in context_class.all_attributes():
             if attr.name == name:
                 return attr
-        for end in context_class.all_association_ends():
+        for end in (*context_class.all_association_ends(), *linked_ends(context_class)):
             if end.name == name:
                 return end
         return None
@@ -54,7 +90,11 @@ class BOCLVisitorImpl(BOCLVisitor):
         return None
 
     def _receiver_type(self, receiver):
-        """Return the static type of `receiver`, or None if it can't be inferred."""
+        """Static type of ``receiver``, or None if it can't be inferred.
+
+        The type of a collection is the type of its elements: ``self.books``,
+        ``Book.allInstances()`` and ``self.books->select(...)`` are all ``Book``.
+        """
         if isinstance(receiver, VariableExp):
             if receiver.name == "self":
                 return self.context_class
@@ -63,23 +103,68 @@ class BOCLVisitorImpl(BOCLVisitor):
             return receiver.type
         if isinstance(receiver, PropertyCallExpression):
             return receiver.property.type
+        if isinstance(receiver, LoopExp):
+            if receiver.name in ("select", "reject", "closure", "any", "sortedBy"):
+                return self._receiver_type(receiver.source)
+            if receiver.name == "collect":
+                body = receiver.body[0]
+                if isinstance(body, VariableExp) and body.name in {it.name for it in receiver.iterator}:
+                    return self._receiver_type(receiver.source)
+                return self._receiver_type(body)
+            return None
+        if isinstance(receiver, IfExp):
+            return self._receiver_type(receiver.thenExpression)
+        if isinstance(receiver, OperationCallExpression):
+            if receiver.operation == "ALLInstances":
+                return self._get_class_by_name(getattr(receiver.source, "name", None))
+            if receiver.operation == "OCLASTYPE":
+                return self._get_class_by_name(receiver.arguments[0].name)
+            if receiver.operation in _KEEP_ELEMENT_TYPE:
+                return self._receiver_type(receiver.source)
         return None
 
-    def _element_type(self, source):
-        """Element type of the collection a loop iterates over, or None if unknown.
+    def _navigated_property(self, receiver, name):
+        """The property ``receiver.name`` refers to.
 
-        ``self.books`` → ``Book``; ``Book.allInstances()`` → ``Book``;
-        ``select`` / ``reject`` keep their source's element type.
+        It is looked up on the receiver's type. Only when that type is unknown
+        do the context class and the enclosing iterators stand in for it.
+
+        Raises:
+            BOCLSyntaxError: if there is no such property. It has no ``missing_element`` when the
+                receiver's type is unknown: the model may well have the property.
         """
-        if isinstance(source, Property):
-            return source.type
-        if isinstance(source, PropertyCallExpression):
-            return source.property.type
-        if isinstance(source, OperationCallExpression) and source.name == "ALLInstances":
-            return self._get_class_by_name(getattr(source.source, "name", None))
-        if isinstance(source, LoopExp) and source.name in ("select", "reject"):
-            return self._element_type(source.source)
-        return None
+        target_type = self._receiver_type(receiver)
+        if target_type is not None:
+            prop = self._resolve_property(name, target_type)
+        else:
+            prop = self._resolve_property(name) or self._resolve_property_in_iterators(name)
+        if prop is not None:
+            return prop
+        context_name = self.context_class.name if self.context_class is not None else "?"
+        message = f"Property '{name}' not found in context '{context_name}'"
+        meant = self._literal_like(name)
+        if target_type is None:
+            raise BOCLSyntaxError([f"{message}: the type of the expression it is navigated from is not known"
+                                   + (f". Did you mean '{meant}'?" if meant else "")])
+        owner_name = getattr(target_type, "name", target_type)
+        if target_type is not self.context_class:
+            message += f": it is navigated from '{owner_name}', which has no such property"
+        if isinstance(target_type, Enumeration) and target_type.literals:
+            example = meant or f"{owner_name}::{min(literal.name for literal in target_type.literals)}"
+            message += f". Compare an enumeration with its literal, as in '= {example}'"
+        link = next((t for t in self.dm.types if isinstance(t, AssociationClass) and t.name.lower() == name.lower()),
+                    None) if self.dm is not None else None
+        if link is not None:
+            message += (f". '{link.name}' is an association class: write the rule in 'context {link.name}', where "
+                        + " and ".join(f"'self.{end.name}'" for end in linked_ends(link)) + " are the linked objects")
+        raise BOCLSyntaxError([message], missing_element=f"{owner_name}.{name}")
+
+    def _literal_like(self, name):
+        """The literal called ``name``, in any case, as a rule writes it (``Status::OPEN``); None when there is none."""
+        enumerations = self.dm.get_enumerations() if self.dm is not None else ()
+        found = sorted((literal.name != name, f"{enumeration.name}::{literal.name}") for enumeration in enumerations
+                       for literal in enumeration.literals if literal.name.lower() == name.lower())
+        return found[0][1] if found else None
 
     def _get_class_by_name(self, name):
         for t in self.dm.types:
@@ -105,13 +190,15 @@ class BOCLVisitorImpl(BOCLVisitor):
     def visitConstraint(self, ctx: BOCLParser.ConstraintContext):
         return self.visit(ctx.expression())
 
-    def visitPreCondition(self, ctx: BOCLParser.PreConditionContext):
+    def visitOperationContract(self, ctx: BOCLParser.OperationContractContext):
+        """The conditions of an operation, which may use its parameters and ``result``."""
         self.context_name = ctx.ID(0).getText()
-        return self.visit(ctx.expression())
-
-    def visitPostCondition(self, ctx: BOCLParser.PostConditionContext):
-        self.context_name = ctx.ID(0).getText()
-        return self.visit(ctx.expression())
+        self.iterators_context["result"] = self._get_class_by_name(ctx.typeRef().getText()) if ctx.typeRef() else None
+        for param in ctx.paramList().param() if ctx.paramList() else ():
+            if param.name():
+                self.iterators_context[param.name().getText()] = self._get_class_by_name(param.typeRef().getText())
+        results = [self.visit(condition.expression()) for condition in ctx.operationCondition()]
+        return results[0] if len(results) == 1 else results
 
     def visitInitConstraints(self, ctx: BOCLParser.InitConstraintsContext):
         self.context_name = ctx.ID(0).getText()
@@ -124,21 +211,7 @@ class BOCLVisitorImpl(BOCLVisitor):
     # --- Dot postfix ---
     def visitDotNavigation(self, ctx: BOCLParser.DotNavigationContext):
         receiver = self.visit(ctx.expression())
-        name = ctx.ID().getText()
-        # Resolve against the receiver's actual type so chained navigation
-        # like `self.dept.maxsalary` looks up `maxsalary` on Dept (the type
-        # of `self.dept`), not on the constraint's context class.
-        prop = None
-        target_type = self._receiver_type(receiver)
-        if target_type is not None:
-            prop = self._resolve_property(name, target_type)
-        if prop is None:
-            prop = self._resolve_property(name)
-        if prop is None:
-            prop = self._resolve_property_in_iterators(name)
-        if prop is None:
-            ctx_name = self.context_class.name if self.context_class else "?"
-            raise Exception(f"Property '{name}' not found in context '{ctx_name}'")
+        prop = self._navigated_property(receiver, ctx.ID().getText())
         # Top-level access (`self.x`, `iter.x`) keeps the legacy bare-Property
         # AST so existing evaluator paths still work. Chained navigation
         # (`self.x.y`) wraps in a PropertyCallExpression so the evaluator can
@@ -155,60 +228,31 @@ class BOCLVisitorImpl(BOCLVisitor):
         oce.source = source
         return oce
 
-    def visitDotSizeNavigation(self, ctx: BOCLParser.DotSizeNavigationContext):
-        """Resolve ``self.size`` as a property when no parens follow.
+    def visitDotKeywordNavigation(self, ctx: BOCLParser.DotKeywordNavigationContext):
+        """Resolve ``self.size`` or ``self.date``: a property may be named like a keyword of the grammar.
 
-        ``size`` is a reserved OCL keyword for the ``->size()`` / ``.size()``
-        collection op, so the lexer always tokenizes it as ``SIZE`` and the
-        plain ``dotNavigation`` rule (which expects ``ID``) never matches.
-        Without this fallback, any domain model with an attribute literally
-        named ``size`` fails to parse even though the metamodel allows it
-        (see BESSER-PEARL/BESSER#198).
-        """
-        return self._navigate_keyword_property(ctx, "size")
-
-    def visitDotDateNavigation(self, ctx: BOCLParser.DotDateNavigationContext):
-        """Resolve ``self.date`` as a property when no parens follow.
-
-        Same collision as ``size`` above: ``date`` is a reserved keyword (it
-        opens ``Date::now()``), so the lexer always tokenizes it as ``DATE``
-        and ``dotNavigation`` (which expects ``ID``) never matches. BUML's own
-        ``DateType`` is named ``date``, and ontologies routinely declare a
-        ``date`` property, so without this fallback neither can be navigated.
-        """
-        return self._navigate_keyword_property(ctx, ctx.DATE().getText())
-
-    def visitDotClosureNavigation(self, ctx: BOCLParser.DotClosureNavigationContext):
-        """Resolve ``self.closure`` as a property: ``closure`` is the iterator keyword."""
-        return self._navigate_keyword_property(ctx, "closure")
-
-    def _navigate_keyword_property(self, ctx, name: str):
-        """Resolve ``<expression>.<name>`` where ``name`` is a lexer keyword.
-
-        Shared by :meth:`visitDotSizeNavigation` and :meth:`visitDotDateNavigation`,
-        which differ only in which keyword token they were reached through.
-        Resolution order: the receiver's own type, then the context class, then
-        the enclosing iterators.
+        The lexer reads such a name as its keyword, so ``dotNavigation``, which expects an ``ID``,
+        never matches it (BESSER-PEARL/BESSER#198).
         """
         receiver = self.visit(ctx.expression())
-        prop = None
-        target_type = self._receiver_type(receiver)
-        if target_type is not None:
-            prop = self._resolve_property(name, target_type)
-        if prop is None:
-            prop = self._resolve_property(name)
-        if prop is None:
-            prop = self._resolve_property_in_iterators(name)
-        if prop is None:
-            raise Exception(
-                f"Property '{name}' not found in context "
-                f"'{self.context_class.name if self.context_class else '?'}'"
-            )
+        prop = self._navigated_property(receiver, ctx.keyword().getText())
         if isinstance(receiver, VariableExp):
             return prop
         pce = PropertyCallExpression(prop.name, prop)
         pce.source = receiver
         return pce
+
+    def visitAtPre(self, ctx: BOCLParser.AtPreContext):
+        """``self.total@pre``: the value before the operation, which only a postcondition knows."""
+        condition = ctx.parentCtx
+        while condition is not None and not isinstance(condition, BOCLParser.OperationConditionContext):
+            condition = condition.parentCtx
+        if condition is None or not condition.POST():
+            raise BOCLSyntaxError(["'@pre' is the value before an operation: only a postcondition can use it, for "
+                                   "example 'context Account::pay(amount: Real) post: self.total = self.total@pre - amount'"])
+        oce = OperationCallExpression(name="ATPRE", operation="ATPRE", arguments=[])
+        oce.source = self.visit(ctx.expression())
+        return oce
 
     def visitDotMethodCall(self, ctx: BOCLParser.DotMethodCallContext):
         source = self.visit(ctx.expression())
@@ -245,80 +289,124 @@ class BOCLVisitorImpl(BOCLVisitor):
         oce.source = type_exp
         return oce
 
+    def _type_exp(self, name):
+        return TypeExp(name, name)
+
     def visitDotOclIsTypeOf(self, ctx: BOCLParser.DotOclIsTypeOfContext):
         source = self.visit(ctx.expression())
-        type_name = ctx.typeRef().getText()
-        type_exp = TypeExp(type_name, type_name)
+        type_exp = self._type_exp(ctx.typeRef().getText())
         oce = OperationCallExpression(name="OCLISTYPEOF", operation="OCLISTYPEOF", arguments=[type_exp])
         oce.source = source
         return oce
 
     def visitDotOclAsType(self, ctx: BOCLParser.DotOclAsTypeContext):
         source = self.visit(ctx.expression())
-        type_name = ctx.typeRef().getText()
-        type_exp = TypeExp(type_name, type_name)
+        type_exp = self._type_exp(ctx.typeRef().getText())
         oce = OperationCallExpression(name="OCLASTYPE", operation="OCLASTYPE", arguments=[type_exp])
         oce.source = source
         return oce
 
     def visitDotOclIsKindOf(self, ctx: BOCLParser.DotOclIsKindOfContext):
         source = self.visit(ctx.expression())
-        type_name = ctx.typeRef().getText()
-        type_exp = TypeExp(type_name, type_name)
+        type_exp = self._type_exp(ctx.typeRef().getText())
         oce = OperationCallExpression(name="OCLISKINDOF", operation="OCLISKINDOF", arguments=[type_exp])
         oce.source = source
         return oce
 
     # --- Arrow postfix ---
     def visitArrowIterator(self, ctx: BOCLParser.ArrowIteratorContext):
-        source = self.visit(ctx.expression(0))
-        op_name = ctx.iteratorOp().getText()
-        loop = LoopExp(op_name, None)
-        loop.source = source
+        return self._loop(ctx.iteratorOp().getText(), ctx)
 
-        # Parse iterator variable declarations
-        var_decl = ctx.iteratorVarDecl()
-        ids = var_decl.ID()
-        i = 0
-        while i < len(ids):
-            var_name = ids[i].getText()
-            var_type = None
-            # Check if next token is a type (COLON ID pattern)
-            if i + 1 < len(ids):
-                # Check if there's a colon between them in the original text
-                type_name = ids[i + 1].getText()
-                var_type = self._get_class_by_name(type_name)
-                if var_type is not None:
-                    self.iterators_context[var_name] = var_type
-                    it = IteratorExp(var_name, var_type)
-                    loop.addIterator(it)
-                    i += 2
-                    continue
-            # No type annotation: the variable ranges over the source's elements.
-            it = IteratorExp(var_name, "NotMentioned")
-            loop.addIterator(it)
-            self.iterators_context[var_name] = self._element_type(source) or self.context_class
-            i += 1
-
-        # Visit the body expression
-        body = self.visit(ctx.expression(1))
-        loop.add_body(body)
-
-        # Clean up iterator context
-        for it in loop.get_iterator:
-            if it.name in self.iterators_context:
-                del self.iterators_context[it.name]
-
+    def _loop(self, name, ctx):
+        """The iterator ``name`` of ``source->name(variables | body)``."""
+        loop = LoopExp(name, None)
+        loop.source = self.visit(ctx.expression(0))
+        # The variables are visible in the body only, where they may hide outer ones.
+        outer_iterators = dict(self.iterators_context)
+        for variable, declared, element in self._iterator_types(ctx.iteratorVarDecl(), loop.source):
+            self.iterators_context[variable] = declared or element
+            loop.addIterator(self._iterator(variable, declared, element))
+        loop.add_body(self.visit(ctx.expression(1)))
+        self._check_loop(loop)
+        self.iterators_context = outer_iterators
         return loop
 
-    def visitArrowIteratorShort(self, ctx: BOCLParser.ArrowIteratorShortContext):
-        source = self.visit(ctx.expression(0))
-        op_name = ctx.iteratorOp().getText()
-        loop = LoopExp(op_name, None)
-        loop.source = source
+    def _iterator_types(self, declaration, source):
+        """``(name, declared class or None, inferred type or None)`` of each variable of an iterator.
 
-        body = self.visit(ctx.expression(1))
-        loop.add_body(body)
+        A type covers the variables before it that have none, as in ``forAll(a, b : Book | ...)``.
+        """
+        element = self._receiver_type(source)
+        types = []
+        for variable in declaration.iteratorVar():
+            declared = None
+            if variable.typeRef():
+                type_name = variable.typeRef().getText()
+                declared = self._get_class_by_name(type_name)
+                if declared is None and variable.typeRef().ID():
+                    raise BOCLSyntaxError([f"The type '{type_name}' of the variable '{variable.ID().getText()}' is "
+                                           f"not a class of the model{self._did_you_mean(type_name, self._type_names())}"],
+                                          missing_element=type_name)
+            types.append((variable.ID().getText(), declared, element))
+        for index in range(len(types) - 2, -1, -1):
+            if types[index][1] is None:
+                types[index] = (types[index][0], types[index + 1][1], element)
+        return types
+
+    def _iterator(self, name, declared, element):  # pylint: disable=unused-argument
+        # Without a type, the variable ranges over the source's elements.
+        return IteratorExp(name, declared or "NotMentioned")
+
+    def _check_loop(self, loop):
+        """Hook: refuse an iterator whose body does not fit it."""
+
+    def _type_names(self):
+        return sorted(t.name for t in self.dm.types) if self.dm is not None else []
+
+    @staticmethod
+    def _did_you_mean(name, names):
+        by_case = [known for known in names if known.lower() == name.lower()]
+        close = by_case or difflib.get_close_matches(name, names, n=1, cutoff=0.7)
+        return f". Did you mean '{close[0]}'?" if close else ""
+
+    def visitArrowNamedIterator(self, ctx: BOCLParser.ArrowNamedIteratorContext):
+        """An iterator without a keyword of its own, such as ``one(l | l.quantity > 1)``."""
+        name = ctx.ID().getText()
+        if name not in NAMED_ITERATORS:
+            raise self._unknown_operation(name)
+        return self._loop(name, ctx)
+
+    def visitArrowNamedCall(self, ctx: BOCLParser.ArrowNamedCallContext):
+        """A collection operation without a keyword of its own, such as ``count(x)`` or ``max()``."""
+        name = ctx.ID().getText()
+        arguments = ctx.argList().expression() if ctx.argList() else []
+        if name in NAMED_ITERATORS and len(arguments) == 1:
+            return self._short_loop(name, ctx.expression(), arguments[0])
+        if name not in NAMED_OPERATIONS:
+            raise self._unknown_operation(name)
+        operation, expected = NAMED_OPERATIONS[name]
+        if len(arguments) != expected:
+            raise BOCLSyntaxError([f"'->{name}' takes {expected or 'no'} argument{'s' * (expected != 1)}, "
+                                   f"not {len(arguments)}"])
+        oce = OperationCallExpression(name=operation, operation=operation, arguments=[self.visit(a) for a in arguments])
+        oce.source = self.visit(ctx.expression())
+        return oce
+
+    def _unknown_operation(self, name):
+        if name == "iterate":
+            return BOCLSyntaxError([ITERATE_ADVICE])
+        known = [*_KEYWORD_OPERATIONS, *NAMED_OPERATIONS, *NAMED_ITERATORS]
+        return BOCLSyntaxError([f"'->{name}' is not an operation on collections"
+                                f"{self._did_you_mean(name, known) or '. Use one of: ' + ', '.join(known)}"])
+
+    def visitArrowIteratorShort(self, ctx: BOCLParser.ArrowIteratorShortContext):
+        return self._short_loop(ctx.iteratorOp().getText(), ctx.expression(0), ctx.expression(1))
+
+    def _short_loop(self, name, source, body):
+        """The iterator ``name`` of ``source->name(body)``, which names no variable."""
+        loop = LoopExp(name, None)
+        loop.source = self.visit(source)
+        loop.add_body(self.visit(body))
         return loop
 
     def visitArrowSize(self, ctx: BOCLParser.ArrowSizeContext):
@@ -353,9 +441,18 @@ class BOCLVisitorImpl(BOCLVisitor):
         return oce
 
     def visitIsunique(self, ctx: BOCLParser.IsuniqueContext):
-        source = self.visit(ctx.expression(0))
-        arg = self.visit(ctx.expression(1))
-        oce = OperationCallExpression(name="ISUNIQUE", operation="ISUNIQUE", arguments=[arg])
+        """``isUnique(email)``, or ``isUnique(p | p.email)`` as the standard writes it: the same tree."""
+        if ctx.iteratorVarDecl():
+            loop = self._loop("isUnique", ctx)
+            body = loop.body[0]
+            navigation = ctx.expression(1).getText().split(".")
+            if len(loop.iterator) != 1 or len(navigation) != 2 or navigation[0] != loop.iterator[0].name \
+                    or not isinstance(body, (Property, PropertyCallExpression)):
+                return loop
+            source, key = loop.source, body.property if isinstance(body, PropertyCallExpression) else body
+        else:
+            source, key = self.visit(ctx.expression(0)), self.visit(ctx.expression(1))
+        oce = OperationCallExpression(name="ISUNIQUE", operation="ISUNIQUE", arguments=[key])
         oce.source = source
         return oce
 
@@ -445,11 +542,11 @@ class BOCLVisitorImpl(BOCLVisitor):
     def visitUnaryExpr(self, ctx: BOCLParser.UnaryExprContext):
         operand = self.visit(ctx.expression())
         if ctx.NOT():
-            op = "not"
-        else:
-            op = "-"
-        oce = OperationCallExpression(name="unary_" + op, operation=op, arguments=[operand])
-        return oce
+            return OperationCallExpression(name="unary_not", operation="not", arguments=[operand])
+        # A negated number is a negative literal, which every consumer of literals reads.
+        if isinstance(operand, (IntegerLiteralExpression, RealLiteralExpression)):
+            return type(operand)("NP", -operand.value)
+        return OperationCallExpression(name="unary_minus", operation="-", arguments=[operand])
 
     # --- Binary arithmetic ---
     def visitMulDivExpr(self, ctx: BOCLParser.MulDivExprContext):
@@ -472,7 +569,7 @@ class BOCLVisitorImpl(BOCLVisitor):
     def visitComparisonExpr(self, ctx: BOCLParser.ComparisonExprContext):
         left = self.visit(ctx.expression(0))
         right = self.visit(ctx.expression(1))
-        op = ctx.compOp().getText()
+        op = ctx.getChild(1).getText()
         infix = InfixOperator(op)
         oce = OperationCallExpression(name="Operation", operation=op, arguments=[left, infix, right])
         return oce
@@ -502,12 +599,38 @@ class BOCLVisitorImpl(BOCLVisitor):
         oce = OperationCallExpression(name="IMPLIES_BINARY", operation="implies", arguments=[left, right])
         return oce
 
+    # --- Let ---
+    def visitLetExpr(self, ctx: BOCLParser.LetExprContext):
+        """``let a = <value> in <body>``: the body with the value in place of ``a``, so the tree has no ``let``."""
+        outer = dict(self.iterators_context)
+        values = []
+        for variable in ctx.letVar():
+            name, value = variable.ID().getText(), self._let_value(variable.expression())
+            declared = self._get_class_by_name(variable.typeRef().getText()) if variable.typeRef() else None
+            values.append((name, value, {v.name for v in walk(value) if isinstance(v, VariableExp)} & set(outer)))
+            self.iterators_context[name] = declared or self._receiver_type(value)
+        body = self.visit(ctx.expression())
+        self.iterators_context = outer
+        for name, value, free in reversed(values):
+            nodes = list(walk(body))
+            hidden = free & {it.name for node in nodes if isinstance(node, LoopExp) for it in node.iterator}
+            if hidden:
+                raise BOCLSyntaxError([f"The variable '{sorted(hidden)[0]}' is declared twice, and the 'let' of "
+                                       f"'{name}' uses the first one: give one of them another name"])
+            body = substitute(body, name, value)
+            if sum(1 for _ in walk(body)) > _MAX_LET_NODES:
+                raise BOCLSyntaxError([f"The 'let' of '{name}' makes the rule too large: split it into several rules"])
+        return body
+
+    def _let_value(self, ctx):
+        return self.visit(ctx)
+
     # --- If-then-else ---
     def visitIfThenElseExpr(self, ctx: BOCLParser.IfThenElseExprContext):
         condition = self.visit(ctx.expression(0))
         then_expr = self.visit(ctx.expression(1))
         else_expr = self.visit(ctx.expression(2))
-        if_exp = IfExp("if", "IfExpression")
+        if_exp = IfExp("IfExp", "IfExpression")
         if_exp.ifCondition = condition
         if_exp.thenExpression = then_expr
         if_exp.elseCondition = else_expr
@@ -525,13 +648,14 @@ class BOCLVisitorImpl(BOCLVisitor):
 
     def visitStringLiteral(self, ctx: BOCLParser.StringLiteralContext):
         raw = ctx.STRING_LITERAL().getText()
-        # Remove surrounding single quotes
         value = raw[1:-1]
+        if raw.startswith('"'):  # "it's" is 'it\'s': the tree keeps the escapes of the single-quoted form
+            value = value.replace('\\"', '"').replace("\\'", "'").replace("'", "\\'")
         return StringLiteralExpression("str", value)
 
     def visitNumberLiteral(self, ctx: BOCLParser.NumberLiteralContext):
         text = ctx.NUMBER().getText()
-        if '.' in text:
+        if not text.isdigit():
             return RealLiteralExpression("NP", float(text))
         return IntegerLiteralExpression("NP", int(text))
 
@@ -543,8 +667,7 @@ class BOCLVisitorImpl(BOCLVisitor):
         return None
 
     def visitAllInstancesExpr(self, ctx: BOCLParser.AllInstancesExprContext):
-        class_name = ctx.ID().getText()
-        type_exp = TypeExp(class_name, class_name)
+        type_exp = self._type_exp(ctx.ID().getText())
         oce = OperationCallExpression(name="ALLInstances", operation="ALLInstances", arguments=[])
         oce.referredOperation = OperationCallExpression(
             name="ALLInstances", operation="ALLInstances", arguments=[]
@@ -554,7 +677,23 @@ class BOCLVisitorImpl(BOCLVisitor):
 
     def visitEnumLiteralExpr(self, ctx: BOCLParser.EnumLiteralExprContext):
         """``Enumeration::LITERAL``, resolved against the domain model's enumerations."""
-        enum_name, literal_name = ctx.ID(0).getText(), ctx.ID(1).getText()
+        return self._enum_literal(ctx.ID(0).getText(), ctx.ID(1).getText())
+
+    def visitCollectionLiteral(self, ctx: BOCLParser.CollectionLiteralContext):
+        """``Set{1, 2}`` or ``Sequence{1..5}``."""
+        kind = ctx.getChild(0).getText()
+        literal = CollectionLiteralExp(kind, kind)
+        for item in ctx.collectionItem():
+            values = [self.visit(e) for e in item.expression()]
+            if len(values) == 1:
+                literal.add(CollectionItem("item", values[0]))
+            else:
+                part = CollectionRange("range")
+                part.first, part.last = values
+                literal.add(part)
+        return literal
+
+    def _enum_literal(self, enum_name, literal_name):
         enumerations = self.dm.get_enumerations() if self.dm is not None else set()
         enumeration = next((e for e in enumerations if e.name == enum_name), None)
         if enumeration is None:
@@ -565,7 +704,8 @@ class BOCLVisitorImpl(BOCLVisitor):
         literal = next((lit for lit in enumeration.literals if lit.name == literal_name), None)
         if literal is None:
             raise BOCLSyntaxError(
-                [f"Enumeration '{enum_name}' has no literal '{literal_name}'"],
+                [f"Enumeration '{enum_name}' has no literal '{literal_name}'. It has: "
+                 + ", ".join(sorted(lit.name for lit in enumeration.literals))],
                 missing_element=f"{enum_name}.{literal_name}",
             )
         return EnumLiteralExpression("enum", literal)

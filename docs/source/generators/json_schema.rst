@@ -1,152 +1,99 @@
 JSON Schema Generator
 =====================
 
-The JSON Schema generator produces JSON Schema definitions based on a given B-UML model. This schema can then be used to validate JSON objects against the model's structure and constraints. The generator supports two modes: **regular** mode for standard JSON schemas and **smart data** mode for Smart Data Models compliant schemas.
+A `JSON Schema <https://json-schema.org/>`_ of a :doc:`class diagram <../buml_language/model_types/structural>`, to check
+JSON data in any language, or the files of a `Smart Data Model <https://smartdatamodels.org/>`_.
 
-Regular JSON Schema Generation
-------------------------------
-This example demonstrates how to generate a JSON Schema for a Network Data Schema model. The model describes
-typical entities found in mobile networks, such as network cells, user equipment (UE), sessions, and configuration
-parameters, along with their relationships and attributes.
+What you get
+------------
 
-To generate the JSON Schema, create a ``JSONSchemaGenerator`` object, provide the :doc:`../buml_language/model_types/structural`,
-(``network_model`` in the example) and call the ``generate`` method as shown:
+One file, ``json_schema.json``, with a definition for each class and enumeration.
+
+.. code-block:: json
+    :force:
+    :caption: output/json_schema.json
+
+    "Book": {
+        "allOf": [
+            {
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string"
+                    },
+                    "pages": {
+                        "type": "integer"
+                    }
+                },
+                "required": [
+                    "title",
+                    "pages"
+                ]
+            }
+        ]
+    }
+
+Smallest example
+----------------
 
 .. code-block:: python
-    
-    from besser.BUML.metamodel.structural import (
-        Class, Property, Method, Parameter,
-        BinaryAssociation, Generalization, DomainModel,
-        Enumeration, EnumerationLiteral, Multiplicity,
-        StringType, IntegerType, FloatType, BooleanType,
-        TimeType, DateType, DateTimeType, TimeDeltaType,
-        AnyType, Constraint, AssociationClass
-    )
 
-    # Enumerations
-    communicationType: Enumeration = Enumeration(
-        name="communicationType",
-        literals={
-                EnumerationLiteral(name="TDD"),
-                EnumerationLiteral(name="FDD")
-        }
-    )
-
-    # Classes
-    NRCellCU = Class(name="NRCellCU")
-    NRCellDU = Class(name="NRCellDU")
-    BWP = Class(name="BWP")
-    UE = Class(name="UE")
-    PDUSession = Class(name="PDUSession")
-    SynchronizationSignal = Class(name="SynchronizationSignal")
-    TDD = Class(name="TDD")
-
-    # NRCellCU class attributes and methods
-    NRCellCU_nRcellId: Property = Property(name="nRcellId", type=IntegerType)
-    NRCellCU_physicalCellId: Property = Property(name="physicalCellId", type=IntegerType)
-    NRCellCU.attributes={NRCellCU_physicalCellId, NRCellCU_nRcellId}
-
-    # NRCellDU class attributes and methods
-    NRCellDU_nRCellid: Property = Property(name="nRCellid", type=IntegerType)
-    NRCellDU_physicalCellId: Property = Property(name="physicalCellId", type=IntegerType)
-    NRCellDU_policy: Property = Property(name="policy", type=communicationType)
-    NRCellDU_ssb: Property = Property(name="ssb", type=IntegerType)
-    NRCellDU.attributes={NRCellDU_nRCellid, NRCellDU_policy, NRCellDU_physicalCellId, NRCellDU_ssb}
-
-    # BWP class attributes and methods
-    BWP_subCarrierSpacing: Property = Property(name="subCarrierSpacing", type=IntegerType)
-    BWP_numberofRBs: Property = Property(name="numberofRBs", type=IntegerType)
-    BWP.attributes={BWP_numberofRBs, BWP_subCarrierSpacing}
-
-    # UE class attributes and methods
-    UE_id: Property = Property(name="id", type=IntegerType)
-    UE_rnti: Property = Property(name="rnti", type=StringType)
-    UE_position: Property = Property(name="position", type=IntegerType)
-    UE.attributes={UE_id, UE_position, UE_rnti}
-
-    # PDUSession class attributes and methods
-    PDUSession_id: Property = Property(name="id", type=IntegerType)
-    PDUSession.attributes={PDUSession_id}
-
-    # SynchronizationSignal class attributes and methods
-    SynchronizationSignal_rsrq: Property = Property(name="rsrq", type=FloatType)
-    SynchronizationSignal_sinr: Property = Property(name="sinr", type=FloatType)
-    SynchronizationSignal_rsrp: Property = Property(name="rsrp", type=IntegerType)
-    SynchronizationSignal.attributes={SynchronizationSignal_rsrq, SynchronizationSignal_rsrp, SynchronizationSignal_sinr}
-
-    # TDD class attributes and methods
-    TDD_band: Property = Property(name="band", type=IntegerType)
-    TDD_arfcn: Property = Property(name="arfcn", type=IntegerType)
-    TDD.attributes={TDD_arfcn, TDD_band}
-
-    # Relationships
-    NRCellDU_BWP: BinaryAssociation = BinaryAssociation(
-        name="NRCellDU_BWP",
-        ends={
-            Property(name="nrcelldu", type=NRCellDU, multiplicity=Multiplicity(1, 1)),
-            Property(name="bwp", type=BWP, multiplicity=Multiplicity(1, 1))
-        }
-    )
-    NRCellDU_UE: BinaryAssociation = BinaryAssociation(
-        name="NRCellDU_UE",
-        ends={
-            Property(name="du", type=NRCellDU, multiplicity=Multiplicity(1, 1)),
-            Property(name="userEquipments", type=UE, multiplicity=Multiplicity(0, 9999))
-        }
-    )
-    UE_PDUSession: BinaryAssociation = BinaryAssociation(
-        name="UE_PDUSession",
-        ends={
-            Property(name="ue", type=UE, multiplicity=Multiplicity(1, 1)),
-            Property(name="pdus", type=PDUSession, multiplicity=Multiplicity(0, 9999))
-        }
-    )
-    UE_SynchronizationSignal: BinaryAssociation = BinaryAssociation(
-        name="UE_SynchronizationSignal",
-        ends={
-            Property(name="ue", type=UE, multiplicity=Multiplicity(1, 1)),
-            Property(name="synchronizationSignal", type=SynchronizationSignal, multiplicity=Multiplicity(1, 9999))
-        }
-    )
-    NRCellCU_NRCellDU: BinaryAssociation = BinaryAssociation(
-        name="NRCellCU_NRCellDU",
-        ends={
-            Property(name="nrcellcu", type=NRCellCU, multiplicity=Multiplicity(1, 1)),
-            Property(name="nrCellDU_by_duId", type=NRCellDU, multiplicity=Multiplicity(1, 9999))
-        }
-    )
-    TDD_NRCellDU: BinaryAssociation = BinaryAssociation(
-        name="TDD_NRCellDU",
-        ends={
-            Property(name="tdd", type=TDD, multiplicity=Multiplicity(1, 1)),
-            Property(name="nrcelldu", type=NRCellDU, multiplicity=Multiplicity(1, 1))
-        }
-    )
-
-    # Domain Model
-    network_model = DomainModel(
-        name="Network-DataSchema",
-        types={NRCellCU, NRCellDU, BWP, UE, PDUSession, SynchronizationSignal, TDD, communicationType},
-        associations={NRCellDU_BWP, NRCellDU_UE, UE_PDUSession, UE_SynchronizationSignal, NRCellCU_NRCellDU, TDD_NRCellDU},
-        generalizations={}
-    )
-
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
     from besser.generators.json import JSONSchemaGenerator
 
-    generator: JSONSchemaGenerator = JSONSchemaGenerator(model=network_model, mode='regular')
-    generator.generate()
+    book = Class(name="Book", attributes={Property(name="title", type=StringType),
+                                          Property(name="pages", type=IntegerType)})
+    library_model = DomainModel(name="Library", types={book})
 
-The ``json_schema.json`` file containing the JSON Schema will be generated in the ``<<current_directory>>/output``
-folder. This schema will include definitions for all the classes (NRCellCU, NRCellDU, BWP, UE, PDUSession, SynchronizationSignal, TDD) and enumerations (communicationType) defined in your model.
+    JSONSchemaGenerator(library_model).generate()
 
-This schema can now be used by any JSON Schema validator to ensure that the JSON objects conform to the model's structure and constraints.
+In the editor: **Generate > Schema > JSON Schema** or **Schema > Smart Data Models**. In a terminal: ``besser generate jsonschema model.py -o out``.
+
+Options
+-------
+
+- ``model``: the class diagram.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
+- ``mode``: ``regular`` (default) or ``smart_data``. See `Smart Data Models Generation`_.
+
+What it does not do
+-------------------
+
+- **Check OCL constraints.** They are not part of the schema.
+- **Require a link.** Association ends are optional whatever their multiplicity, except in an association class.
+- **Produce data.** For the objects of an object diagram, see :doc:`json_object`.
+
+From model to schema
+--------------------
+
+In the schema of a class:
+
+- **Types**: ``int``, ``float``, ``bool`` and ``str`` are ``integer``, ``number``, ``boolean`` and ``string``. The other
+  types are strings with a ``format``: ``date``, ``date-time`` (``datetime``), ``time`` and ``duration`` (``timedelta``,
+  such as ``PT1H30M``). Most validators check a format only when asked to. An attribute of type ``any`` accepts every value.
+- **Mandatory attributes** are listed in ``required``, except those with a default value and derived ones. Association
+  ends are never required, whatever their multiplicity: an end holds the whole other object, so two classes that require
+  each other would describe an object that never ends. The exception is an **association class**: ``Enrollment`` requires
+  the ``student`` and the ``course`` it links, which need not list their ``enrollments`` in turn.
+- **Value ranges** (``min_value`` and ``max_value``) become ``minimum`` and ``maximum``.
+- **Multiplicities**: an attribute or an end with several values is an array. Bounds such as ``2..5`` become ``minItems``
+  and ``maxItems``.
+- **Read-only** attributes have ``readOnly``, and the description of a class or an attribute is its ``description``.
+- **Default values** become ``default``. A default that is no value of the attribute's type stops the generation with a message.
+  The ``date-time`` and ``time`` formats require a UTC offset: a default without one is written as UTC
+  (``2024-01-31T08:30:00Z``).
+
+A larger model, of a mobile network, with a schema for seven classes:
+
+.. literalinclude:: ../../../examples/documentation/json_schema.py
+   :language: python
 
 Smart Data Models Generation
 -----------------------------
 
 The generator also supports **Smart Data Models** mode, which creates schemas compliant with the `Smart Data Models initiative <https://smartdatamodels.org/>`_. This format is particularly useful for IoT, smart cities, and data interoperability scenarios.
 
-To generate Smart Data Models compatible schemas:
+With the ``network_model`` of the example above:
 
 .. code-block:: python
     
@@ -237,8 +184,20 @@ Each class directory contains:
   - `example.jsonld`: A JSON-LD example with context.
   - `example-normalized.jsonld`: An NGSI-LD normalized example.
 
+The schema and the examples of a class include the attributes and links of its parents.
+
 Note that ``ADOPTERS.yaml`` and ``notes.yaml`` are written **per class**, inside each
 class directory — nothing is written to the output root in ``smart_data`` mode.
+
+A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) gets ``"maxLength": n`` in
+both modes; without one the property has no ``maxLength``.
+
+A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) gets ``"exclusiveMinimum"`` and
+``"exclusiveMaximum"`` of minus and plus ``10^(precision - scale)`` in both modes: a number with more digits
+before the decimal point does not fit its ``DECIMAL(precision, scale)`` column. Without digits after the point it also gets
+``"multipleOf": 1``. A larger ``scale`` is not in the schema: validators compute ``multipleOf`` in binary, where
+``19.99 / 0.01`` is not a whole number, so they would refuse ``19.99``. The ``smart_data`` example of such
+an attribute is ``3.14`` cut to what the pair holds.
 
 Generator Parameters
 --------------------

@@ -1,36 +1,59 @@
-from besser.BUML.metamodel.structural import NamedElement, DomainModel, Type, Class, \
-        Property, PrimitiveDataType, Multiplicity, Association, BinaryAssociation, Generalization, \
-        GeneralizationSet, AssociationClass 
+####################
+# STRUCTURAL MODEL #
+####################
 
-# Primitive Data Types 
-date_type = PrimitiveDataType("date")
-int_type = PrimitiveDataType("int")
-str_type = PrimitiveDataType("str")
+from besser.BUML.metamodel.structural import (
+    Class, Property, Method, Parameter,
+    BinaryAssociation, Generalization, DomainModel,
+    Enumeration, EnumerationLiteral, Multiplicity,
+    StringType, IntegerType, FloatType, BooleanType,
+    TimeType, DateType, DateTimeType, TimeDeltaType,
+    AnyType, Constraint, AssociationClass, Metadata, MethodImplementationType
+)
+import datetime
 
-# Library class definition 
-Library_name: Property = Property(name="name", type=str_type)
-Library_address: Property = Property(name="address", type=str_type)
-Library: Class = Class(name="Library", attributes={Library_name, Library_address})
+# Classes
+Library = Class(name="Library")
+Author = Class(name="Author")
+Book = Class(name="Book")
 
-# Author class definition 
-Author_name: Property = Property(name="name", type=str_type)
-Author_email: Property = Property(name="email", type=str_type)
-Author: Class = Class(name="Author", attributes={Author_name, Author_email})
+# Library class attributes and methods
+Library_name: Property = Property(name="name", type=StringType)
+Library_address: Property = Property(name="address", type=StringType)
+Library.attributes={Library_address, Library_name}
 
-# Book class definition 
-Book_title: Property = Property(name="title", type=str_type)
-Book_pages: Property = Property(name="pages", type=int_type)
-Book_release: Property = Property(name="release", type=date_type)
-Book: Class = Class(name="Book", attributes={Book_title, Book_pages, Book_release})
+# Author class attributes and methods
+Author_name: Property = Property(name="name", type=StringType)
+Author_email: Property = Property(name="email", type=StringType)
+Author.attributes={Author_email, Author_name}
+
+# Book class attributes and methods
+Book_title: Property = Property(name="title", type=StringType)
+Book_pages: Property = Property(name="pages", type=IntegerType)
+Book_release: Property = Property(name="release", type=DateType)
+Book.attributes={Book_pages, Book_release, Book_title}
 
 # Relationships
-has: BinaryAssociation = BinaryAssociation(name="has", ends={
-        Property(name="has", type=Library, multiplicity=Multiplicity(1, 1)),
-        Property(name="has", type=Book, multiplicity=Multiplicity(0, "*"))})
-writtenBy: BinaryAssociation = BinaryAssociation(name="writtenBy", ends={
-        Property(name="writtenBy", type=Book, multiplicity=Multiplicity(0, "*")),
-        Property(name="writtenBy", type=Author, multiplicity=Multiplicity(1, "*"))})
-
+has: BinaryAssociation = BinaryAssociation(
+    name="has",
+    ends={
+        Property(name="Library", type=Library, multiplicity=Multiplicity(1, 1)),
+        Property(name="Book", type=Book, multiplicity=Multiplicity(0, 9999))
+    }
+)
+writtenBy: BinaryAssociation = BinaryAssociation(
+    name="writtenBy",
+    ends={
+        Property(name="Book", type=Book, multiplicity=Multiplicity(0, 9999)),
+        Property(name="Author", type=Author, multiplicity=Multiplicity(1, 9999))
+    }
+)
 
 # Domain Model
-domain: DomainModel = DomainModel(name="Domain Model", types={Library, Author, Book}, associations={has, writtenBy}, generalizations=set())
+domain_model = DomainModel(
+    name="DomainModel",
+    types={Library, Author, Book},
+    associations={has, writtenBy},
+    generalizations=set(),
+    metadata=None
+)

@@ -1,0 +1,224 @@
+{
+ "source": "Two recorded runs of a workshop booking app (web app generator): the judge's answers about a booking rule, one per call, as it sent them. The answers of one recording name the same hole, one of them with the expected result.",
+ "recordings": [
+  {
+   "requirement": "Two bookings of the same machine must not overlap; a booking that would overlap an existing booking of that machine is refused.",
+   "answers": [
+    {
+     "id": 3,
+     "evidence": [
+      {
+       "path": "web_app/backend/routers/booking.py",
+       "line": "        Booking.startsAt < ends_at,"
+      },
+      {
+       "path": "web_app/backend/routers/booking.py",
+       "line": "        Booking.endsAt > starts_at,"
+      },
+      {
+       "path": "web_app/backend/routers/booking.py",
+       "line": "    clash = query.order_by(Booking.startsAt).first()"
+      },
+      {
+       "path": "web_app/backend/routers/machine.py",
+       "line": "        database.query(Booking).filter(Booking.id.in_(machine_data.bookings)).update("
+      },
+      {
+       "path": "web_app/backend/routers/machine.py",
+       "line": "            database.query(Booking).filter(Booking.id.in_(bookings_to_attach)).update("
+      }
+     ],
+     "note": "Booking create, bulk create and booking update all go through check_booking_rules, which refuses an overlap with another booking of the same machine (409). The overlap test is correct: startsAt < new end and endsAt > new start, with the booking itself excluded on update. But the machine relationship routes move bookings onto a machine with no overlap check. POST /machine/ with a bookings list re-points those bookings to the new machine, and PUT /machine/{machine_id}/ re-points requested bookings from other machines onto this machine. Neither calls check_booking_rules or any overlap test, so the no-overlap invariant can be broken through them.",
+     "counterexample": {
+      "operation": "PUT /machine/{machine_id}/",
+      "outcome": "a request whose bookings list names an existing booking of another machine that overlaps a booking of this machine answers 200 and re-points that booking to this machine, leaving two overlapping bookings on it. POST /machine/ with two overlapping bookings in its bookings list does the same (answers 200 with both attached)."
+     },
+     "status": "partial"
+    },
+    {
+     "id": 3,
+     "status": "partial",
+     "evidence": [
+      {
+       "path": "web_app/backend/routers/booking.py",
+       "line": "        Booking.startsAt < ends_at,"
+      },
+      {
+       "path": "web_app/backend/routers/booking.py",
+       "line": "        Booking.endsAt > starts_at,"
+      },
+      {
+       "path": "web_app/backend/routers/booking.py",
+       "line": "        query = query.filter(Booking.id != exclude_id)"
+      },
+      {
+       "path": "web_app/backend/routers/booking.py",
+       "line": "            check_booking_rules(database, booking_data.machine, booking_data.startsAt, booking_data.endsAt)"
+      },
+      {
+       "path": "web_app/backend/routers/booking.py",
+       "line": "            \"Machine '\" + machine.name + \"' is already booked from \" + clash.startsAt.isoformat(sep=' ')"
+      },
+      {
+       "path": "web_app/backend/routers/machine.py",
+       "line": "        database.query(Booking).filter(Booking.id.in_(machine_data.bookings)).update("
+      },
+      {
+       "path": "web_app/backend/routers/machine.py",
+       "line": "            database.query(Booking).filter(Booking.id.in_(bookings_to_attach)).update("
+      }
+     ],
+     "note": "Booking create (POST /booking/), bulk create (POST /booking/bulk/) and update (PUT /booking/{booking_id}/) all call check_booking_rules, which filters on the same machine with the overlap test startsAt < new end and endsAt > new start, excludes the booking itself on update, and refuses with 409. Bulk create turns the refusal into an error entry and rolls back the whole batch. So the booking routers enforce R3. However, the machine routers move bookings onto a machine without any overlap test. POST /machine/ (create_machine) takes machine_data.bookings and re-points them with a bulk UPDATE, then commits, with no call to check_booking_rules or any overlap query. PUT /machine/{machine_id}/ (update_machine) does the same for bookings_to_attach, which may come from other machines. Neither checks whether the moved bookings overlap each other or existing bookings of the target machine. This breaks the invariant that two bookings of the same machine must not overlap. The previous verification feedback's claimed gap is confirmed by reading the code. I did not find an overlap check anywhere in these two routes.",
+     "counterexample": {
+      "operation": "PUT /machine/{machine_id}/",
+      "expected": "refused with 409 when a booking moved onto the machine overlaps an existing booking of that machine (or another moved booking), and no booking is re-pointed",
+      "outcome": "answers 200 and re-points the requested bookings (update_machine runs the bulk UPDATE and commits) so the machine ends up with overlapping bookings"
+     }
+    },
+    {
+     "id": 3,
+     "evidence": [
+      {
+       "path": "web_app/backend/routers/booking.py",
+       "line": "        Booking.startsAt < ends_at,"
+      },
+      {
+       "path": "web_app/backend/routers/booking.py",
+       "line": "    clash = query.order_by(Booking.startsAt).first()"
+      },
+      {
+       "path": "web_app/backend/routers/machine.py",
+       "line": "        database.query(Booking).filter(Booking.id.in_(machine_data.bookings)).update("
+      },
+      {
+       "path": "web_app/backend/routers/machine.py",
+       "line": "            database.query(Booking).filter(Booking.id.in_(bookings_to_attach)).update("
+      }
+     ],
+     "note": "Booking create, bulk create and PUT /booking/{id}/ all go through check_booking_rules, which refuses (409) an overlap with another booking of the same machine, excluding the booking itself on update. That covers the booking routers. The machine routers, however, re-point existing bookings onto a machine with a bulk UPDATE and commit, with no overlap test. POST /machine/ (create_machine) moves every booking listed in machine_data.bookings onto the new machine, so two listed bookings that overlap each other end up on the same machine. PUT /machine/{machine_id}/ (update_machine) moves bookings_to_attach, which can come from other machines, onto the target machine without comparing them against the target's existing bookings or each other. Neither route calls check_booking_rules or runs an overlap query. This confirms the claimed gap.",
+     "status": "partial",
+     "counterexample": {
+      "operation": "PUT /machine/{machine_id}/",
+      "outcome": "answers 200 and re-points the requested bookings with the bulk UPDATE and commit, so the target machine ends up with overlapping bookings (for example, booking X 10:00-12:00 already on machine M, and booking Y 11:00-13:00 on machine N, moved onto M by PUT /machine/M/ with bookings [X, Y])"
+     }
+    }
+   ]
+  },
+  {
+   "requirement": "A machine that is in maintenance cannot be booked; the booking is refused.",
+   "answers": [
+    {
+     "id": 3,
+     "evidence": [
+      {
+       "path": "web_app/backend/routers/booking.py",
+       "line": "    if getattr(machine.status, \"value\", machine.status) == \"Maintenance\":"
+      },
+      {
+       "path": "web_app/backend/routers/machine.py",
+       "line": "            database.query(Booking).filter(Booking.id.in_(bookings_to_attach)).update("
+      },
+      {
+       "path": "web_app/backend/routers/machine.py",
+       "line": "    setattr(db_machine, 'status', machine_data.status.name)"
+      }
+     ],
+     "note": "Creating, bulk-creating and updating a booking refuse a machine in Maintenance with HTTP 409 via check_booking_rules. But the machine routes can attach existing bookings to a machine without that check. PUT /machine/{machine_id}/ sets the machine's status from the request and then, if bookings is given, reassigns those bookings to this machine with a bulk update. It never checks the status, so a machine in Maintenance can be given bookings. POST /machine/ does the same on creation. That is a second way to book a maintenance machine that is not refused.",
+     "counterexample": {
+      "operation": "PUT /machine/{machine_id}/",
+      "expected": "refused with 409 when the machine's status is Maintenance and a booking would be attached to it",
+      "outcome": "sets status to Maintenance, reassigns the listed existing booking to this machine (machine_id updated) and answers 200"
+     },
+     "inspection_paths": [
+      "web_app/backend/routers/machine.py"
+     ],
+     "status": "partial"
+    },
+    {
+     "id": 3,
+     "evidence": [
+      {
+       "path": "web_app/backend/routers/booking.py",
+       "line": "if getattr(machine.status, \"value\", machine.status) == \"Maintenance\":"
+      },
+      {
+       "path": "web_app/backend/routers/booking.py",
+       "line": "starts_at, ends_at = check_booking_rules("
+      },
+      {
+       "path": "web_app/backend/routers/machine.py",
+       "line": "database.query(Booking).filter(Booking.id.in_(bookings_to_attach)).update("
+      }
+     ],
+     "note": "Creating, bulk-creating and updating a booking go through check_booking_rules, which refuses a machine in Maintenance with HTTP 409. The machine routes are a second path to the same outcome. PUT /machine/{machine_id}/ sets status from the request with no status check. It then reassigns the listed existing bookings to this machine with a bulk update, and it does this regardless of the new status. POST /machine/ does the same on creation through create_machine. So a booking can be attached to a machine in Maintenance and the request is answered 200 instead of refused. The claimed gap is confirmed in the code shown. No fix attempt was recorded.",
+     "counterexample": {
+      "operation": "PUT /machine/{machine_id}/",
+      "outcome": "sets the machine status to Maintenance, reassigns an existing booking to this machine (machine_id updated) and answers 200"
+     },
+     "expected": "refused with 409 when the machine is in Maintenance and a booking would be attached to it",
+     "status": "partial"
+    }
+   ]
+  },
+  {
+   "requirement": "Two bookings of the same machine must not overlap in time; a booking that would overlap an existing booking of the same machine is refused.",
+   "answers": [
+    {
+     "id": 4,
+     "evidence": [
+      {
+       "path": "web_app/backend/routers/booking.py",
+       "line": "    query = database.query(Booking).filter(Booking.machine_id == machine_id)"
+      },
+      {
+       "path": "web_app/backend/routers/booking.py",
+       "line": "        if other_start < ends and other_end > starts:"
+      },
+      {
+       "path": "web_app/backend/routers/booking.py",
+       "line": "    starts_at, ends_at = check_booking_rules("
+      }
+     ],
+     "note": "check_booking_rules compares the new interval with every stored booking of the same machine (excluding the one being edited) and with the pending items of a bulk batch. Touching endpoints do not count as overlap. Booking create, bulk create and update all enforce this with HTTP 409. But the machine routes move existing bookings onto a machine without any overlap check: PUT /machine/{machine_id}/ and POST /machine/ with a bookings list reassign them by a bulk update, so a booking can end up overlapping another booking of that machine with no refusal.",
+     "counterexample": {
+      "operation": "PUT /machine/{machine_id}/",
+      "expected": "refused with 409 when a listed booking overlaps another booking of this machine",
+      "outcome": "reassigns the overlapping existing booking to this machine (machine_id updated) and answers 200, creating an overlap"
+     },
+     "inspection_paths": [
+      "web_app/backend/routers/machine.py"
+     ],
+     "status": "partial"
+    },
+    {
+     "id": 4,
+     "evidence": [
+      {
+       "path": "web_app/backend/routers/booking.py",
+       "line": "others = [(other.startsAt, other.endsAt) for other in query.all()]"
+      },
+      {
+       "path": "web_app/backend/routers/booking.py",
+       "line": "if other_start < ends and other_end > starts:"
+      },
+      {
+       "path": "web_app/backend/routers/booking.py",
+       "line": "starts_at, ends_at = check_booking_rules("
+      },
+      {
+       "path": "web_app/backend/routers/machine.py",
+       "line": "database.query(Booking).filter(Booking.id.in_(bookings_to_attach)).update("
+      }
+     ],
+     "note": "check_booking_rules compares the new interval with every stored booking of the same machine, excluding the booking being edited, and with the pending items of a bulk batch. It refuses overlapping bookings with HTTP 409. Booking create, bulk create and update all use it. The machine routes bypass it. PUT /machine/{machine_id}/ and POST /machine/ with a bookings list move existing bookings onto a machine by a bulk update with no overlap check. A booking can therefore end up overlapping another booking of the same machine with no refusal. The claimed gap is confirmed in the code shown. No fix attempt was recorded.",
+     "counterexample": {
+      "operation": "PUT /machine/{machine_id}/",
+      "outcome": "reassigns an existing booking that overlaps another booking of this machine to it (machine_id updated) and answers 200, creating the overlap"
+     },
+     "expected": "refused with 409 when a listed booking overlaps another booking of this machine",
+     "status": "partial"
+    }
+   ]
+  }
+ ]
+}

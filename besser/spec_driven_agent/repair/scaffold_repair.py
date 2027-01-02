@@ -24,6 +24,7 @@ from typing import NamedTuple
 
 import yaml
 
+from besser.generators.rest_api.rest_api_generator import ALEMBIC_REQUIREMENT
 from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
 from besser.utilities.app_name import NEUTRAL_APP_NAME, is_default_name, readable_name
 from besser.utilities.workspace_fs import open_plain, open_plain_write, walk_plain
@@ -38,7 +39,7 @@ from besser.spec_driven_agent.validation.frontend_resolution import import_speci
 # no longer exists (a hard build blocker the weak model then can't self-repair).
 # Restore it deterministically instead of relying on the LLM fix loop.
 _DEFAULT_BACKEND_REQUIREMENTS = (
-    "fastapi>=0.103.0\n"
+    "fastapi>=0.110.0\n"
     "uvicorn>=0.15.0\n"
     "pydantic>=2.0.0\n"
     "typing-extensions>=4.6.0\n"
@@ -58,7 +59,7 @@ _IMPORT_TO_REQUIREMENT = {
     "requests": "requests>=2.31.0",
     "dotenv": "python-dotenv>=1.0.0",
     "aiofiles": "aiofiles>=23.0.0",
-    "alembic": "alembic>=1.13.0",
+    "alembic": ALEMBIC_REQUIREMENT,
 }
 
 def _is_dockerfile(fname: str) -> bool:
@@ -115,6 +116,35 @@ def _project_has_npm_lockfile(output_dir: str) -> bool:
     return False
 
 
+def _npm_lockfile_is_stale(folder: str) -> bool:
+    """True when the npm lockfile in ``folder`` declares other dependencies than its package.json.
+
+    ``npm ci`` refuses such a pair, which is what a package added to package.json by hand
+    leaves behind; ``npm install`` brings the lockfile up to date. False when there is no
+    lockfile, or an npm 6 one, which does not list what package.json declared.
+    """
+    lockfiles = [path for path in (os.path.join(folder, name) for name in ("npm-shrinkwrap.json", "package-lock.json"))
+                 if os.path.isfile(path)]
+    if not lockfiles:
+        return False
+    try:
+        locked = json.loads(_read_text(lockfiles[0]))["packages"][""]
+        manifest = json.loads(_read_text(os.path.join(folder, "package.json")))
+        return any((locked.get(section) or {}) != (manifest.get(section) or {})
+                   for section in ("dependencies", "devDependencies", "optionalDependencies"))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def _project_can_run_npm_ci(output_dir: str) -> bool:
+    """True when the project has an npm lockfile and none is behind its package.json."""
+    for root, dirs, files in walk_plain(output_dir):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", _SNAPSHOT_DIR)]
+        if "package.json" in files and _npm_lockfile_is_stale(root):
+            return False
+    return _project_has_npm_lockfile(output_dir)
+
+
 def _ensure_requirements_txt(docker_dir: str) -> bool:
     """Write a sensible requirements.txt next to a Dockerfile when it's missing.
 
@@ -135,7 +165,7 @@ def _ensure_requirements_txt(docker_dir: str) -> bool:
             except Exception:
                 continue
             for token, pkg in _IMPORT_TO_REQUIREMENT.items():
-                if _re.search(rf"^\s*(?:import|from)\s+{token}\b", src, _re.MULTILINE):
+                if _re.search(rf"^[^\S\n]*(?:import|from)\s+{token}\b", src, _re.MULTILINE):
                     extras.add(pkg)
     content = _DEFAULT_BACKEND_REQUIREMENTS + "".join(sorted(e + "\n" for e in extras))
     content, _ = pin_known_incompatible(content)
@@ -179,7 +209,8 @@ _AUTOMATIC_JSX_PACKAGES = frozenset({
 _VITE_DEFAULT_DEV_PORT = 5173
 
 _PLUGIN_REACT_VERSION = "^4.3.4"
-_VITE_VERSION = "^5.4.8"
+# The majors of vite and react-router-dom are those of the React generator's package.json.j2.
+_VITE_VERSION = "^6.4.6"
 
 # Bare imports a generated frontend commonly makes without declaring. Only
 # packages actually observed, with a pinned major: a guessed package is a
@@ -188,7 +219,7 @@ _FRONTEND_IMPORT_TO_DEPENDENCY = {
     "axios": "^1.7.7",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^6.26.2",
+    "react-router-dom": "^7.18.8",
 }
 
 _FRONTEND_SOURCE_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs")
@@ -202,7 +233,7 @@ _FRONTEND_SKIP_DIRS = {"node_modules", ".git", ".venv", "venv", "__pycache__",
 # drop the interpolation.
 _LOCALHOST_BASE = (
     r"""(?P<q>['"`])"""
-    r"""(?P<url>https?://(?:localhost|127\.0\.0\.1):8000(?:/[^'"`${}\s]*)?)"""
+    r"""(?P<origin>https?://(?:localhost|127\.0\.0\.1):8000)(?P<path>/[^'"`${}\s]*)?"""
     r"""(?P=q)"""
 )
 
@@ -217,6 +248,9 @@ _API_BASE_DECL_RE = _re.compile(
 _API_BASE_OPTION_RE = _re.compile(
     r"(?P<lead>\bbaseURL[ \t]*:[ \t]*)" + _LOCALHOST_BASE
 )
+
+# A build or test config beside package.json runs in Node, where ``import.meta.env`` is undefined.
+_NODE_CONFIG_RE = _re.compile(r"\.config\.[cm]?[jt]s$")
 
 _COMPOSE_NAMES = ("docker-compose.yml", "docker-compose.yaml",
                   "compose.yml", "compose.yaml")
@@ -355,12 +389,12 @@ _DOCKERIGNORE_ALWAYS = (
 # does not need the host's, one that builds does not need the host's output.
 _DOCKERIGNORE_WHEN = (
     (_re.compile(r"\b(?:npm\s+(?:ci|install)|yarn\s+install|pnpm\s+install)\b"), ("**/node_modules",)),
-    (_re.compile(r"(?m)^\s*RUN\b.*\b(?:run\s+build|yarn\s+build|vite\s+build)\b"), ("dist", "build")),
+    (_re.compile(r"(?m)^[^\S\n]*RUN\b.*\b(?:run\s+build|yarn\s+build|vite\s+build)\b"), ("dist", "build")),
 )
 # A Python service's env files hold its secrets; the example file documents them.
 _PYTHON_SERVICE_RE = _re.compile(r"\bpip3?\s+install\b|\bpoetry\s+install\b|\buv\s+(?:sync|pip)\b|\bpyproject\.toml\b")
 _PYTHON_ENV_FILES = ("**/.env", "**/.env.*", "!**/.env.example")
-_COPIES_WHOLE_FOLDER_RE = _re.compile(r"(?im)^\s*(?:COPY|ADD)\s+(?:--(?!from)\S+\s+)*\./?\s+\S")
+_COPIES_WHOLE_FOLDER_RE = _re.compile(r"(?im)^[^\S\n]*(?:COPY|ADD)\s+(?:--(?!from)\S+\s+)*\./?\s+\S")
 
 
 def _dockerignore_for(dockerfile: str, vite_folders: tuple = ()) -> str:
@@ -410,20 +444,7 @@ _README_TEMPLATE = """\
 
 A FastAPI backend (`{backend}/`) and a React + Vite frontend (`{frontend}/`).
 
-## Run it
-
-```bash
-docker compose up --build
-```
-
-| | |
-| --- | --- |
-| Web app | http://localhost:3000 |
-| API | http://localhost:8000 |
-| API docs | http://localhost:8000/docs |
-
-## Run it without Docker
-
+{docker_section}
 Use two terminals, each starting in this folder.
 
 The API, on http://localhost:8000:
@@ -442,6 +463,23 @@ npm install
 npm run dev
 ```
 {api_section}"""
+
+_README_DOCKER_SECTION = """\
+## Run it
+
+```bash
+docker compose up --build
+```
+
+| | |
+| --- | --- |
+| Web app | http://localhost:3000 |
+| API | http://localhost:8000 |
+| API docs | http://localhost:8000/docs |
+
+## Run it without Docker
+"""
+_README_NO_DOCKER_SECTION = "## Run it\n"
 
 # For a web app that reads VITE_API_URL.
 _README_API_URL_SECTION = """
@@ -670,22 +708,42 @@ def _vite_out_dir(frontend_dir: str) -> str:
     return "dist"
 
 
+# What gives TypeScript the type of ``import.meta.env``: Vite's client types, or a declaration of the project's own.
+_VITE_TYPES_RE = _re.compile(r"vite/client|\bImportMetaEnv\b|\binterface\s+ImportMeta\b")
+
+
+def _has_vite_types(frontend_dir: str) -> bool:
+    return any(_VITE_TYPES_RE.search(_read_text(os.path.join(folder, name)))
+               for folder, files in _iter_project_dirs(frontend_dir) for name in files
+               if name.endswith((".ts", ".tsx")) or name.startswith("tsconfig"))
+
+
 def _rewrite_api_base(frontend_dir: str) -> list:
     """Read the API base from VITE_API_URL, keeping the literal as fallback.
 
     A hardcoded ``http://localhost:8000`` means a busy port 8000 can only be
     worked around by editing delivered source, and a container build has no
-    way to point the bundle anywhere else at all.
+    way to point the bundle anywhere else at all. Browser source only: ``src``
+    when the project has one, and never a tool's config beside package.json. The variable holds the
+    server's address, so a path in the literal stays outside the fallback.
+    A TypeScript file of a project without Vite's types refers to them, or it would not compile.
     """
     changed = []
+    typed = _has_vite_types(frontend_dir)
 
     def _sub(match):
-        return (f"{match.group('lead')}(import.meta.env.VITE_API_URL || "
-                f"{match.group('q')}{match.group('url')}{match.group('q')})")
+        quote = match.group("q")
+        base = f"(import.meta.env.VITE_API_URL || {quote}{match.group('origin')}{quote})"
+        if match.group("path"):
+            base = f"({base} + {quote}{match.group('path')}{quote})"
+        return match.group("lead") + base
 
-    for folder, files in _iter_project_dirs(frontend_dir):
+    source_dir = os.path.join(frontend_dir, "src")
+    for folder, files in _iter_project_dirs(source_dir if os.path.isdir(source_dir) else frontend_dir):
         for fname in files:
             if not fname.endswith(_FRONTEND_SOURCE_EXT):
+                continue
+            if folder == frontend_dir and _NODE_CONFIG_RE.search(fname):
                 continue
             path = os.path.join(folder, fname)
             original = _read_text(path)
@@ -697,6 +755,8 @@ def _rewrite_api_base(frontend_dir: str) -> list:
             # cannot match it.
             for pattern in (_API_BASE_DECL_RE, _API_BASE_OPTION_RE):
                 updated = pattern.sub(_sub, updated)
+            if updated != original and not typed and fname.endswith((".ts", ".tsx")):
+                updated = '/// <reference types="vite/client" />\n' + updated
             if updated != original and _write_text(path, updated):
                 changed.append(os.path.relpath(path, frontend_dir).replace("\\", "/"))
     return changed
@@ -726,7 +786,7 @@ _PLAIN_PROXY_KEY_RE = _re.compile(r"/[A-Za-z0-9._~/-]*")
 # ``import.meta.env.VITE_API_URL || 'http://localhost:8000'``: the address used when it is unset.
 _API_URL_FALLBACK_RE = _re.compile(r"""VITE_API_URL\s*(?:\|\||\?\?)\s*(['"`])(https?://[^'"`\s]+)\1""")
 # A Dockerfile that serves the build as plain files (``serve -s``, ``http-server``).
-_STATIC_SERVER_RE = _re.compile(r"""(?im)^\s*(?:CMD|ENTRYPOINT)\b.*["'\s](?:serve|http-server)["'\s]""")
+_STATIC_SERVER_RE = _re.compile(r"""(?im)^[^\S\n]*(?:CMD|ENTRYPOINT)\b.*["'\s](?:serve|http-server)["'\s]""")
 
 
 def _skip_blank(text: str, index: int, commas: bool = False) -> int:
@@ -1025,9 +1085,9 @@ def _image_api_url(output_dir: str, frontend_dir: str) -> str:
     dockerfile = _read_text(path)
     if not dockerfile:
         return "docker-compose.yml" if _deployment_plan(output_dir, frontend_dir) is not None else ""
-    if _re.search(r"""(?m)^\s*(?:ARG|ENV)\s+VITE_API_URL\s*=\s*["']?[^\s"'$]""", dockerfile):
+    if _re.search(r"""(?m)^[^\S\n]*(?:ARG|ENV)\s+VITE_API_URL\s*=\s*["']?[^\s"'$]""", dockerfile):
         return "its Dockerfile"
-    if _re.search(r"(?m)^\s*ARG\s+VITE_API_URL\b", dockerfile) and \
+    if _re.search(r"(?m)^[^\S\n]*ARG\s+VITE_API_URL\b", dockerfile) and \
             compose_build_args(output_dir).get(_norm_path(path), {}).get("VITE_API_URL"):
         return "the compose file"
     return ""
@@ -1183,7 +1243,7 @@ def _backend_entry(backend_dir: str):
         if not fname.endswith(".py"):
             continue
         source = _read_text(os.path.join(backend_dir, fname))
-        if _re.search(r"^\s*app\s*=\s*FastAPI\(", source, _re.MULTILINE):
+        if _re.search(r"^[^\S\n]*app\s*=\s*FastAPI\(", source, _re.MULTILINE):
             candidates.append((fname, source))
     if not candidates:
         return None
@@ -1357,8 +1417,9 @@ def _readme_api_section(frontend_dir: str, frontend_name: str, module: str) -> s
         vite_config=os.path.basename(_existing_vite_config(frontend_dir) or "vite.config.js"))
 
 
-def _two_service_readme(output_dir: str, app_name: str):
-    """README text for the backend + Vite frontend this module deploys with its own compose file, or None."""
+def _two_service_readme(output_dir: str, app_name: str, docker: bool = True):
+    """README text for the backend + Vite frontend this module deploys with its own compose file, or, with
+    ``docker`` off, has left without one; else None."""
     backend_dir = _find_backend_dir(output_dir)
     entry = _backend_entry(backend_dir) if backend_dir else None
     if entry is None:
@@ -1368,7 +1429,7 @@ def _two_service_readme(output_dir: str, app_name: str):
         frontend_name = os.path.basename(frontend_dir)
         if (os.path.dirname(os.path.abspath(frontend_dir)) == os.path.abspath(output_dir)
                 and _read_text(os.path.join(output_dir, "docker-compose.yml"))
-                == _COMPOSE_TEMPLATE.format(backend=backend_name, frontend=frontend_name)):
+                == (_COMPOSE_TEMPLATE.format(backend=backend_name, frontend=frontend_name) if docker else "")):
             entry_file, starts_server = entry
             module = entry_file[:-3]
             return _README_TEMPLATE.format(
@@ -1377,7 +1438,9 @@ def _two_service_readme(output_dir: str, app_name: str):
                 start=(f"python {entry_file}" if starts_server
                        else f"python -m uvicorn {module}:app --port 8000"),
                 dev_address=_dev_server_address(frontend_dir, manifest),
-                api_section=_readme_api_section(frontend_dir, frontend_name, module))
+                docker_section=_README_DOCKER_SECTION if docker else _README_NO_DOCKER_SECTION,
+                # That section speaks of the images.
+                api_section=_readme_api_section(frontend_dir, frontend_name, module) if docker else "")
     return None
 
 
@@ -1485,8 +1548,19 @@ def besser_readmes(output_dir: str) -> set[str]:
     return {_readme_body(text)} if README_MARKER in text else set()
 
 
+def _run_instructions(output_dir: str, app_name: str, docker: bool = True):
+    """README text for the first shape the output fits, or None."""
+    return (_two_service_readme(output_dir, app_name, docker) or _compose_readme(output_dir, app_name)
+            or _backend_readme(output_dir, app_name))
+
+
+def writes_run_instructions(output_dir: str) -> bool:
+    """Whether packaging gives this output its README: none is asked of the agent then."""
+    return _run_instructions(output_dir, "") is not None
+
+
 def ensure_run_instructions(output_dir: str, app_name: str = "", previous_app_name: str = "",
-                            own_readmes: set[str] | None = None) -> list:
+                            own_readmes: set[str] | None = None, docker: bool = True) -> list:
     """A README at the output root saying how to run what was generated.
 
     Shapes, from the files delivered: the backend + Vite frontend deployed by
@@ -1499,6 +1573,7 @@ def ensure_run_instructions(output_dir: str, app_name: str = "", previous_app_na
     ``own_readmes`` (``besser_readmes`` at the start of a run) makes a README the run's
     agent rewrote the agent's, marker or not: one that carries the marker and whose body
     is not in the set loses the marker and stays. What is written here joins the set.
+    ``docker`` as in ``ensure_frontend_scaffold``.
     """
     path = _root_readme(output_dir)
     existing = _read_text(path) if path is not None else ""
@@ -1513,8 +1588,7 @@ def ensure_run_instructions(output_dir: str, app_name: str = "", previous_app_na
     written_by_besser = (NEUTRAL_APP_NAME, readable_name(previous_app_name)[:_MAX_TITLE_CHARS].rstrip())
     if heading and heading.group(1).strip() not in written_by_besser:
         app_name = heading.group(1).strip()
-    text = (_two_service_readme(output_dir, app_name) or _compose_readme(output_dir, app_name)
-            or _backend_readme(output_dir, app_name))
+    text = _run_instructions(output_dir, app_name, docker)
     if text is None:
         if path is not None:
             try:
@@ -1561,7 +1635,7 @@ def rewritten_build_scripts(output_dir: str) -> dict:
 
 
 def ensure_frontend_scaffold(output_dir: str, app_name: str = "", previous_app_name: str = "",
-                             own_readmes: set[str] | None = None) -> list:
+                             own_readmes: set[str] | None = None, docker: bool = True) -> list:
     """Make an LLM-authored React frontend actually render, deterministically.
 
     Writes the build configuration the frontend checklist never asks for: a
@@ -1578,7 +1652,8 @@ def ensure_frontend_scaffold(output_dir: str, app_name: str = "", previous_app_n
     Idempotent, and never overwrites an existing Vite config, Dockerfile,
     ``.dockerignore``, compose file or README - a project that already has one keeps it.
     ``app_name`` is the project's name, for the README title; ``previous_app_name`` the previous run's;
-    ``own_readmes`` as in ``ensure_run_instructions``.
+    ``own_readmes`` as in ``ensure_run_instructions``. ``docker``: False for an app the user wants without
+    Docker files: none is written.
     Returns one description per repair, for the run log.
     """
     repairs: list = []
@@ -1602,8 +1677,9 @@ def ensure_frontend_scaffold(output_dir: str, app_name: str = "", previous_app_n
         for rel in _rewrite_api_base(frontend_dir):
             repairs.append(f"{label}{rel}: API base reads VITE_API_URL")
 
-        repairs.extend(_ensure_deployment_files(output_dir, frontend_dir, manifest, app_name))
+        if docker:
+            repairs.extend(_ensure_deployment_files(output_dir, frontend_dir, manifest, app_name))
         repairs.extend(_ensure_frontend_server(output_dir, frontend_dir, label))
     repairs.extend(_ensure_dockerignores(output_dir))
-    repairs.extend(ensure_run_instructions(output_dir, app_name, previous_app_name, own_readmes))
+    repairs.extend(ensure_run_instructions(output_dir, app_name, previous_app_name, own_readmes, docker))
     return repairs

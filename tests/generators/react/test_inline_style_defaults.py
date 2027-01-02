@@ -44,7 +44,7 @@ def test_a_palette_that_decides_something_is_kept(tmp_path):
 
 def test_a_generated_page_carries_no_default_palette(tmp_path):
     _generator(tmp_path, Styling(color=Color(text_color="#1e3a8a"))).generate()
-    page = (tmp_path / "src" / "pages" / "Home.tsx").read_text(encoding="utf-8")
+    design_css = (tmp_path / "src" / "design.css").read_text(encoding="utf-8")
 
-    assert '"#1e3a8a"' in page
-    assert PALETTE not in page
+    assert "color:#1e3a8a" in design_css
+    assert PALETTE not in design_css

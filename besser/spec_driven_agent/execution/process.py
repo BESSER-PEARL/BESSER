@@ -240,6 +240,9 @@ def run_bounded(args, *, timeout: float, cwd: str | None = None,
                 break
             except subprocess.TimeoutExpired:
                 pass
+            except KeyboardInterrupt:  # Ctrl-C reaches this process only: the command has a group of its own
+                _kill_tree(proc)
+                raise
             flooded = max(_captured_size(out), _captured_size(err)) > MAX_CAPTURE_BYTES
             stopped = deadline is not None and deadline.cancelled
             if flooded or stopped or time.monotonic() >= ends_at:

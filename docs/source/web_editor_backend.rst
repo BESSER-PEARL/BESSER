@@ -37,7 +37,7 @@ Additional infrastructure:
   ``LegacyDiagramFormatError`` (a diagram in the legacy v3 editor format, see `Diagram JSON Format`_) is a
   ``ConversionError`` and maps to HTTP 400.
 - **Request validation (422)** -- ``backend.py`` replaces FastAPI's handler: each ``detail`` entry keeps ``type``, ``loc`` and ``msg`` but drops pydantic's ``input`` and ``ctx``, since a failing model validator puts the whole request body there, API keys included.
-- **``services/generation/``** -- Generator dispatch behind ``/generate-output`` and ``/generate-output-from-project``: ``dispatch.py`` picks the path from the generator's registry entry (``category``, ``required_diagram_type``, ``output_type``; ``needs_beyond_one_diagram`` refuses a generator one diagram cannot feed; generators with request options have a builder in ``_CLASS_DIAGRAM_BUILDERS``, which maps the request config to the generator's options) and builds it through ``besser.generators.runner.build_generator``, ``agents.py`` generates agents (BAF), ``downloads.py`` packs the output as a ``GeneratedOutput`` (a ZIP with its provenance file, or one file with its version comment, carrying the traces the generators recorded by path in the download), which the router sends as the download. Every path returns a ``Generation``: that download and the diagrams it was generated from (``DiagramRead``), which the traced endpoints turn into the trace of the run
+- **``services/generation/``** -- Generator dispatch behind ``/generate-output`` and ``/generate-output-from-project``: ``dispatch.py`` picks the path from the generator's registry entry (``category``, ``required_diagram_type``, ``output_type``; ``needs_beyond_one_diagram`` refuses a generator one diagram cannot feed; ``options.py`` reads the generator's options from the request config, by what its registry entry declares) and builds it through ``besser.generators.runner.build_generator``, the calling contract shared with the :doc:`besser command <cli>`, ``agents.py`` generates agents (BAF), ``downloads.py`` packs the output as a ``GeneratedOutput`` (a ZIP with its provenance file, or one file with its version comment, carrying the traces the generators recorded by path in the download), which the router sends as the download. Every path returns a ``Generation``: that download and the diagrams it was generated from (``DiagramRead``), which the traced endpoints turn into the trace of the run
 - **``services/kg/``** -- The machinery behind the Knowledge Graph endpoints: ``payloads.py`` (parsing a KG diagram from a request, the ``kgSignature`` check, report-to-response mapping), ``decisions.py`` (applying Refine-KG decisions), ``llm.py`` (reaching the user's own LLM provider under one request deadline) and ``validation.py`` (the consistency check under its concurrency cap, and the KG findings of ``/validate-diagram``)
 - **``services/traceability/``** -- ``traced_generation.py``: runs a generation through ``services/generation`` (the same path as the plain endpoints) and builds the trace fragment of the run from its ``Generation`` with ``besser.utilities.generation_trace``
 - **``services/spec_driven/``** -- The machinery behind the Spec-Driven Agent: ``runner.py`` (drives a run and emits SSE), ``run_manager.py`` (durable ownership, SQLite-backed event store, replay), ``runtime.py`` (the per-app state of the runs, see `Runtime State`_), ``model_assembly.py`` (project payload to B-UML models), ``preview.py`` (pre-flight plan, no LLM call), ``github_sync.py`` (a run pushed to GitHub, a GitHub repo imported as a run), ``sse_events.py`` (the typed event schema), ``telemetry.py``, ``incidents.py``. Frames, packaged workspaces and repo writes are redacted by ``besser.utilities.secret_redaction``
@@ -96,6 +96,8 @@ by a dependency in ``dependencies.py``:
 - ``app.state.agent_simulator`` (``AgentSimulatorDep``) -- the agent simulator's
   rate limiter, session registry and background tasks
   (``services/agent_simulation.py``);
+- ``app.state.server_ai_limiter`` -- the per-account rate limiter of requests that
+  use the server's OpenAI key (see `AI features and the server's OpenAI key`_);
 - ``app.state.kg_consistency_slots`` (``KgConsistencySlotsDep``) -- the
   ``KG_CONSISTENCY_MAX_CONCURRENT`` cap on knowledge graph consistency checks;
 - ``app.state.sdmx_import_slots`` (``SdmxImportSlotsDep``) -- the
@@ -264,6 +266,11 @@ Other diagrams refer to class-diagram elements by these ids:
   ``field`` does not name an association end (the editor writes the target
   class name for an end without a role) is resolved through ``lookupEntity``
   when exactly one end of the table's class leads to that class.
+  Table columns, record fields and form fields carry the id of their attribute
+  (``fieldId``, ``lookupFieldId``, ``data-field-id``) beside its name, so they
+  follow a rename too. What no longer resolves is left out with a warning in the
+  log, and so is each component that would show or do nothing: a table, chart or
+  form without a class, or a form field that saves nothing.
 - Component diagrams: ``Component.realizes``.
 
 A Spec-Driven Agent modify run re-serialises the class diagram and leaves the
@@ -572,10 +579,11 @@ Four middlewares wrap every request, outermost first:
   ``X-Frame-Options: DENY``, ``Referrer-Policy``, ``Permissions-Policy``,
   HSTS, and a Content-Security-Policy on every response.
 
-Per-client rate limits apply to the agent simulator (see `Agent Simulation`_).
-A client is its address as uvicorn
-reports it: behind a reverse proxy, that is the proxy's address, shared by every
-user, unless ``FORWARDED_ALLOW_IPS`` names the proxy (see `Environment Variables`_).
+Per-client rate limits apply to the agent simulator (see `Agent Simulation`_) and,
+per GitHub account, to `AI features and the server's OpenAI key`_ (per client
+where they are open to everyone). A client is its address as uvicorn reports it:
+behind a reverse proxy, that is the proxy's address, shared by every user, unless
+``FORWARDED_ALLOW_IPS`` names the proxy (see `Environment Variables`_).
 The other throughput controls are
 ``BESSER_LLM_MAX_CONCURRENT_RUNS`` (default 10) on spec-driven runs and GitHub
 imports (``/spec-driven/import-github-run``), which answers ``429`` when the
@@ -584,6 +592,44 @@ on the runs of one client IP address (IPv6 by ``/64``), which answers ``429``
 past that share. The per-client cap is off unless ``BESSER_TRUSTED_PROXIES``
 names the reverse proxies whose ``X-Forwarded-For`` the backend may believe.
 Starting or resuming a run that is already in flight answers ``409``. See
+:doc:`spec_driven_agent/configuration`.
+
+AI features and the server's OpenAI key
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+GUI page personalization, read-aloud audio, agent personalization and the LLM
+recommendation call OpenAI. They use the key sent with the request when there is one
+(``openaiApiKey``, ``openai_api_key``, ``OPENAI_API_KEY`` or ``apiKey``, at the top
+level or under ``system``, of the body or of the generator's ``config``). Otherwise they
+use the server's ``OPENAI_API_KEY``, and the request then needs:
+
+- a GitHub session in the ``X-GitHub-Session`` header, else **401**, or **403** on a
+  server without GitHub sign-in (no ``GITHUB_CLIENT_ID``);
+- the default model when it names one (``SERVER_KEY_MODELS`` in
+  ``services/server_ai_key.py``), else **400**;
+- at most ``BESSER_SERVER_AI_MAX_INPUT_CHARS`` characters of model input over all its
+  calls, else **413**;
+- a place under the rate limit of its GitHub account
+  (``BESSER_SERVER_AI_RATE_LIMIT_MAX_REQUESTS`` per
+  ``BESSER_SERVER_AI_RATE_LIMIT_WINDOW_SECONDS``), else **429** with ``Retry-After``. A
+  request counts once, however many calls it makes.
+
+An installation without GitHub sign-in sets ``BESSER_SERVER_AI_ALLOW_ANONYMOUS=true``
+to serve requests without a session too: anyone who can reach the server then spends its
+key. The model and size limits stay, and the rate limit counts per client address. The
+all-in-one image sets it. The backend logs a warning at startup when it has a key that
+nobody can use: no GitHub sign-in and this setting off.
+
+The web app export answers **409** when the key is refused for its read-aloud audio, so
+that the editor offers the export without audio; an expired session is a **401** there too.
+
+None of this applies to a request with its own key, or to one that calls no model (an
+agent without personalization, for example). The check runs where a client is about to be
+built with the server's key (``check_environment_key`` in ``besser/llm/environment_key.py``).
+The application-level dependency ``guard_server_ai_key`` puts it on every route, so a new
+route is covered too. Code that calls OpenAI with the environment's key must call
+``check_environment_key`` first. The library and the command line install no guard and are not limited.
+The Spec-Driven Agent's own model calls have separate credentials and limits, see
 :doc:`spec_driven_agent/configuration`.
 
 API Endpoints
@@ -615,7 +661,8 @@ so the paths below are complete as written:
 Code Generation
 ^^^^^^^^^^^^^^^
 
-- ``POST /generate-output`` -- Single diagram to code generation
+- ``GET /generators`` -- Every generator with the options it takes: name, label, one sentence, type, allowed values (``alone``: those that stand by themselves), default, what it needs from the model, and whether it is rarely needed (``more``) (see :doc:`generators/options`)
+- ``POST /generate-output`` -- Single diagram to code generation. A generator of the class diagram answers 400 when the model is another diagram
 - ``POST /generate-output-from-project`` -- Multi-diagram project generation (e.g., WebApp needs ClassDiagram + GUINoCodeDiagram)
 
 Every ZIP these endpoints return (and every GitHub deploy) has a
@@ -746,8 +793,9 @@ and return a structured agent configuration.
 .. note::
    The three ``*-agent-config-*`` endpoints below require a signed-in GitHub
    session: they read the ``X-GitHub-Session`` header and answer **401** when
-   it is missing or expired. ``/personalize-gui-page`` and
-   ``/transform-agent-model-json`` are open.
+   it is missing or expired. ``/personalize-gui-page``, ``/generate-gui-audio`` and
+   ``/transform-agent-model-json`` need the session only to use the server's OpenAI
+   key, see `AI features and the server's OpenAI key`_.
 
 - ``POST /recommend-agent-config-llm`` -- LLM-based recommendation. Body:
   ``{userProfileModel, userProfileName?, currentConfig?, model?}``. Requires an
@@ -795,11 +843,24 @@ and return a structured agent configuration.
   one clip per text block, ``audio`` being base64 WAV, ``path`` the block's
   place in ``guiPage``. Labels, headings, forms, tables, code and bound content
   are skipped. A page is limited to 128 text blocks and 80000 characters; beyond
-  that the answer is a 400. The provider, model, voice and credentials come only
-  from the server's environment (``BESSER_GUI_TTS_*``, ``OPENAI_API_KEY``,
-  see :doc:`generators/gui_tts`), never from the request. The response is
+  that the answer is a 400. The provider, model and voice come only from the
+  server's environment (``BESSER_GUI_TTS_*``, see :doc:`generators/gui_tts`), never
+  from the request. The OpenAI provider's key may be sent as ``openaiApiKey``; the
+  server's needs a GitHub session. The response is
   ``Cache-Control: no-store`` and nothing is stored on the server. A provider
   failure is a 500.
+
+**API tests with the generated app.** The ``config`` of a ``backend`` or ``web_app``
+generation (the project's ``settings.config`` in ``/generate-output-from-project``) accepts
+``tests``: ``true`` also generates the backend's API tests (``tests/`` next to the backend, see
+:doc:`generators/backend`), in every personalization version of a web app. Off by default; a value
+that is not a boolean is a 400.
+
+**Accounts in the generated app.** The same ``config`` accepts ``accounts``: ``true`` generates the app for
+signed-in people only (see :ref:`backend-accounts`). Off by default, so a request without the key gets the app as
+before; a value that is not a boolean is a 400. An app with accounts does not go online on Render:
+``/github/deploy-webapp`` answers 400 and ``/github/app/go-live`` 422 (code ``accounts``), with the reason. Render's
+free plan deletes the app's database each time the app sleeps, restarts or is deployed again, and the accounts with it.
 
 **Read-aloud audio in the web app export.** ``POST /generate-output`` for the
 ``web_app`` generator synthesizes the audio of every text marked
@@ -809,12 +870,12 @@ all pages of all personalization versions together. Its ``config``
 accepts:
 
 - ``openaiApiKey`` -- The key for the speech calls (OpenAI provider); without it
-  the server's ``OPENAI_API_KEY`` is used.
+  the server's ``OPENAI_API_KEY`` is used, for a request with a GitHub session.
 - ``readAloudAudio`` -- ``false`` generates the app without audio: the texts
   stay plain text and no speech call is made.
 
-When the audio cannot be produced (no key for the TTS provider, or a page over
-the limits), the export answers **409** with the reason in ``detail`` instead of
+When the audio cannot be produced (no key for the TTS provider, no GitHub session
+to use the server's, or a page over the limits), the export answers **409** with the reason in ``detail`` instead of
 failing the whole generation; the web editor then asks whether to generate again
 with ``readAloudAudio: false``. The GitHub deploy and Spec-Driven runs generate
 the web app without audio.
@@ -824,7 +885,11 @@ Conversion
 
 - ``POST /export-buml`` -- Diagram JSON to BUML Python code
 - ``POST /export-project-as-buml`` -- Full project to BUML Python code. An optional ``trace`` (trace file JSON) is written as a ``TRACEABILITY`` section, without file contents (hashes, paths and line ranges are kept; the editor's JSON export keeps the contents); an invalid trace is a 400. When the file with the trace would be over ``MAX_BUML_SIZE`` (2 MB, what the import accepts), the trace is left out: the file starts with a ``# BESSER: trace left out:`` comment and the response carries the reason in the ``X-BESSER-Warning`` header
-- ``POST /get-json-model`` -- BUML Python file to JSON (auto-detects diagram type)
+- ``POST /get-json-model`` -- BUML Python file to JSON. The diagram type comes from the model constructor the file
+  calls (``StateMachine(...)``, ``Agent(...)``, ``Project(...)``). A file of an object diagram also holds its classes:
+  this endpoint returns the objects, ``/get-project-json-model`` both diagrams. The objects may be built with
+  ``Person("joe").attributes(...).build()`` or with ``Object``, ``AttributeLink`` and ``Link``. A file whose objects
+  cannot be read, or that has none, gives its class diagram and a warning
 - ``POST /get-project-json-model`` -- BUML project file to JSON. Both import endpoints answer 400 with the
   reason when a model cannot be read, and list in ``warnings`` (``{code, message}``) what they repaired to
   load it, e.g. a composition whose owner end was not navigable. ``/get-json-model`` also lists the parts of an
@@ -833,8 +898,11 @@ Conversion
   is loaded with the same AST allowlist as the models, restricted to the traceability metamodel, with the size caps
   of a whole project file (2 MB). The trace is best effort: a section that fails to load, or a file exported without
   its trace, gives ``trace: null`` and a ``warnings`` entry with code ``trace-not-imported``; the project imports.
-  A Component diagram that cannot be read is skipped with a ``buml-import-repaired`` warning that names
-  it; the project's other diagrams import.
+  A Component diagram that cannot be read, or a quantum circuit with a gate that the editor cannot draw, is skipped
+  with a ``buml-import-repaired`` warning that names it; the project's other diagrams import.
+
+  A GUI diagram of a project that cannot be read is skipped with such a warning too. A GUI of an agent that
+  cannot be read is left empty, also with a warning.
 
   Updating an existing diagram from a file: ``/get-json-model`` takes an optional ``existing_model`` form field,
   the editor's v4 model of the diagram the file updates (as JSON text; a project diagram entry with the model
@@ -849,9 +917,24 @@ Conversion
   and ``name``. An ``existing_model`` that is not JSON, not a v4 model, of another diagram type, or of a type
   without layout adoption leaves the import as is, with a ``layout-not-adopted`` warning saying why. Without the
   field the response is unchanged
-- ``POST /get-json-model-from-image`` -- Image to ClassDiagram JSON (requires OpenAI API key)
+- ``POST /get-json-model-from-image`` -- Image to ClassDiagram JSON (requires OpenAI API key);
+  what could not be read of the model's answer is in ``warnings`` (``image-import``); with an ``existing_model`` it is a 400
+  instead, so that nothing of that diagram is lost
 - ``POST /get-json-model-from-kg`` -- **Deprecated.** Knowledge graph (TTL/RDF/JSON) to ClassDiagram JSON through OpenAI (requires an OpenAI API key). Use ``/kg/import-owl`` and ``/kg/to-class-diagram`` instead
-- ``POST /csv-to-domain-model`` -- CSV **or XLSX** files to domain model JSON (both extensions are accepted; XLSX needs ``openpyxl``)
+- ``POST /csv-to-domain-model`` -- CSV **or XLSX** files to domain model JSON (both extensions are accepted; XLSX needs ``openpyxl``).
+  Of an XLSX file the first worksheet is read: its first row that is not blank is the header, blank rows and columns are
+  left out, a value in a column without a header is a 400 naming the cell, and so is a worksheet that unpacks to too much.
+  A CSV file is UTF-8, with or without a byte order mark, and separated by ``,`` or by ``;``, in which case ``2,5`` is
+  read as a decimal number. Columns with a blank header and cells beyond the header are ignored. In a file with a header row only, keys are read
+  as numbers and the other columns as text. A header or file name
+  that is not an identifier is turned into one (``first name`` becomes ``first_name``)
+- ``POST /text-to-domain-model`` -- One file, a SQL script (``.sql``, ``.ddl``), a PlantUML class diagram (``.puml``,
+  ``.plantuml``, ``.pu``) or a draw.io class diagram (``.drawio``, ``.xml``), to domain model JSON, same response as
+  ``/csv-to-domain-model``. For a pasted text, send it as a ``.txt`` file: its content then says the format. ``warnings`` has one entry
+  (``left-out``) for each kind of thing the diagram does not hold. The file is at most 2 MB of UTF-8 or UTF-16 text. It is parsed, never
+  executed, in a process of its own that is stopped after 30 seconds and has none of the server's secrets. 400 with the
+  reason when it holds no class, 413 when it is too large, 415 for another extension, 503 when four other files are being read.
+  See :doc:`buml_language/model_building/sql_structural`.
 - ``POST /sdmx-to-domain-model`` -- The structure of an SDMX dataflow to domain model JSON, same response as ``/csv-to-domain-model``.
   Body: ``{"provider": "ecb", "dataflow": "EXR"}`` or ``{"baseUrl": "https://...", "dataflow": "AGENCY,ID,VERSION"}``
   (``agency``, ``version`` and ``modelName`` are optional; ``baseUrl`` only when ``BESSER_SDMX_ALLOW_CUSTOM_URL`` is on).
@@ -873,7 +956,7 @@ Refine KG dialog that precedes it.
 
 - ``GET /kg/config`` -- The server-owned limits the editor reads before calling the LLM endpoints: ``{"llmRequestTimeoutSeconds": int, "maxOrphanClassifyNodes": int}``. Both values come from ``constants.py``, so the editor never hard-codes a limit the server enforces
 - ``POST /kg/import-owl`` -- OWL/RDF ontology file (multipart field ``owl_file``; ``.owl``/``.ttl``/``.rdf``/``.xml``/``.nt``/``.n3``) to KnowledgeGraphDiagram JSON
-- ``POST /kg/export/{fmt}`` -- KnowledgeGraphDiagram to Turtle (``ttl``) or RDF/XML (``owl``); the body's ``vocab`` field selects OWL restrictions, SHACL shapes, or both
+- ``POST /kg/export/{fmt}`` -- KnowledgeGraphDiagram to Turtle (``ttl``) or RDF/XML (``owl``); the body's ``vocab`` field selects OWL restrictions, SHACL shapes, or both. The file is named after the title; a title outside ASCII is sent as ``filename*`` (RFC 6266) next to an ASCII ``filename``
 - ``POST /kg/consistency`` -- OWL 2 + SHACL validation (pyshacl with OWL2-RL inference); 429 when too many checks are running
 - ``POST /kg/preflight`` -- Preflight report: every KG element with no clean 1-to-1 BUML mapping, each with a recommended and a skip action
 - ``POST /kg/to-class-diagram`` -- KnowledgeGraphDiagram to ClassDiagram JSON with OCL constraints, applying any preflight resolutions
@@ -896,10 +979,15 @@ Validation
 ^^^^^^^^^^
 
 - ``POST /validate-diagram`` -- Unified diagram validation (metamodel + OCL constraints).
+  A class diagram that cannot be converted answers with every problem at once, each with the ids
+  of its elements; two links that give a class and its subclass an end of the same name are
+  accepted, the later one renamed (``address_1``) with a warning.
   OCL invariants are evaluated against an object or user diagram only when
   ``BESSER_ENABLE_OCL_EVALUATION`` is on; otherwise they are checked for syntax only.
   A value outside its attribute's value range is listed in ``invalid_constraints`` with
   the setting on or off.
+  For a ``QuantumCircuitDiagram`` the ``warnings`` name what a gate loses when the circuit is read, such as the
+  angle of ``Rx(theta)``; a circuit that code generation refuses is not valid.
   For a ``KnowledgeGraphDiagram`` this runs the same preflight and OWL/SHACL
   consistency checks as the editor's Refine KG dialog, reporting findings only.
   ``contract_warnings`` repeats, as ``{code, message}``, the ``warnings`` the
@@ -936,6 +1024,8 @@ Deployment
   Unless ``BESSER_ENABLE_DOCKER_DEPLOY`` says otherwise, served only to a local browser
   (loopback connection, no proxy headers), 403 otherwise; a failed or timed-out
   ``docker-compose`` answers 502 or 504 with the details in the server log.
+  Each deployment starts with an empty database and new random secrets; the answer holds the account to
+  sign in with (``admin_username``, ``admin_password``).
 - ``POST /feedback`` -- User feedback submission
 
 Standalone Chatbot Deployment
@@ -960,12 +1050,17 @@ GitHub Integration
 How the pieces fit (sign-in, sync, the push and merge rules, pull requests,
 testing against a GitHub stand-in) is described in :doc:`web_editor_github`.
 
-- ``GET /github/auth/login`` -- Initiate GitHub OAuth flow
-- ``GET /github/auth/callback`` -- OAuth callback handler; returns to the editor with the session in the URL fragment (``#github_session=...``), which is never sent to a server
+- ``GET /github/auth/login`` -- Initiate GitHub OAuth flow. ``challenge`` is the unpadded base64url SHA-256 of a verifier the editor tab keeps
+- ``GET /github/auth/callback`` -- OAuth callback handler; returns to the editor with a one-time code in the URL fragment (``#github_code=...``), or with ``?error=<code>`` when the sign-in failed or was cancelled on GitHub (``access_denied``)
+- ``POST /github/auth/session`` -- Exchange that code and the verifier (JSON body ``{"code": ..., "verifier": ...}``) for ``{session_id, username, avatar_url}``. A code works once, for two minutes; anything else answers 400
 - ``GET /github/auth/status`` -- Check authentication status
 - ``POST /github/auth/logout`` -- End the session (JSON body ``{"session_id": ...}``) and revoke its GitHub token
 - ``GET /github/star/status``, ``PUT /github/star``, ``DELETE /github/star`` -- Read / set / clear the signed-in user's star on the BESSER repository
-- ``POST /github/deploy-webapp`` -- Deploy generated app to GitHub repository
+- ``POST /github/deploy-webapp`` -- Deploy generated app to GitHub repository. With ``use_existing`` the
+  repository is addressed by its exact name (``shop.app``); the name of a new one is sanitized. ``deploy_config.base_commit_sha`` (the commit the editor last
+  synced) and ``deploy_config.deploy_commit_shas`` (the ``own_commit_sha`` of the last deploys, newest
+  first) let it merge the commits made since. ``status`` is ``pushed``, ``merged`` or ``conflict``; on a
+  conflict ``success`` is false and the deploy is on ``conflict_branch``
 - ``GET /github/repos``, ``GET /github/branches``, ``GET /github/commits``, ``GET /github/contents``, ``GET /github/file/exists`` -- Repository browsing for the editor's save/load flow. ``/repos`` lists every repository the user can open (own, collaborator and organization), most recently updated first, across GitHub's pages up to 1,000, with each one's topics and ``can_push``; ``truncated`` says the account has more. ``/branches`` follows the pages too. ``/commits`` marks each commit's ``origin``.
 - ``GET /github/file?url=`` -- A file read with the user's GitHub sign-in, so a ``?buml=`` link opens a private repository's model. ``url`` must be a ``https://github.com/<owner>/<repo>/blob/<ref>/<path>`` or ``https://raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>`` link; any other host answers 400, so the backend only calls the GitHub API. A branch name may hold slashes, so the ref/path split is tried from the shortest ref on, at most ``MAX_FILE_REF_SPLITS`` times. Returns ``{path, ref, content}``; 404 when no split names a file the account can read, 401 without a session
 - ``POST /github/project/save``, ``GET /github/project/load``, ``GET /github/project/load-commit``, ``POST /github/project/create-repo`` -- Store and retrieve a BESSER project in a repository (including loading it back from a specific commit). ``create-repo`` makes the first commit with the model files and a README holding the project's description and the date it was created. A save takes an optional ``legacy_file_path`` (a relative ``.json`` path without ``..``; default ``besser-project.json``): the project file the old editor sidebar saved, removed in the same commit when it holds a BESSER project. A merged save lists anything the user should know in ``warnings``
@@ -1073,14 +1168,15 @@ repository's layout: a FastAPI backend (``main_api.py`` beside
 agent puts web apps under ``web_app/``), with the frontend's real build
 folder. It writes ``render.yaml`` and the frontend's ``.env.production``, and
 commits only those files. A layout it cannot deploy (Django, Flutter, several
-backends, built-in agents) is refused with ``422`` and the reason; an existing
+backends, built-in agents) is refused with ``422`` and a ``detail`` of ``code``
+(``not_fastapi``, ``no_backend``, ``no_app`` for a repository that holds only
+the saved project, ...) and ``message``, the reason; an existing
 ``render.yaml`` BESSER did not write is never overwritten (``409``). The
 ``render.yaml`` starts with a marker line; for a repository whose
 ``render.yaml`` carries it, every agent push regenerates both files for the
 pushed tree and keeps the service names, so the URLs stay the same. Render's
 build filter skips rebuilds for saves that only touch ``buml/`` or
-``.besser/``. The classic ``/github/deploy-webapp`` is unchanged and shares the
-same service writer.
+``.besser/``. The classic ``/github/deploy-webapp`` shares the same service writer.
 
 Agent Simulation
 ^^^^^^^^^^^^^^^^
@@ -1128,7 +1224,11 @@ in :doc:`utilities/agent_simulator`.
   sign-in is required, the client IP otherwise. Another actor gets 404 on
   ``files``, ``DELETE`` and the WebSocket.
 - One actor may hold ``AGENT_SIMULATOR_MAX_SESSIONS_PER_ACTOR`` sessions at a
-  time (default 1). Past that, ``POST /sessions`` returns 429.
+  time (default 1). At that limit, ``POST /sessions`` ends an abandoned session
+  of the actor, one with no chat open 3 seconds after its start was answered,
+  and starts the new one in its place. It returns 429 when every session of the
+  actor has an open chat, and waits while neither is the case (see *Starting
+  again after leaving* in :doc:`utilities/agent_simulator`).
 - ``/validate``, ``/sessions`` and the WebSocket share a per-actor rate limit
   (default 12 requests per 60 seconds). Over the limit they return 429 with
   ``Retry-After``.
@@ -1257,8 +1357,8 @@ text, so a bad port fails only the feedback mail), and a flag is on only for
   request from one of them is taken to come from the right-most address in
   ``X-Forwarded-For`` that is not itself trusted, so a client cannot choose its own
   address by sending the header. The agent simulator's per-client limit (`Agent
-  Simulation`_) keys on that address. Set it to where your proxy connects from: in
-  ``docker-compose.prod.yml`` the backend sees its proxy at an address of
+  Simulation`_) and the one of ``BESSER_SERVER_AI_ALLOW_ANONYMOUS`` key on that address.
+  Set it to where your proxy connects from: in ``docker-compose.prod.yml`` the backend sees its proxy at an address of
   ``besser_network`` (``docker network inspect besser_network`` shows the subnet),
   plus the address of any proxy in front of that one, if it sets ``X-Forwarded-For``.
   Never ``*`` on a server the internet reaches directly.
@@ -1409,6 +1509,18 @@ host itself, which the pinning prevents); it does use the CA bundle of
 ``REQUESTS_CA_BUNDLE`` or ``CURL_CA_BUNDLE``, for servers behind a TLS-inspecting
 gateway.
 
+**AI features on the server's OpenAI key** (read once at startup; see
+`AI features and the server's OpenAI key`_):
+
+- ``BESSER_SERVER_AI_ALLOW_ANONYMOUS`` (``false``) -- Serve requests without a GitHub
+  session on the server's key too. For an installation without GitHub sign-in that only
+  trusted people can reach.
+- ``BESSER_SERVER_AI_RATE_LIMIT_MAX_REQUESTS`` / ``BESSER_SERVER_AI_RATE_LIMIT_WINDOW_SECONDS``
+  -- Requests one GitHub account, or one client address without a session, may make on the
+  server's key per window (default: ``60`` per ``3600`` seconds).
+- ``BESSER_SERVER_AI_MAX_INPUT_CHARS`` -- Characters one request may send to the model
+  on the server's key, over all its calls (default: ``300000``).
+
 **Agent simulation** (read once at startup, except the token):
 
 - ``AGENT_SIMULATOR_API_TOKEN`` -- Shared secret sent as the
@@ -1451,7 +1563,14 @@ Generator Configuration
 -----------------------
 
 Each generator can receive configuration options via the ``config`` field in the
-request body:
+request body. The options of a generator, by the names a request uses, are in
+:doc:`generators/options`; ``GET /generators`` returns the same list, without
+``remove_left_out``: a request writes a new app, so there is nothing to remove. A value the option does not
+take is refused with 400; a key that is no option of the generator is skipped. ``dialect`` (SQL) and
+``backend`` (Qiskit) are still accepted for ``sql_dialect`` and ``backend_type``. An option left out
+or empty has its default; an empty ``user_root`` (Supabase) leaves the sign-in rules out.
+
+An agent takes a configuration of its own:
 
 .. list-table::
    :header-rows: 1
@@ -1459,17 +1578,6 @@ request body:
 
    * - Generator
      - Configuration Options
-   * - **Django**
-     - ``project_name``, ``app_name``, ``containerization`` (bool)
-   * - **SQL**
-     - ``dialect`` (sqlite, postgresql, mysql, mssql, mariadb, oracle)
-   * - **SQLAlchemy**
-     - ``dbms`` (sqlite, postgresql, mysql, mssql, mariadb, oracle)
-   * - **JSON Schema**
-     - ``mode`` (regular, smart_data)
-   * - **Qiskit**
-     - ``provider`` (ibm, default; quobly), ``backend`` (aer_simulator, fake_backend, ibm_quantum; quobly takes
-       the first two), ``shots``
    * - **Agent**
      - ``openai_api_key``, ``languages``, ``variations``, ``configurations``,
        ``personalizationMapping`` — see

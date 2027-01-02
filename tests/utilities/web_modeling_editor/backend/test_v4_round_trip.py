@@ -420,7 +420,9 @@ def test_gui_processor_resolves_v4_class_and_method_rows():
     helpers must resolve both."""
     from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.gui_processors.processor import (
         _element_name,
-        _find_method_row,
+    )
+    from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.gui_processors.utils import (
+        get_element_by_id,
     )
 
     cd_fixture = _load("class_diagram_basic.json")
@@ -430,14 +432,11 @@ def test_gui_processor_resolves_v4_class_and_method_rows():
         if (n.get("data") or {}).get("name") == "Book"
     )
     assert _element_name(book_node) == "Book"
-    row = _find_method_row(book_node, "n-book-m-summary")
-    assert row is not None
+    row = get_element_by_id(class_model, "n-book-m-summary")
     assert row["name"] == "summary"
-    assert _find_method_row(book_node, "missing-id") is None
-    # Legacy dicts (name at the top level, rows at the top level) keep working.
-    legacy_el = {"name": "Legacy", "methods": [{"id": "m-1", "name": "+ run()"}]}
-    assert _element_name(legacy_el) == "Legacy"
-    assert _find_method_row(legacy_el, "m-1")["name"] == "+ run()"
+    assert get_element_by_id(class_model, "missing-id") is None
+    # Legacy dicts (name at the top level) keep working.
+    assert _element_name({"name": "Legacy"}) == "Legacy"
 
 
 # ---------------------------------------------------------------------------

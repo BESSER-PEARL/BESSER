@@ -14,7 +14,8 @@ Core Concepts
 * **QuantumCircuit**: The main container for quantum operations. It manages quantum and classical registers and the sequence of operations.
 * **QuantumRegister**: A named collection of qubits.
 * **ClassicalRegister**: A named collection of classical bits used for storing measurement results.
-* **Qubit**: The fundamental unit of quantum information.
+* **Qubit**: The fundamental unit of quantum information. It starts in ``|0⟩`` unless ``circuit.initial_states`` gives
+  its position another state: ``|1⟩``, ``|+⟩``, ``|−⟩``, ``|i⟩`` or ``|−i⟩`` (``INITIAL_STATES``).
 * **ClassicalBit**: A unit of classical information.
 
 Supported Gates
@@ -39,6 +40,8 @@ Multi-Qubit Gates
 * **Two-Qubit Rotations**: ``RXXGate``, ``RYYGate``, ``RZZGate``, ``RZXGate``
 * **Bell State**: ``BellGate`` (Bell state preparation)
 
+In the web editor a rotation is shown with its angle, in radians: ``Rx(0.5)``. Without one (``Rx``) the angle is 0.
+
 Advanced Operations
 ~~~~~~~~~~~~~~~~~~~
 
@@ -55,19 +58,8 @@ Advanced Operations
 Example Usage
 -------------
 
-.. code-block:: python
+.. literalinclude:: ../../../../examples/documentation/quantum_circuit.py
+   :language: python
 
-    from besser.BUML.metamodel.quantum import QuantumCircuit, QuantumRegister, ClassicalRegister, HadamardGate, CNOT
-
-    # Create a quantum circuit with 2 qubits and 2 classical bits
-    qreg = QuantumRegister(name="q", size=2)
-    creg = ClassicalRegister(name="c", size=2)
-    circuit = QuantumCircuit(name="BellState", quantum_registers=[qreg], classical_registers=[creg])
-
-    # Add gates
-    circuit.add_gate(HadamardGate(target=qreg.qubits[0]))
-    circuit.add_gate(CNOT(control=qreg.qubits[0], target=qreg.qubits[1]))
-
-    # Measure
-    circuit.measure(qreg.qubits[0], creg.bits[0])
-    circuit.measure(qreg.qubits[1], creg.bits[1])
+Most gates also take ``control_qubits`` and ``control_states`` (``ControlState.CONTROL`` or
+``ControlState.ANTI_CONTROL``), for example ``QFTGate([1, 2, 3], control_qubits=[0])``.

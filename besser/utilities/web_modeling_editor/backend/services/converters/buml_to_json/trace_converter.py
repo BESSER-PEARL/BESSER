@@ -19,7 +19,7 @@ from besser.BUML.metamodel.traceability import (
     ModelingSession, Operation, PromptArtifact, RequirementArtifact, RuleEvidence, ToolCall, TraceLink, TraceModel,
 )
 from besser.utilities.buml_code_builder.common import TRACE_IMPORT_NAMES
-from besser.utilities.web_modeling_editor.backend.constants.constants import MAX_BUML_SIZE, TRACE_SCHEMA_VERSION
+from besser.utilities.web_modeling_editor.backend.constants.constants import TRACE_SCHEMA_VERSION
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.class_diagram_converter import (
     structural_allowed_names,
 )
@@ -27,13 +27,6 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
     SAFE_DATETIME_MODULE, safe_load_buml,
 )
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
-
-# A trace section (with the structural code it references) is part of a project file, so
-# its caps are those of the whole file: the import's MAX_BUML_SIZE, and the AST nodes trace
-# code of that size holds (about one per 9 characters; 8 leaves room). The loader's own
-# caps (1 MB, 20k nodes) would refuse a trace after a few generations.
-_TRACE_MAX_CONTENT_CHARS = MAX_BUML_SIZE
-_TRACE_MAX_AST_NODES = MAX_BUML_SIZE // 8
 
 
 def utc_iso(value: datetime) -> str:
@@ -184,8 +177,7 @@ def parse_trace_code(content: str, context_code: Optional[str] = None) -> TraceM
     allowed_names.update({alias: metaclasses[name] for name, alias in TRACE_IMPORT_NAMES.items()})
     code = f"{context_code}\n{content}" if context_code else content
     try:
-        local_vars = safe_load_buml(code, allowed_names, max_ast_nodes=_TRACE_MAX_AST_NODES,
-                                    max_content_chars=_TRACE_MAX_CONTENT_CHARS, shadowable_names=metaclasses)
+        local_vars = safe_load_buml(code, allowed_names, shadowable_names=metaclasses)
     except Exception as exc:
         raise ConversionError(f"Failed to load the traceability section: {exc}") from exc
     traces = [value for value in local_vars.values() if isinstance(value, TraceModel)]

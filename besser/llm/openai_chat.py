@@ -13,8 +13,6 @@ import logging
 import time
 from typing import Any, Callable, Optional
 
-import requests
-
 from besser.llm.errors import LLMUpstreamError
 from besser.llm.retry import backoff_seconds, is_quota_exhausted, is_retryable_status
 from besser.utilities.secret_redaction import redact_literal
@@ -82,6 +80,8 @@ def post_openai_chat(
             is not JSON, or a JSON ``error`` object. See the class docstring
             for what the message does and does not contain.
     """
+    import requests  # slow to load, and the generators import this module
+
     post = http_post if http_post is not None else requests.post
     key = api_key.strip()
     headers = {"Content-Type": "application/json", "Authorization": f"Bearer {key}"}

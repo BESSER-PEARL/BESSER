@@ -12,20 +12,36 @@ import os
 import re
 import tempfile
 import uuid
-from typing import Dict, Literal, Optional, List
+from pathlib import Path
+from typing import Any, Container, Dict, List, Literal, Optional, Sequence
 from urllib.parse import unquote, urlsplit
 
 import httpx
+import yaml
 from fastapi import APIRouter, HTTPException, Request, Body, Header, Query
 from pydantic import BaseModel, Field, field_validator
 
 from besser.utilities.path_utils import is_repo_json_path, safe_join
-from besser.utilities.secret_redaction import redact_credentials, sanitize_config
+from besser.utilities.secret_redaction import REDACTED_SECRET, redact_credentials
 from besser.utilities.provenance import readme_about
 from besser.utilities.web_modeling_editor.backend.services.deployment import render_blueprint, repo_model
+from besser.utilities.web_modeling_editor.backend.services.deployment.chatbot_blueprint import (
+    CHATBOT_NAME_RE,
+    OPENAI_API_KEY_ENV,
+    add_chatbot_deployment_configs,
+    agent_build_command,
+    fit_chatbot_service_name,
+    load_config_code,
+)
 from besser.utilities.web_modeling_editor.backend.services.deployment.model_attribution import attribution_records
+from besser.utilities.web_modeling_editor.backend.services.deployment.deploy_push import (
+    find_deploy_base,
+    push_new_app,
+    push_redeploy,
+)
 from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import (
     create_github_service,
+    github_error_message,
 )
 from besser.utilities.web_modeling_editor.backend.routers.github_oauth import (
     get_user_token
@@ -43,12 +59,13 @@ from besser.utilities.buml_code_builder import (
     gui_model_to_code,
     agent_model_to_code,
 )
-from besser.generators.agents.baf_version import BAF_VERSION
-from besser.generators.docker_compose.agent_dependencies import baf_dependency_extras
+from besser.BUML.metamodel.gui.dashboard import login_components
+from besser.generators.react.used_files import component_names
 from besser.generators.web_app.web_app_generator import agent_slug
 from besser.utilities.buml_code_builder.common import safe_var_name
 from besser.utilities.provenance import write_generation_provenance
 from besser.utilities.web_modeling_editor.backend.services.generation.agents import has_agent_components
+from besser.utilities.web_modeling_editor.backend.services.generation.options import kept_options
 from besser.utilities.web_modeling_editor.backend.services.utils.agent_generation_utils import (
     agent_diagram_without_states,
     agent_without_states_message,
@@ -79,8 +96,6 @@ logger = logging.getLogger(__name__)
 
 # Module-level constants for repeated literals used in render.yaml emission.
 PYTHON_VERSION = render_blueprint.PYTHON_VERSION
-OPENAI_API_KEY_ENV = "OPENAI_API_KEY"
-STREAMLIT_DB_HOST_ENV = "STREAMLIT_DB_HOST"
 CHATBOT_DEPLOY_TARGETS = frozenset({
     "agent",
     "chatbot",
@@ -173,9 +188,14 @@ async def deploy_webapp_to_github(
         is_private = deploy_config.get("is_private", True)
         use_existing = deploy_config.get("use_existing", False)
         custom_commit_message = deploy_config.get("commit_message", "")
+        # What the editor remembers of this repository: the commit it last synced the model
+        # with, and its last deploys' own commits, newest first.
+        synced_sha = (_commit_shas([deploy_config.get("base_commit_sha")]) or [None])[0]
+        deploy_shas = _commit_shas(deploy_config.get("deploy_commit_shas"))
 
-        # Sanitize repo name
-        repo_name = _sanitize_repo_name(repo_name)
+        repo_name = _target_repo_name(repo_name, use_existing)
+        # Render's service names become hostnames, which take no dot or capital.
+        app_name = _sanitize_repo_name(repo_name)
 
         # Extract diagrams — supports both multi-diagram (list) and legacy (dict) format
         diagrams = body.get("diagrams", {})
@@ -218,17 +238,11 @@ async def deploy_webapp_to_github(
                     detail="AgentDiagram must contain at least one element for standalone chatbot deployment",
                 )
 
+            agent_diagram_data = _without_keys(agent_diagram_data)
             agent_model = process_agent_diagram(agent_diagram_data)
             settings = body.get("settings", {}) or {}
             settings_config = settings.get("config") or {}
             agent_config = agent_diagram_data.get("config") or settings_config
-
-            logger.info(
-                "[chatbot deploy] agent_config: %s; has personalizationMapping: %s (len=%s)",
-                sanitize_config(agent_config) if isinstance(agent_config, dict) else type(agent_config).__name__,
-                isinstance(agent_config, dict) and isinstance(agent_config.get("personalizationMapping"), list),
-                len(agent_config.get("personalizationMapping", [])) if isinstance(agent_config, dict) and isinstance(agent_config.get("personalizationMapping"), list) else 0,
-            )
 
             # If the agent config ships a personalization mapping, normalize it
             # the same way the generation router does. Without this step the
@@ -243,7 +257,7 @@ async def deploy_webapp_to_github(
                     len(agent_config.get("personalizationMapping", [])),
                 )
 
-            existing_suffix = await _read_existing_chatbot_service_suffix(github, username, repo_name)
+            existing_suffix = await _read_existing_service_suffix(github, username, repo_name, CHATBOT_NAME_RE)
             service_suffix = existing_suffix or uuid.uuid4().hex[:6]
 
             with tempfile.TemporaryDirectory(prefix=f"besser_github_{uuid.uuid4().hex}_") as temp_dir:
@@ -251,23 +265,24 @@ async def deploy_webapp_to_github(
                 if not generator_info:
                     raise GenerationError("Agent generator is not configured.")
                 generator_class = generator_info.generator_class
-                raw_yaml = agent_diagram_data.get("configYaml")
+                config_yaml, key_settings = _keys_as_settings(agent_diagram_data.get("configYaml"))
                 generator = generator_class(
                     agent_model,
                     output_dir=temp_dir,
                     config=agent_config,
                     openai_api_key=extract_openai_api_key(agent_config),
-                    config_yaml=raw_yaml if isinstance(raw_yaml, str) else None,
+                    config_yaml=config_yaml,
                 )
                 await asyncio.to_thread(generator.generate)
 
                 _write_personalization_user_profiles(temp_dir, agent_config)
-                _add_chatbot_deployment_configs(
+                add_chatbot_deployment_configs(
                     temp_dir,
-                    repo_name,
+                    app_name,
                     agent_model=agent_model,
                     agent_config=agent_config,
                     service_suffix=service_suffix,
+                    settings=key_settings,
                 )
 
                 reused_repo = False
@@ -280,6 +295,7 @@ async def deploy_webapp_to_github(
                     except httpx.HTTPStatusError as e:
                         if e.response is not None and e.response.status_code == 404:
                             use_existing = False
+                            repo_name = app_name
                         else:
                             raise
 
@@ -321,61 +337,26 @@ async def deploy_webapp_to_github(
                 except Exception:
                     logger.warning("Failed to export agent B-UML model — continuing without it", exc_info=True)
 
-                await _write_deploy_model(temp_dir, body, diagrams, github, username, repo_name, default_branch)
-
-                write_generation_provenance(temp_dir, "agent", {"target": deploy_target})
-                readme_path = os.path.join(temp_dir, "README.md")
-                with open(readme_path, "w", encoding="utf-8") as f:
-                    f.write(github.generate_readme_content(
-                        body.get("name", repo_name),
-                        deploy_instructions=True,
-                        owner=username,
-                        repo_name=repo_name,
-                        deployment_type="chatbot",
-                        description=body.get("description", ""),
-                    ))
-                records_read = not reused_repo or await repo_model.fetch_attribution_records(
-                    github, username, repo_name, default_branch, temp_dir)
-                # Records built from this deploy's files alone would replace the repo's on push.
-                generation_id = repo_model.write_generation_record(
-                    temp_dir, "agent", {"target": deploy_target}, push_written=("README.md",)) if records_read else None
-
-                if custom_commit_message:
-                    commit_message = custom_commit_message
-                elif reused_repo:
-                    commit_message = "Update chatbot - Generated by BESSER Web Editor"
-                else:
-                    commit_message = "Initial commit - Generated by BESSER Web Editor"
-                commit_message = repo_model.with_origin(
-                    commit_message, repo_model.ORIGIN_EDITOR, [("BESSER-Run", generation_id)])
-
-                push_results = await github.push_directory_to_repo(
-                    owner=username,
-                    repo_name=repo_name,
-                    directory_path=temp_dir,
-                    commit_message=commit_message,
-                    branch=default_branch,
-                    preserve_existing_files=reused_repo,
+                push_results = await _push_app(
+                    github, username, repo_name, default_branch, temp_dir, body, diagrams,
+                    generator="agent", deploy_target=deploy_target, message=custom_commit_message,
+                    reused_repo=reused_repo, synced_sha=synced_sha, deploy_shas=deploy_shas,
+                    key_warnings=_key_warnings(temp_dir, bool(key_settings)),
                 )
-                if not push_results.get("commit_sha"):
-                    raise GenerationError("Failed to create GitHub commit for generated files.")
 
                 deployment_urls = github.get_deployment_urls(username, repo_name)
                 is_first_deploy = existing_suffix is None
-                chatbot_service_name = _fit_chatbot_service_name(repo_name, service_suffix)
+                chatbot_service_name = fit_chatbot_service_name(app_name, service_suffix)
                 deployment_urls["live_chatbot"] = f"https://{chatbot_service_name}.onrender.com"
                 if existing_suffix:
                     deployment_urls["render_dashboard"] = "https://dashboard.render.com/blueprints"
 
-                action = "updated" if reused_repo else "created"
                 return DeployToGitHubResponse(
-                    success=True,
                     repo_url=repo_url,
                     repo_name=repo_name,
                     owner=username,
                     deployment_urls=deployment_urls,
-                    files_uploaded=push_results["total_files"],
-                    message=f"Successfully {action} repository and pushed {push_results['total_files']} files",
+                    **_push_report(push_results, default_branch, reused_repo),
                     is_first_deploy=is_first_deploy,
                     deployment_type="chatbot",
                 )
@@ -395,6 +376,7 @@ async def deploy_webapp_to_github(
                 detail="GUINoCodeDiagram is required for web app deployment"
             )
 
+        web_app_options = kept_options("web_app", body.get("settings"))
         # Process diagrams to BUML
         buml_model = process_class_diagram(class_diagram_data)
         gui_model = process_gui_diagram(
@@ -402,34 +384,37 @@ async def deploy_webapp_to_github(
             class_diagram_data.get("model"),
             buml_model
         )
+        if web_app_options["accounts"] or login_components(gui_model):
+            raise HTTPException(status_code=400, detail=render_blueprint.ACCOUNTS_NOT_KEPT)
 
         # Collect every AgentDiagram in the project (multi-agent support).
         # Uniqueness enforcement and BUML conversion live in the shared helper.
         agent_models: list = []
         agent_configs: dict = {}
         agent_config_yamls: dict = {}
+        key_settings: Dict[str, List[str]] = {}
+        agent_diagrams = [_without_keys(diagram) for diagram in _get_all("AgentDiagram")]
         if has_agent_components(gui_model):
             settings = body.get("settings", {}) or {}
             settings_config = settings.get("config") or {}
             agent_models, agent_configs, agent_config_yamls = collect_agents_from_diagrams(
-                _get_all("AgentDiagram"),
+                agent_diagrams,
                 default_config=settings_config,
             )
-            require_agent_when_gui_needs_one(agent_models, _get_all("AgentDiagram"))
-            for name, cfg in agent_configs.items():
-                logger.debug(
-                    "Resolved agent_config for %s: %s",
-                    name,
-                    json.dumps(sanitize_config(cfg), indent=2, default=str) if isinstance(cfg, dict) else 'None',
-                )
+            require_agent_when_gui_needs_one(agent_models, agent_diagrams)
+            for name, config_yaml in agent_config_yamls.items():
+                agent_config_yamls[name], key_settings[name] = _keys_as_settings(config_yaml)
 
         # Try to reuse the service suffix from a previous deployment so
         # redeploys don't create a fresh set of zombie Render services.
         # On a brand-new repo (or if the existing render.yaml can't be read)
         # a random suffix is minted — that's the right behavior for a first
         # deploy since the hostname is not yet taken on Render.
-        existing_suffix = await _read_existing_service_suffix(github, username, repo_name)
+        existing_suffix = await _read_existing_service_suffix(github, username, repo_name, _RENDER_BACKEND_NAME_RE)
         service_suffix = existing_suffix or uuid.uuid4().hex[:6]
+
+        if use_existing:
+            web_app_options["components"] = await _components_of_repo(github, username, repo_name)
 
         # Generate web app
         with tempfile.TemporaryDirectory(prefix=f"besser_github_{uuid.uuid4().hex}_") as temp_dir:
@@ -445,16 +430,18 @@ async def deploy_webapp_to_github(
                 # Render runs the backend and each agent as separate services with no
                 # shared disk, so the agent cannot open the backend's SQLite file.
                 link_agent_database=False,
+                **web_app_options,
             )
             await asyncio.to_thread(generator.generate)
 
             # Add deployment configuration files
             _add_deployment_configs(
                 temp_dir,
-                repo_name,
+                app_name,
                 agent_models=agent_models,
                 agent_configs=agent_configs,
                 service_suffix=service_suffix,
+                agent_settings=key_settings,
             )
 
             # Determine whether to reuse an existing repo or create a new one
@@ -470,6 +457,7 @@ async def deploy_webapp_to_github(
                     if e.response is not None and e.response.status_code == 404:
                         # Repo was deleted — fall back to creating a new one
                         use_existing = False
+                        repo_name = app_name
                     else:
                         raise
 
@@ -510,49 +498,12 @@ async def deploy_webapp_to_github(
             except Exception:
                 logger.warning("Failed to export B-UML models — continuing without them", exc_info=True)
 
-            await _write_deploy_model(temp_dir, body, diagrams, github, username, repo_name, default_branch)
-
-            # Add README before push so everything lands in one commit
-            write_generation_provenance(temp_dir, "web_app", {"target": deploy_target})
-            readme_path = os.path.join(temp_dir, "README.md")
-            with open(readme_path, "w", encoding="utf-8") as f:
-                f.write(github.generate_readme_content(
-                    body.get("name", repo_name),
-                    deploy_instructions=True,
-                    owner=username,
-                    repo_name=repo_name,
-                    deployment_type="webapp",
-                    description=body.get("description", ""),
-                ))
-            records_read = not reused_repo or await repo_model.fetch_attribution_records(
-                github, username, repo_name, default_branch, temp_dir)
-            # Records built from this deploy's files alone would replace the repo's on push.
-            generation_id = repo_model.write_generation_record(
-                temp_dir, "web_app", {"target": deploy_target}, push_written=("README.md",)) if records_read else None
-
-            # Push code to repository
-            if custom_commit_message:
-                commit_message = custom_commit_message
-            elif reused_repo:
-                commit_message = "Update app - Generated by BESSER Web Editor"
-            else:
-                commit_message = "Initial commit - Generated by BESSER Web Editor"
-            commit_message = repo_model.with_origin(
-                commit_message, repo_model.ORIGIN_EDITOR, [("BESSER-Run", generation_id)])
-
-            push_results = await github.push_directory_to_repo(
-                owner=username,
-                repo_name=repo_name,
-                directory_path=temp_dir,
-                commit_message=commit_message,
-                branch=default_branch,
-                preserve_existing_files=reused_repo
+            push_results = await _push_app(
+                github, username, repo_name, default_branch, temp_dir, body, diagrams,
+                generator="web_app", deploy_target=deploy_target, message=custom_commit_message,
+                reused_repo=reused_repo, synced_sha=synced_sha, deploy_shas=deploy_shas,
+                key_warnings=_key_warnings(temp_dir, any(key_settings.values())),
             )
-            if not push_results.get("commit_sha"):
-                raise HTTPException(
-                    status_code=500,
-                    detail="Failed to create GitHub commit for generated files."
-                )
 
             # Build deployment URLs. On a redeploy (existing_suffix was reused)
             # Render's blueprint webhook picks up the push automatically — the
@@ -562,7 +513,7 @@ async def deploy_webapp_to_github(
             deployment_urls = github.get_deployment_urls(username, repo_name)
             is_first_deploy = existing_suffix is None
             # The names render.yaml gives the services, so also right on a first deploy.
-            names = render_blueprint.ServiceNames.for_app(repo_name, service_suffix)
+            names = render_blueprint.ServiceNames.for_app(app_name, service_suffix)
             deployment_urls["live_frontend"] = f"https://{names.frontend}.onrender.com"
             deployment_urls["live_backend"] = f"https://{names.backend}.onrender.com"
             if existing_suffix:
@@ -571,15 +522,12 @@ async def deploy_webapp_to_github(
                 # reliable button that redeploys every service at once.
                 deployment_urls["render_dashboard"] = "https://dashboard.render.com/blueprints"
 
-            action = "updated" if reused_repo else "created"
             return DeployToGitHubResponse(
-                success=True,
                 repo_url=repo_url,
                 repo_name=repo_name,
                 owner=username,
                 deployment_urls=deployment_urls,
-                files_uploaded=push_results["total_files"],
-                message=f"Successfully {action} repository and pushed {push_results['total_files']} files",
+                **_push_report(push_results, default_branch, reused_repo),
                 is_first_deploy=is_first_deploy,
                 deployment_type="webapp",
             )
@@ -609,10 +557,188 @@ async def deploy_webapp_to_github(
         )
 
 
+def _commit_shas(values: object) -> List[str]:
+    """The commit ids in ``values``, a list from the request; anything else in it is dropped."""
+    if not isinstance(values, list):
+        return []
+    return [value for value in values if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value)]
+
+
+def _without_keys(diagram: dict) -> dict:
+    """An agent diagram with its keys, tokens and passwords replaced, as the model file beside the code has them: all
+    that is generated from it goes into the repository."""
+    safe, findings = redact_credentials(diagram, yaml_fields=repo_model.AGENT_CONFIG_YAML_FIELDS)
+    if not findings:
+        return diagram
+    # The one key that generating needs, for the texts a personalized agent gets; no file is written from it.
+    openai_api_key = extract_openai_api_key(diagram.get("config"))
+    if openai_api_key:
+        safe["config"]["openai_api_key"] = openai_api_key
+    return safe
+
+
+_LOCAL_KEYS_COMMENT = """# Each ${NAME} below stands for a key, token or password that is not in this repository. Render fills them in.
+# To start the agent on your computer, write each value over its ${NAME}, inside the quotes (a ' in it twice), and do
+# not commit that.
+"""
+
+
+class _KeyText(str):
+    """A text with a ``${NAME}``, written in quotes, so that any value can take its place."""
+
+
+class _ConfigDumper(yaml.SafeDumper):
+    pass
+
+
+_ConfigDumper.add_representer(
+    _KeyText, lambda dumper, text: dumper.represent_scalar("tag:yaml.org,2002:str", str(text), style="'"))
+
+
+def _keys_as_settings(config_yaml: Any) -> tuple[Optional[str], List[str]]:
+    """An agent's ``config.yaml`` with ``${NAME}`` where a key was replaced, also by an earlier save to GitHub, and
+    those names: the environment variables that hold the keys at Render, whose start command puts them into the file.
+    Any other start reads the file as it is, so its first lines say what to do."""
+    if not isinstance(config_yaml, str):
+        return None, []
+    if REDACTED_SECRET not in config_yaml:
+        return config_yaml, []
+    names: List[str] = []
+
+    def named(value: Any, path: tuple) -> Any:
+        if isinstance(value, dict):
+            return {key: named(item, (*path, str(key))) for key, item in value.items()}
+        if isinstance(value, list):
+            return [named(item, path) for item in value]
+        if not isinstance(value, str) or REDACTED_SECRET not in value:
+            return value
+        # nlp.openai.api_key is OPENAI_API_KEY and db.streamlit.password STREAMLIT_DB_PASSWORD, as render.yaml has them.
+        parts = [*path[1:-1], "DB", path[-1]] if path[0] == "db" and len(path) > 1 else path[1:] or path
+        base = name = re.sub(r"[\W_]+", "_", "_".join(parts), flags=re.ASCII).upper()
+        number = 1
+        while name in names:
+            number += 1
+            name = f"{base}_{number}"
+        names.append(name)
+        return _KeyText(value.replace(REDACTED_SECRET, f"${{{name}}}"))
+
+    try:
+        config = named(yaml.safe_load(config_yaml), ())
+    except yaml.YAMLError:
+        return config_yaml, []
+    return _LOCAL_KEYS_COMMENT + yaml.dump(config, Dumper=_ConfigDumper, sort_keys=False, allow_unicode=True), names
+
+
+def _key_warnings(directory: str, has_settings: bool) -> List[str]:
+    """What the user has to do because the agents' keys are not in the generated app in ``directory``: enter the
+    settings its ``render.yaml`` asks for, and change the files where no setting takes the place of a key."""
+    warnings = []
+    if has_settings:
+        with open(os.path.join(directory, "render.yaml"), encoding="utf-8") as f:
+            services = yaml.safe_load(f)["services"]
+        asked = {service["name"]: [variable["key"] for variable in service.get("envVars", ())
+                                   if variable.get("sync") is False] for service in services}
+        settings = "; ".join(f"{service}: {', '.join(names)}" for service, names in asked.items() if names)
+        configs = " and ".join(sorted(
+            path.relative_to(directory).as_posix() for path in Path(directory).rglob("config.yaml")
+            if path.read_text(encoding="utf-8").startswith(_LOCAL_KEYS_COMMENT)))
+        docker = ("; docker-compose up needs --build after it"
+                  if os.path.isfile(os.path.join(directory, "docker-compose.yml")) else "")
+        warnings.append(
+            "The keys, tokens and passwords of your agent are not in the repository. Enter them at Render, which asks "
+            "for them when it creates the service; for a service that exists, enter them on its Environment page. "
+            f"{settings}. To start the agent on your computer, first write each value over its ${{NAME}} in {configs}, "
+            f"and do not commit that{docker}.")
+    files = [path for path in Path(directory).rglob("*") if path.is_file() and "buml" not in path.parts
+             and REDACTED_SECRET.encode() in path.read_bytes()]
+    if files:
+        names = ", ".join(sorted(path.relative_to(directory).as_posix() for path in files))
+        warnings.append(
+            f"A key written in the diagram of an agent, such as in the code of a tool, is {REDACTED_SECRET} in the "
+            f"repository, so that part does not work: read it from an environment variable in the diagram ({names}).")
+    return warnings
+
+
+async def _push_app(
+    github, owner: str, repo: str, branch: str, temp_dir: str, body: dict, diagrams: dict, *,
+    generator: str, deploy_target: str, message: str, reused_repo: bool,
+    synced_sha: Optional[str], deploy_shas: List[str], key_warnings: Sequence[str] = (),
+) -> dict:
+    """Add the model files, the README and BESSER's records to the app in ``temp_dir`` and push it.
+
+    ``key_warnings`` go into the README of a new repository and into the answer."""
+    base = None
+    if reused_repo:
+        project = body.get("projectExport")
+        base = await find_deploy_base(
+            github, owner, repo, branch, generator, project if isinstance(project, dict) else diagrams,
+            synced_sha, deploy_shas)
+    export = await _write_deploy_model(
+        temp_dir, body, diagrams, github, owner, repo, branch, base.model if base else None)
+    write_generation_provenance(temp_dir, generator, {"target": deploy_target})
+    is_agent = generator == "agent"
+    packages = re.search(r"besser-agentic-framework\[[\w,]+\]", _read_text(os.path.join(temp_dir, "render.yaml")) or "")
+    readme = github.generate_readme_content(
+        body.get("name", repo),
+        deploy_instructions=True,
+        owner=owner,
+        repo_name=repo,
+        deployment_type="chatbot" if is_agent else "webapp",
+        description=body.get("description", ""),
+        **({"baf_package": packages.group()} if is_agent and packages else {}),
+    )
+    if key_warnings:  # before the commands that need the keys
+        intro, heading, local = readme.rpartition("## Local Development\n")
+        readme = f"{intro}## Keys of the agent\n\n" + "\n\n".join(key_warnings) + f"\n\n{heading}{local}"
+    with open(os.path.join(temp_dir, "README.md"), "w", encoding="utf-8") as f:
+        f.write(readme)
+    options = {"target": deploy_target}
+    if base is None:
+        message = message or "Initial commit - Generated by BESSER Web Editor"
+        push_results = await push_new_app(github, owner, repo, branch, temp_dir, generator, options, message)
+    else:
+        await _keep_files_of_repo(github, owner, repo, base.head, temp_dir, base.written)
+        message = message or f"Update {'chatbot' if is_agent else 'app'} - Generated by BESSER Web Editor"
+        push_results = await push_redeploy(
+            github, owner, repo, branch, temp_dir, generator, options, message, export, base)
+    if not push_results.get("commit_sha"):
+        raise GenerationError("Failed to create GitHub commit for generated files.")
+    return {**push_results, "warnings": [*key_warnings, *push_results["warnings"]]}
+
+
+def _push_report(push_results: dict, branch: str, reused_repo: bool) -> dict:
+    """The fields of ``DeployToGitHubResponse`` that say how the push went."""
+    conflict_branch = push_results["conflict_branch"]
+    total = push_results["total_files"]
+    missing = push_results.get("missing_elements", [])
+    if missing:
+        more = f" and {len(missing) - 10} more" if len(missing) > 10 else ""
+        message = (f"The repository has elements this project does not: {', '.join(missing[:10])}{more}. "
+                   f"The deploy is on {conflict_branch}; merging that branch removes them")
+    elif conflict_branch:
+        message = f"The repository has changes this deploy could undo; the deploy is on {conflict_branch}"
+    else:
+        message = f"Successfully {'updated' if reused_repo else 'created'} repository and pushed {total} files"
+    return {
+        "success": not conflict_branch,
+        "message": message,
+        "files_uploaded": total,
+        "status": push_results["status"],
+        "branch": branch,
+        "conflict_branch": conflict_branch,
+        "commit_sha": push_results["commit_sha"],
+        "own_commit_sha": push_results["own_commit_sha"],
+        "warnings": push_results["warnings"],
+        "missing_elements": missing,
+    }
+
+
 async def _write_deploy_model(
     temp_dir: str, body: dict, diagrams: dict, github, owner: str, repo: str, branch: str,
-) -> None:
-    """Write the deployed project's model files, credentials redacted, as every repo write does.
+    base_sha: Optional[str],
+) -> dict:
+    """Write the deployed project's model files, credentials redacted, as every repo write does; returns
+    the project written. ``base_sha`` is the commit its model comes from, else the head of ``branch``.
 
     The frontend sends the V2 ``projectExport`` envelope, which the editor can
     import again; a client without it gets the raw diagrams as ``diagrams.json``.
@@ -624,44 +750,10 @@ async def _write_deploy_model(
             "which the editor cannot import again."
         )
         project_export = diagrams
-    project_export = await repo_model.attribute_new_elements(github, owner, repo, project_export, login=owner, branch=branch)
+    project_export = await repo_model.attribute_new_elements(
+        github, owner, repo, project_export, login=owner, ref=base_sha, branch=branch)
     repo_model.write_model_files(temp_dir, project_export)
-
-
-def _extract_github_error_message(error: httpx.HTTPStatusError) -> str:
-    """Pull the most user-actionable message out of a GitHub API error response.
-
-    GitHub returns a JSON body shaped like:
-        {"message": "Validation Failed",
-         "errors": [{"resource": "Repository", "field": "name",
-                     "message": "name already exists on this account"}]}
-
-    The nested ``errors[*].message`` is what the user actually needs to see;
-    fall back to the top-level ``message`` and finally to the HTTP reason.
-    """
-    response = error.response
-    if response is None:
-        return str(error)
-    try:
-        payload = response.json()
-    except ValueError:
-        return response.text or f"GitHub returned HTTP {response.status_code}"
-
-    if isinstance(payload, dict):
-        errors = payload.get("errors")
-        if isinstance(errors, list) and errors:
-            messages = [
-                item.get("message")
-                for item in errors
-                if isinstance(item, dict) and item.get("message")
-            ]
-            if messages:
-                return "; ".join(messages)
-        top_level = payload.get("message")
-        if isinstance(top_level, str) and top_level:
-            return top_level
-
-    return f"GitHub returned HTTP {response.status_code}"
+    return project_export
 
 
 def _github_status_error(
@@ -670,7 +762,7 @@ def _github_status_error(
     """The HTTP error for a failed GitHub API call: 401/403 kept, 422 as 409, other 4xx kept, 5xx as 502."""
     logger.warning("GitHub API error in %s", endpoint, exc_info=True)
     upstream_status = exc.response.status_code if exc.response is not None else 502
-    detail = _extract_github_error_message(exc)
+    detail = github_error_message(exc)
     if upstream_status in (401, 403):
         return HTTPException(status_code=upstream_status, detail=detail)
     if repo_missing_on_404 and upstream_status == 404:
@@ -684,6 +776,14 @@ def _github_status_error(
     if 400 <= upstream_status < 500:
         return HTTPException(status_code=upstream_status, detail=detail)
     return HTTPException(status_code=502, detail=f"GitHub upstream error: {detail}")
+
+
+def _target_repo_name(name: str, use_existing: bool) -> str:
+    """The repository a deploy or push writes to: an existing one keeps its exact name
+    (``shop.app``), or the sanitized name would address another repository."""
+    if use_existing and _GITHUB_NAME.fullmatch(name) and name not in (".", ".."):
+        return name
+    return _sanitize_repo_name(name)
 
 
 def _sanitize_repo_name(name: str) -> str:
@@ -728,46 +828,6 @@ def _normalize_deploy_target(raw_target: object) -> str:
     return "webapp"
 
 
-def _resolve_intent_recognition_technology(agent_config: object) -> str:
-    """Read the intent-recognition technology from flat or structured config."""
-    if not isinstance(agent_config, dict):
-        return ""
-
-    value = agent_config.get("intentRecognitionTechnology")
-    if isinstance(value, str) and value.strip():
-        return value.strip().lower()
-
-    system_section = agent_config.get("system")
-    if isinstance(system_section, dict):
-        nested_value = system_section.get("intentRecognitionTechnology")
-        if isinstance(nested_value, str) and nested_value.strip():
-            return nested_value.strip().lower()
-
-    return ""
-
-
-def _agent_needs_torch(base_dir: str, agent_file: str, ic_tech: str) -> bool:
-    """Whether the generated agent at ``agent_file`` (relative to ``base_dir``) builds a PyTorch component.
-
-    The BAF generator also emits the classical (PyTorch) intent classifier for an
-    agent with no intent classifier set and no LLM, so the config alone is not enough.
-    ``agent_file`` is derived from the user's agent name, so a path that resolves
-    outside ``base_dir`` is never opened.
-    """
-    root = os.path.realpath(base_dir)
-    agent_path = os.path.realpath(os.path.join(root, agent_file))
-    if not agent_path.startswith(root + os.sep):
-        logger.warning("Agent file %r is outside the generation directory; installing PyTorch only for classical IC",
-                       agent_file)
-        return ic_tech == "classical"
-    try:
-        with open(agent_path, encoding="utf-8") as agent_source:
-            return "torch" in baf_dependency_extras(agent_source.read())
-    except OSError:
-        logger.warning("Generated agent %s not found; installing PyTorch only for classical IC", agent_file)
-        return ic_tech == "classical"
-
-
 def _write_personalization_user_profiles(directory: str, agent_config: object) -> None:
     """Emit user_profiles.json when personalization mappings are present."""
     if not isinstance(agent_config, dict):
@@ -799,169 +859,6 @@ def _write_personalization_user_profiles(directory: str, agent_config: object) -
         json.dump(user_profiles, profiles_file, indent=2)
 
 
-def _has_personalization(agent_config: object) -> bool:
-    """Return True if the agent config carries a non-empty personalization mapping.
-
-    Mirrors the condition the BAF generator uses to emit ``authenticate_users=True``
-    on ``use_websocket_platform``, so the generated chatbot will try to connect to
-    a Streamlit user DB whenever personalization is configured.
-    """
-    if not isinstance(agent_config, dict):
-        return False
-    mapping = agent_config.get("personalizationMapping")
-    if not isinstance(mapping, list):
-        return False
-    return any(isinstance(entry, dict) for entry in mapping)
-
-
-def _fit_chatbot_service_name(app_name: str, service_suffix: str) -> str:
-    """Build a Render-safe service name for standalone chatbot deployments."""
-    app_host = app_name.replace("_", "-")
-    return _fit_service_name(
-        f"{app_host}-chatbot-{service_suffix}",
-        stable_key=f"{app_name}:chatbot",
-    )
-
-
-def _fit_chatbot_db_name(app_name: str, service_suffix: str) -> str:
-    """Build a Render-safe database name for the chatbot's user/profile DB."""
-    app_host = app_name.replace("_", "-")
-    return _fit_service_name(
-        f"{app_host}-userdb-{service_suffix}",
-        stable_key=f"{app_name}:userdb",
-    )
-
-
-def _add_chatbot_deployment_configs(
-    directory: str,
-    app_name: str,
-    agent_model,
-    agent_config: object = None,
-    service_suffix: str | None = None,
-) -> None:
-    """Add a Render blueprint for deploying one standalone chatbot service.
-
-    When the agent is configured with a ``personalizationMapping``, the BAF
-    generator emits ``authenticate_users=True`` on the websocket platform, which
-    requires a PostgreSQL instance at runtime for login + profile persistence.
-    In that case we also provision a Render-managed Postgres in the blueprint
-    and wire its credentials into ``STREAMLIT_DB_*`` env vars on the web service
-    so the deployed agent can connect without any manual setup.
-    """
-    if not service_suffix:
-        service_suffix = uuid.uuid4().hex[:6]
-
-    chatbot_service_name = _fit_chatbot_service_name(app_name, service_suffix)
-    ic_tech = _resolve_intent_recognition_technology(agent_config)
-    needs_user_db = _has_personalization(agent_config)
-    db_name = _fit_chatbot_db_name(app_name, service_suffix) if needs_user_db else None
-
-    # The BAFGenerator writes the agent file as f"{model.name}.py" with the
-    # name normalized through safe_var_name(name, lowercase=False) (case
-    # preserved, spaces and special chars → underscores). agent_slug() lowercases,
-    # which mismatches the actual file on disk: e.g. "Greeting Agent" → file
-    # "Greeting_Agent.py" but agent_slug → "greeting_agent" — Render then fails
-    # to find the script. Mirror the BAFGenerator's transformation here.
-    raw_agent_name = getattr(agent_model, "name", "agent")
-    agent_script = f"{safe_var_name(raw_agent_name, lowercase=False)}.py"
-
-    if _agent_needs_torch(directory, agent_script, ic_tech):
-        build_cmd = (
-            f"pip install torch==2.6.0+cpu scikit-learn==1.6.1 besser-agentic-framework[llms]=={BAF_VERSION} "
-            "--extra-index-url https://download.pytorch.org/whl/cpu "
-            '&& python -c "import nltk; nltk.download(\'punkt\', quiet=True); nltk.download(\'punkt_tab\', quiet=True)"'
-        )
-    else:
-        build_cmd = (
-            f"pip install besser-agentic-framework[llms]=={BAF_VERSION} "
-            '&& python -c "import nltk; nltk.download(\'punkt\', quiet=True); nltk.download(\'punkt_tab\', quiet=True)"'
-        )
-
-    # Bind Streamlit to Render's $PORT and populate db.streamlit.* from the
-    # STREAMLIT_DB_* env vars Render injects from the managed Postgres. When no
-    # DB env vars are present (e.g. no personalization), keep the DB disabled.
-    yaml_patch = (
-        "import yaml, os; "
-        "c = yaml.safe_load(open('config.yaml')); "
-        "c['platforms']['websocket']['host'] = '0.0.0.0'; "
-        "c['platforms']['websocket']['port'] = 8765; "
-        "ws = c['platforms']['websocket']; "
-        "streamlit_cfg = ws.setdefault('streamlit', {}); "
-        "streamlit_cfg['host'] = '0.0.0.0'; "
-        "streamlit_cfg['port'] = int(os.environ['PORT']); "
-        "c['db']['monitoring']['enabled'] = False; "
-        "sdb = c['db'].setdefault('streamlit', {}); "
-        f"db_host = os.environ.get('{STREAMLIT_DB_HOST_ENV}'); "
-        "sdb['enabled'] = bool(db_host); "
-        "sdb['dialect'] = os.environ.get('STREAMLIT_DB_DIALECT', 'postgresql'); "
-        "sdb['host'] = db_host or 'localhost'; "
-        "sdb['port'] = int(os.environ.get('STREAMLIT_DB_PORT') or 5432); "
-        "sdb['database'] = os.environ.get('STREAMLIT_DB_NAME', ''); "
-        "sdb['username'] = os.environ.get('STREAMLIT_DB_USER', ''); "
-        "sdb['password'] = os.environ.get('STREAMLIT_DB_PASSWORD', ''); "
-        "nlp_cfg = c.setdefault('nlp', {}); "
-        "openai_cfg = nlp_cfg.setdefault('openai', {}); "
-        f"api_key = os.environ.get('{OPENAI_API_KEY_ENV}'); "
-        "openai_cfg['api_key'] = api_key if api_key else openai_cfg.get('api_key', ''); "
-        "yaml.safe_dump(c, open('config.yaml','w'))"
-    )
-    start_cmd = f'python -c "{yaml_patch}" && python -u "{agent_script}"'
-
-    env_var_lines: list[str] = [
-        "      - key: PYTHON_VERSION",
-        f"        value: {PYTHON_VERSION}",
-    ]
-    if ic_tech != "classical":
-        env_var_lines += [
-            f"      - key: {OPENAI_API_KEY_ENV}",
-            "        sync: false",
-        ]
-    if needs_user_db:
-        for env_key, prop in (
-            ("STREAMLIT_DB_HOST", "host"),
-            ("STREAMLIT_DB_PORT", "port"),
-            ("STREAMLIT_DB_NAME", "database"),
-            ("STREAMLIT_DB_USER", "user"),
-            ("STREAMLIT_DB_PASSWORD", "password"),
-        ):
-            env_var_lines += [
-                f"      - key: {env_key}",
-                "        fromDatabase:",
-                f"          name: {db_name}",
-                f"          property: {prop}",
-            ]
-
-    env_vars_block = "\n".join(env_var_lines)
-
-    databases_block = ""
-    if needs_user_db:
-        databases_block = (
-            "databases:\n"
-            "  # Managed Postgres for Streamlit user auth + personalization profiles.\n"
-            f"  - name: {db_name}\n"
-            "    plan: free\n"
-            "    postgresMajorVersion: \"16\"\n"
-        )
-
-    render_config = (
-        f"{databases_block}"
-        "services:\n"
-        "  # Standalone chatbot service (WebSocket + Streamlit UI)\n"
-        "  - type: web\n"
-        f"    name: {chatbot_service_name}\n"
-        "    runtime: python\n"
-        "    plan: free\n"
-        f"    buildCommand: {build_cmd}\n"
-        f"    startCommand: {start_cmd}\n"
-        "    envVars:\n"
-        f"{env_vars_block}\n"
-    )
-
-    render_path = os.path.join(directory, "render.yaml")
-    with open(render_path, "w", encoding="utf-8") as f:
-        f.write(render_config)
-
-
 # Matches the ``name: <app>-backend-<suffix>`` line emitted by
 # ``_add_deployment_configs`` so redeploys can recover the prior suffix and
 # avoid minting a fresh set of Render services on every push. Also matches the
@@ -971,72 +868,70 @@ _RENDER_BACKEND_NAME_RE = re.compile(
     re.MULTILINE,
 )
 
-_RENDER_CHATBOT_NAME_RE = re.compile(
-    r"^\s*name:\s*\S+-chatbot-([a-f0-9]{4,16})\s*$",
-    re.MULTILINE,
-)
-
 
 _fit_service_name = render_blueprint.fit_service_name
 
 
-async def _read_existing_service_suffix(github, owner: str, repo_name: str) -> Optional[str]:
-    """Return the suffix used by the repo's current render.yaml, if any.
+async def _keep_files_of_repo(github, owner: str, repo_name: str, head_sha: Optional[str], workdir: str,
+                              written: Container[str]) -> None:
+    """Leave the README and each ``.gitignore`` and ``.dockerignore`` the repo already has out of the push:
+    people write their own. So may a ``start.py`` be, unless it is among the files the last deploy wrote."""
+    tracked = await github.get_tree_entries(owner, repo_name, head_sha) if head_sha else {}
+    for folder, _dirs, names in os.walk(workdir):
+        for name in {".gitignore", ".dockerignore"}.intersection(names):
+            path = os.path.join(folder, name)
+            if os.path.relpath(path, workdir).replace(os.sep, "/") in tracked:
+                os.remove(path)
+    if "README.md" in tracked:
+        os.remove(os.path.join(workdir, "README.md"))
+    start_file = os.path.join(workdir, "start.py")
+    if "start.py" in tracked and "start.py" not in written and os.path.isfile(start_file):
+        os.remove(start_file)
 
-    Tries ``main`` then ``master`` as the default branch. Any failure
-    (repo not found, render.yaml absent, parse miss, network error) returns
-    ``None`` so the caller falls back to minting a fresh suffix.
+
+async def _components_of_repo(github, owner: str, repo_name: str) -> List[str]:
+    """The frontend components the repo has. They stay in it, so the app is generated with them and with the packages
+    they and the code beside them import, also when no page of the model uses them."""
+    try:
+        head = await github.get_branch_head(owner, repo_name, await github.get_default_branch(owner, repo_name))
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            return []
+        raise
+    tracked = await github.get_tree_entries(owner, repo_name, head) if head else {}
+    return [name for name, path in component_names().items() if f"frontend/{path}" in tracked]
+
+
+async def _read_existing_service_suffix(github, owner: str, repo_name: str, name_re: re.Pattern) -> Optional[str]:
+    """The suffix that ``name_re`` finds in the repo's render.yaml, or None when the repo or the file is not there.
+
+    Reads the default branch, which a deploy writes to, then ``main`` and ``master``: the default branch may have
+    been another one at the last deploy. An answer GitHub did not give stops the deploy, or it would name new
+    services beside the ones that run.
     """
-    for branch in ("main", "master"):
-        try:
-            result = await github.get_file_content(owner, repo_name, "render.yaml", branch=branch)
-        except Exception:
-            logger.debug(
-                "[GitHub deploy] error reading render.yaml from %s/%s@%s",
-                owner, repo_name, branch, exc_info=True,
-            )
-            continue
-        if not result or not result.get("content"):
-            continue
-        match = _RENDER_BACKEND_NAME_RE.search(result["content"])
+    try:
+        default_branch = await github.get_default_branch(owner, repo_name)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            return None
+        raise
+    for branch in dict.fromkeys((default_branch, "main", "master")):
+        result = await github.get_file_content(owner, repo_name, "render.yaml", branch=branch)
+        match = name_re.search((result or {}).get("content") or "")
         if match:
-            suffix = match.group(1)
-            logger.info(
-                "[GitHub deploy] reusing existing service suffix %s from %s/%s@%s",
-                suffix, owner, repo_name, branch,
-            )
-            return suffix
+            logger.info("[GitHub deploy] reusing existing service suffix %s from %s/%s@%s",
+                        match.group(1), owner, repo_name, branch)
+            return match.group(1)
     return None
 
 
-async def _read_existing_chatbot_service_suffix(github, owner: str, repo_name: str) -> Optional[str]:
-    """Return the suffix used by the repo's current chatbot service in render.yaml, if any."""
-    for branch in ("main", "master"):
-        try:
-            result = await github.get_file_content(owner, repo_name, "render.yaml", branch=branch)
-        except Exception:
-            logger.debug(
-                "[GitHub deploy] error reading render.yaml from %s/%s@%s",
-                owner,
-                repo_name,
-                branch,
-                exc_info=True,
-            )
-            continue
-        if not result or not result.get("content"):
-            continue
-        match = _RENDER_CHATBOT_NAME_RE.search(result["content"])
-        if match:
-            suffix = match.group(1)
-            logger.info(
-                "[GitHub deploy] reusing existing chatbot suffix %s from %s/%s@%s",
-                suffix,
-                owner,
-                repo_name,
-                branch,
-            )
-            return suffix
-    return None
+# ``frontend/.env``, read by ``npm run dev``. It sets no address: the app finds its backend and agents on the host
+# it was opened on, and a ``localhost`` here would send a phone to itself. Still written, because a push to a repo
+# keeps the files it does not replace, and an earlier deploy put localhost addresses in this one.
+_LOCAL_ENV = """# Local development needs no address here. The app calls port 8000 of the host it was opened on, and each
+# chat its agent's port there, from docker-compose.yml. To use another backend with `npm run dev`:
+# VITE_API_URL=https://api.example.com
+"""
 
 
 def _add_deployment_configs(
@@ -1045,6 +940,7 @@ def _add_deployment_configs(
     agent_models: list | None = None,
     agent_configs: dict | None = None,
     service_suffix: str | None = None,
+    agent_settings: Dict[str, List[str]] | None = None,
 ):
     """
     Add Render deployment configuration (only free platform for full-stack auto-deploy).
@@ -1058,6 +954,8 @@ def _add_deployment_configs(
         agent_configs: Mapping of ``agent.name`` -> config dict. Used to pick the
             intent-recognition technology per agent.
         service_suffix: Optional override for the 6-char unique suffix in service names.
+        agent_settings: Mapping of ``agent.name`` -> the environment variables its ``config.yaml``
+            takes keys from; Render asks for each.
     """
     agent_models = list(agent_models or [])
     agent_configs = dict(agent_configs or {})
@@ -1109,21 +1007,7 @@ def _add_deployment_configs(
         cfg = agent_configs.get(agent.name) or {}
         ic_tech = cfg.get("intentRecognitionTechnology") if isinstance(cfg, dict) else None
 
-        if _agent_needs_torch(directory, os.path.join("agents", slug, agent_script), ic_tech):
-            # Classical IC needs PyTorch CPU + scikit-learn, plus [llms] for unconditional imports in generated code
-            # Single pip call with --extra-index-url so PyTorch CPU resolves from the wheel index while the rest comes from PyPI.
-            # BAFGenerator does NOT emit a requirements.txt, so everything has to be pinned inline here.
-            build_cmd = (
-                f"pip install torch==2.6.0+cpu scikit-learn==1.6.1 besser-agentic-framework[llms]=={BAF_VERSION} "
-                "--extra-index-url https://download.pytorch.org/whl/cpu "
-                '&& python -c "import nltk; nltk.download(\'punkt\', quiet=True); nltk.download(\'punkt_tab\', quiet=True)"'
-            )
-        else:
-            # LLM-based IC (default)
-            build_cmd = (
-                f"pip install besser-agentic-framework[llms]=={BAF_VERSION} "
-                '&& python -c "import nltk; nltk.download(\'punkt\', quiet=True); nltk.download(\'punkt_tab\', quiet=True)"'
-            )
+        build_cmd = agent_build_command(directory, os.path.join("agents", slug, agent_script), ic_tech)
 
         # Patch config.yaml + agent script at container start.
         # - Bind websocket to 0.0.0.0:$PORT so Render's port scanner sees it
@@ -1131,9 +1015,10 @@ def _add_deployment_configs(
         # - Inject OPENAI_API_KEY into config.yaml only when present (classical IC path has no env var)
         # - Flip use_ui=True → use_ui=False in the agent script so the embedded Streamlit thread doesn't spin up
         #   (unreachable on free tier since only $PORT is exposed, and it wastes RAM on the 512 MB instance).
+        settings = (agent_settings or {}).get(agent.name, [])
         yaml_patch = (
             "import yaml, os, re, pathlib; "
-            "c = yaml.safe_load(open('config.yaml')); "
+            f"{load_config_code(directory, os.path.join('agents', slug, 'config.yaml'), settings)}"
             "c['platforms']['websocket']['host'] = '0.0.0.0'; "
             "c['platforms']['websocket']['port'] = int(os.environ['PORT']); "
             "c['db']['monitoring']['enabled'] = False; "
@@ -1144,11 +1029,8 @@ def _add_deployment_configs(
             "p.write_text(re.sub(r'use_ui=True', 'use_ui=False', p.read_text()))"
         )
         start_cmd = f'cd agents/{slug} && python -c "{yaml_patch}" && python -u "{agent_script}"'
-        extra_env_vars = (
-            ""
-            if ic_tech == "classical"
-            else f"\n      - key: {OPENAI_API_KEY_ENV}\n        sync: false"
-        )
+        asked = dict.fromkeys([*([] if ic_tech == "classical" else [OPENAI_API_KEY_ENV]), *settings])
+        extra_env_vars = "".join(f"\n      - key: {name}\n        sync: false" for name in asked)
 
         render_config += f"""
   # Agent Service: {agent.name} (Free tier - WebSocket-based AI agent)
@@ -1173,10 +1055,8 @@ def _add_deployment_configs(
     # before lookup, so one canonical key per agent is enough.
     # ``VITE_AGENT_URL`` stays as a back-compat pointer at the first agent.
     prod_agent_urls: dict[str, str] = {}
-    local_agent_urls: dict[str, str] = {}
-    for i, (agent, svc_name) in enumerate(zip(agent_models, agent_service_names)):
+    for agent, svc_name in zip(agent_models, agent_service_names):
         prod_agent_urls[agent.name] = f"wss://{svc_name}.onrender.com"
-        local_agent_urls[agent.name] = f"ws://localhost:{8765 + i}"
 
     env_production = f"""# Production environment variables
 # Backend API URL - Update this with your deployed backend URL
@@ -1192,28 +1072,13 @@ VITE_AGENT_URL={prod_agent_urls[first_agent]}
 VITE_AGENT_URLS='{json.dumps(prod_agent_urls)}'
 """
 
-    env_production += """
-# For local development, use: http://localhost:8000 (backend) and ws://localhost:8765+ (agents)
-"""
-
     env_prod_path = os.path.join(directory, "frontend", ".env.production")
     with open(env_prod_path, "w") as f:
         f.write(env_production)
 
-    # Create .env for local development
-    env_local = """# Local development environment variables
-VITE_API_URL=http://localhost:8000
-"""
-
-    if has_agent:
-        first_agent = agent_models[0].name
-        env_local += f"""VITE_AGENT_URL={local_agent_urls[first_agent]}
-VITE_AGENT_URLS='{json.dumps(local_agent_urls)}'
-"""
-
     env_local_path = os.path.join(directory, "frontend", ".env")
     with open(env_local_path, "w") as f:
-        f.write(env_local)
+        f.write(_LOCAL_ENV)
 
 
 # ============================================================================
@@ -2207,8 +2072,8 @@ async def go_live(
     The files are written for the repo's real layout (see
     ``render_blueprint.detect_layout``), so what goes live is exactly the code
     in the repo. Once the repo is connected to Render, every code save
-    redeploys; saves that only change the model do not. Answers 422 with the
-    reason when the repo holds no app BESSER can deploy.
+    redeploys; saves that only change the model do not. Answers 422 with a
+    ``code`` and a ``message`` when the repo holds no app BESSER can deploy.
     """
     if not settings.deploy_from_repo:
         raise HTTPException(status_code=404, detail="go_live_disabled")
@@ -2227,11 +2092,13 @@ async def go_live(
                 )
             try:
                 layout = render_blueprint.detect_layout(checkout)
+                files, names = render_blueprint.deploy_files(
+                    layout, request.repo, render_blueprint.existing_suffix(current)
+                )
             except render_blueprint.LayoutRefused as refused:
-                raise HTTPException(status_code=422, detail=str(refused)) from refused
-            files, names = render_blueprint.deploy_files(
-                layout, request.repo, render_blueprint.existing_suffix(current)
-            )
+                raise HTTPException(
+                    status_code=422, detail={"code": refused.reason, "message": str(refused)},
+                ) from refused
             unchanged = all(
                 _read_text(os.path.join(checkout, *path.split("/"))) == content
                 for path, content in files.items()

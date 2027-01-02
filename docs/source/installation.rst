@@ -63,7 +63,8 @@ Optional dependencies
 .. code-block:: console
 
    # OpenAI and Anthropic clients, tiktoken, Pygments and pygit2 (the merge of a
-   # model change into edited generated files), for the Spec-Driven Agent
+   # model change into edited generated files), for the Spec-Driven Agent;
+   # deep-translator, for an agent whose configuration names a language
    python -m pip install "besser[agents]"
 
    # Neural-network dependencies
@@ -78,11 +79,20 @@ Optional dependencies
    # pygit2, for generator.regenerate() (a model change that keeps your edits)
    python -m pip install "besser[regen]"
 
+   # Alembic, for `besser migrate` (a model change that keeps the rows of a database)
+   python -m pip install "besser[migrate]"
+
+   # The MCP SDK, for `besser mcp` (the command-line tools served to an AI agent)
+   python -m pip install "besser[mcp]"
+
    # Django, for the Django generator
    python -m pip install "besser[django]"
 
    # The Docker SDK, for the DockerHub build and push of BackendGenerator
    python -m pip install "besser[docker]"
+
+   # The GitHub client, for `besser push`
+   python -m pip install "besser[github]"
 
    # PostgreSQL, MySQL, Oracle and SQL Server drivers, to run generated apps
    # against those databases from the same environment
@@ -91,7 +101,8 @@ Optional dependencies
    # pytest, to run the test suite of a source checkout
    python -m pip install -e ".[dev]"
 
-Extras combine: ``pip install "besser[agents,django]"``.
+Extras combine: ``pip install "besser[agents,django]"``. ``besser[all]`` installs every extra but
+``dev``, the neural-network packages included.
 
 .. versionchanged:: 8.7.0
    pytest, Django, docker, bocl, tiktoken, uvicorn, python-multipart and the

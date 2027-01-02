@@ -15,7 +15,7 @@ import pytest
 
 from besser.BUML.metamodel.gui import GUIModel, Module, Screen
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, BooleanType, Class, DomainModel, Enumeration, EnumerationLiteral, Method,
+    BinaryAssociation, BooleanType, Class, DateType, DomainModel, Enumeration, EnumerationLiteral, Method,
     MethodImplementationType, Multiplicity, Parameter, Property, StringType,
 )
 from besser.generators.backend.api_contract import build_api_contract
@@ -25,6 +25,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
     process_class_diagram,
     process_gui_diagram,
 )
+from tests.generators.backend.generated_app import booted
 
 TESTS = pathlib.Path(__file__).parents[2]
 LIBRARY_CLASS = TESTS / "generators" / "fixtures" / "library_template_class_diagram.json"
@@ -200,12 +201,41 @@ def test_a_guessed_shape_fails_to_type_check(typecheck, snippet, errors):
     assert code != 0 and any(error in output for error in errors), output
 
 
+def _member_model():
+    status = Enumeration(name="Status", literals={EnumerationLiteral(name="ACTIVE"), EnumerationLiteral(name="LEFT")})
+    member = Class(name="Member", attributes={
+        Property(name="name", type=StringType), Property(name="status", type=status),
+        Property(name="since", type=DateType), Property(name="from", type=DateType),
+        Property(name="limit", type=StringType), Property(name="detailed", type=BooleanType)})
+    return DomainModel(name="Club", types={status, member})
+
+
+def test_a_page_takes_the_filters_and_the_order_of_the_contract(typecheck):
+    code, output = typecheck("""import { memberApi } from "./client";
+import type { MemberPageQuery } from "./types";
+export async function demo(): Promise<number> {
+  const query: MemberPageQuery = { limit: 25, status: "LEFT", sort: "-since", since_from: "2026-01-01" };
+  const pages = [await memberApi.page(), await memberApi.page({ skip: 1, limit: 2 }), await memberApi.page(query)];
+  return pages.reduce((sum, page) => sum + page.total + page.data[0].name.length, 0);
+}
+""", model=_member_model())
+    assert code == 0, output
+
+
+@pytest.mark.parametrize("query", ['{ status: "GONE" }', '{ nosuch: "x" }', "{ detailed: true }"])
+def test_a_page_query_the_contract_does_not_have_fails_to_type_check(typecheck, query):
+    code, output = typecheck(f'import {{ memberApi }} from "./client";\nexport const f = () => memberApi.page({query});',
+                             model=_member_model())
+    assert code != 0 and "snippet.ts" in output, output
+
+
 def _colliding_model():
     """Classes named like the client's fixed exports and like another class's derived types."""
     def plain(name):
         return Class(name=name, attributes={Property(name="label", type=StringType)})
     classes = {name: plain(name) for name in (
-        "System", "ApiPage", "ApiMethodResult", "ApiError", "Task", "TaskCreate", "TaskDetailed", "TaskSearch")}
+        "System", "ApiPage", "ApiMethodResult", "ApiError", "Task", "TaskCreate", "TaskDetailed", "TaskSearch",
+        "TaskPageQuery")}
     owns = BinaryAssociation(name="task_items", ends={
         Property(name="task", type=classes["Task"], multiplicity=Multiplicity(0, 1)),
         Property(name="items", type=classes["ApiPage"], multiplicity=Multiplicity(0, "*"))})
@@ -228,9 +258,36 @@ export async function demo(): Promise<string> {
     assert code == 0, output
 
 
+def _key_model(key):
+    record = Class("Slot", attributes={Property("key", key, is_id=True), Property("label", StringType)})
+    return DomainModel(name="Keys", types={record} | ({key} if isinstance(key, Enumeration) else set()))
+
+
+COLOR_KEY = Enumeration("Color", {EnumerationLiteral("RED"), EnumerationLiteral("BLUE")})
+
+
+def test_an_enumeration_key_is_imported_from_the_types(tmp_path):
+    """The key was typed ``number`` as the backend took any key it did not know for an ``int``."""
+    client = _read(_generate(tmp_path, _key_model(COLOR_KEY)) / "api" / "generated" / "client.ts")
+    assert "(slot_id: T.Color)" in client
+    assert "ids: T.Color[]" in client
+
+
+@pytest.mark.parametrize("key, value", [(COLOR_KEY, '"RED"'), (BooleanType, "true"), (DateType, '"2026-01-01"')])
+def test_a_key_of_any_type_type_checks(typecheck, key, value):
+    code, output = typecheck("""import { slotApi } from "./client";
+export async function demo(): Promise<string> {
+  const slot = await slotApi.get(%s);
+  await slotApi.bulkDelete([slot.key]);
+  return slot.label;
+}
+""" % value, model=_key_model(key))
+    assert code == 0, output
+
+
 def test_derived_type_names_never_merge_with_a_class(tmp_path):
     types = _read(_generate(tmp_path, _colliding_model()) / "api" / "generated" / "types.ts")
-    for name in ("TaskCreate", "TaskDetailed", "TaskSearch", "ApiPage"):
+    for name in ("TaskCreate", "TaskDetailed", "TaskSearch", "TaskPageQuery", "ApiPage"):
         assert types.count(f"export interface {name} ") == 1, name
     assert "export interface TaskCreate2 {" in types
 
@@ -278,11 +335,37 @@ export default axios;
 """
 
 
+def _install_axios_stub(folder):
+    axios = folder / "node_modules" / "axios"
+    axios.mkdir(parents=True)
+    (axios / "package.json").write_text('{"name": "axios", "type": "module", "main": "index.js"}', encoding="utf-8")
+    (axios / "index.js").write_text(AXIOS_STUB, encoding="utf-8")
+
+
+def test_a_page_sends_every_parameter_but_detailed(tmp_path, run_ts):
+    """page() sent ``skip`` and ``limit`` only, so a filtered page answered every record. With ``detailed`` an item is
+    not the record its type says."""
+    client = _read(_generate(tmp_path / "app", _member_model()) / "api" / "generated" / "client.ts")
+    (tmp_path / "client.ts").write_text(_runnable(client), encoding="utf-8")
+    _install_axios_stub(tmp_path)
+    sent = run_ts("""
+const { memberApi } = await import("./client.ts");
+const { sent } = await import("axios");
+await memberApi.page();
+await memberApi.page({ skip: 1, limit: 2 });
+await memberApi.page({ limit: 25, status: "LEFT", sort: "-since,name", since_from: "2026-01-01", from: "2026-01-02",
+                       name: "a b", detailed: true } as any);
+console.log(JSON.stringify(sent.map((r: any) => r.url.split("/member/paginated/")[1])));
+""", name="run.mts")
+    assert sent[:2] == ["", "?skip=1&limit=2"]
+    assert sorted(sent[2][1:].split("&")) == ["from=2026-01-02", "limit=25", "name=a%20b", "since_from=2026-01-01",
+                                              "sort=-since%2Cname", "status=LEFT"]
+
+
 @pytest.fixture
 def client_harness(build_app, tmp_path):
     """The generated client.ts and bindingData.ts, runnable by Node.js against the axios stub,
-    for an app with a Book and a class named like the `/api` base path; plus FormBlock's
-    error message function. Returns the ``run_ts`` path prefix."""
+    for an app with a Book and a class named like the `/api` base path; plus errorText.ts. Returns the ``run_ts`` path prefix."""
     app = build_app({"Book": [("title", "str")], "Api": [("label", "str")]}, {"Home": []})
     harness = tmp_path / "h"
     (harness / "api").mkdir(parents=True)
@@ -291,14 +374,10 @@ def client_harness(build_app, tmp_path):
         _runnable(app.file("components", "runtime", "bindingData.ts")).replace("../../api/generated/client",
                                                                              "./api/client"),
         encoding="utf-8")
-    form = app.file("components", "runtime", "FormBlock.tsx")
-    error_text = form[form.index("const errorText"):form.index("\n};\n", form.index("const errorText")) + 4]
-    (harness / "formErrors.ts").write_text('import { ApiError } from "./api/client.ts";\nexport '
-                                           + error_text, encoding="utf-8")
-    axios = tmp_path / "node_modules" / "axios"
-    axios.mkdir(parents=True)
-    (axios / "package.json").write_text('{"name": "axios", "type": "module", "main": "index.js"}', encoding="utf-8")
-    (axios / "index.js").write_text(AXIOS_STUB, encoding="utf-8")
+    for module in ("humanize", "errorText"):
+        (harness / f"{module}.ts").write_text(
+            _runnable(app.file("components", "runtime", f"{module}.ts")), encoding="utf-8")
+    _install_axios_stub(tmp_path)
     return app
 
 
@@ -354,17 +433,22 @@ console.log(JSON.stringify(sent.map((r: any) => [r.method, r.headers.Authorizati
                     ["GET", "Bearer t", "acme", None]]
 
 
-def test_failures_become_one_api_error_and_the_form_messages_stay(client_harness, run_ts):
-    """Each error body the backend sends becomes an ApiError; FormBlock shows what it showed when
-    it called axios itself."""
+def test_failures_become_one_api_error_with_a_sentence_for_the_user(client_harness, run_ts):
+    """Each error body the backend sends becomes an ApiError; the app shows a sentence for each."""
     shown = run_ts("""
 const { answer } = await import("axios");
 const { apiRequest, ApiError } = await import("./h/api/client.ts");
-const { errorText } = await import("./h/formErrors.ts");
+const { errorText } = await import("./h/errorText.ts");
 const failures: Record<string, any> = {
   invalid: { status: 422, data: { detail: [{ loc: ["body", "title"], msg: "Field required", type: "missing" }] } },
   missing: { status: 404, data: { error: "Book not found", message: "Book not found", detail: "Book not found" } },
   crashed: { status: 500, data: "Internal Server Error" },
+  named: { status: 422, data: { detail: [{ loc: ["body"], type: "value_error",
+    msg: "Value error, Constraint 'endAfterStart' violated: self.endsAt > self.startsAt" }] } },
+  described: { status: 422, data: { detail: [{ loc: ["body"], type: "value_error",
+    msg: "Value error, The end must be after the start." }] } },
+  committed: { status: 422, data: { detail: "Room 1 breaks the rule no_overlap: context Room inv no_overlap: self.x" } },
+  explained: { status: 422, data: { detail: "Room 1 breaks the rule no_overlap: Two bookings overlap" } },
 };
 const out: Record<string, any> = {};
 for (const [name, response] of Object.entries(failures)) {
@@ -379,10 +463,17 @@ out.network = errorText(new TypeError("Failed to fetch"));
 console.log(JSON.stringify(out));
 """, name="run.mts")
     assert shown == {
-        "invalid": [True, 422, "title: Field required", {"title": "Field required"}, "title: Field required"],
-        "missing": [True, 404, "Book not found", {}, "Book not found"],
-        "crashed": [True, 500, "Internal Server Error", {}, "Could not save. Please check your input."],
-        "network": "Network error. Please try again.",
+        "invalid": [True, 422, "title: Field required", {"title": "Field required"}, "Title: please fill this in."],
+        "missing": [True, 404, "Book not found", {}, "This book does not exist any more."],
+        "crashed": [True, 500, "Internal Server Error", {},
+                    "Something went wrong on the server. Please try again in a moment."],
+        "named": [True, 422, "This is not allowed: end after start", {"body": "This is not allowed: end after start"},
+                  'This is not allowed: "End after start".'],
+        "described": [True, 422, "The end must be after the start.", {"body": "The end must be after the start."},
+                      "The end must be after the start."],
+        "committed": [True, 422, "This is not allowed: no overlap", {}, 'This is not allowed: "No overlap".'],
+        "explained": [True, 422, "Two bookings overlap", {}, "Two bookings overlap."],
+        "network": "The server cannot be reached. Check your connection and try again.",
     }
 
 
@@ -410,3 +501,33 @@ def test_the_update_comments_say_what_put_changes(tmp_path):
             "holds,\n      keeps any other relation left out,\n      never changes `passwordHash`. */") in client
     assert ("/** PUT /note/{note_id}/: replaces every attribute and each to-one relation whose key the record holds,\n"
             "      keeps any other relation left out. */") in client
+
+
+@pytest.mark.parametrize("uniform_responses", [False, True])
+def test_a_record_just_created_has_its_id_whatever_the_api_answers(tmp_path, run_ts, uniform_responses):
+    """With ``uniform_responses`` the API answers ``{"book": ...}``: the client returned that as the Book, without an id."""
+    model = DomainModel(name="Shop", types={Class(name="Book", attributes={Property(name="title", type=StringType)})})
+    screen = Screen(name="Home", description="", view_elements=set(), is_main_page=True)
+    gui = GUIModel(name="GUI", package="app", versionCode="1", versionName="1.0", description="",
+                   modules={Module(name="Main", screens={screen})})
+    WebAppGenerator(model, gui, output_dir=str(tmp_path / "app"), uniform_responses=uniform_responses, tests=True).generate()
+    with booted(tmp_path / "app" / "backend") as (client, _samples):
+        answers = [client.post("/book/", json={"title": "Dune"}).json(), client.put("/book/1/", json={"title": "Emma"}).json()]
+    assert ("book" in answers[0]) == uniform_responses
+
+    generated = tmp_path / "app" / "frontend" / "src" / "api" / "generated"
+    (tmp_path / "client.ts").write_text(_runnable(_read(generated / "client.ts")), encoding="utf-8")
+    _install_axios_stub(tmp_path)
+    records = run_ts(f"""
+const {{ bookApi }} = await import("./client.ts");
+const {{ answer }} = await import("axios");
+const [created, updated] = {json.dumps(answers)};
+answer({{ status: 200, data: created }});
+const one = await bookApi.create({{ title: "Dune" }} as any);
+answer({{ status: 200, data: updated }});
+console.log(JSON.stringify([one, await bookApi.update(1, {{ title: "Emma" }} as any)]));
+""", name="run.mts")
+    assert records == [{"id": 1, "title": "Dune"}, {"id": 1, "title": "Emma"}]
+
+    line = next(line for line in _read(tmp_path / "app" / "backend" / "API.md").splitlines() if "POST /book/`" in line)
+    assert ('{"book": Book}' in line) == uniform_responses, line

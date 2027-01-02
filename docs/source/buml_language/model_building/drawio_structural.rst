@@ -61,35 +61,39 @@ You should get output like this:
     Book
     Author
 
-Supported Class Notations
--------------------------
+What is read
+------------
 
-The Draw.io parser supports several UML class notations:
+* **Classes** drawn with the shapes of the UML library: the ones with a row per member, and the ones with the whole class in
+  one text. A plain rectangle with a name is a class too.
+* **Attributes and methods**, written as ``+ name: type`` and ``+ name(parameter: type): type``. They mean the same as in
+  PlantUML, see :doc:`plantuml_structural`. A type that is not in the drawing is read as text.
+* **Enumerations**, a class with ``<<enumeration>>`` above its name, **interfaces**, and **abstract classes**, whose name is
+  in italics or has ``{abstract}`` beside or below it. Interfaces become abstract classes.
+* **Associations**: a line between two classes, with any arrow or none. A filled diamond is a composition, whichever side it
+  is on. Text near an end gives its multiplicity (``0..*``, ``1``, ``N``), its name (``books``) or both (``books [0..*]``).
+  Text in the middle, and text that starts with a capital, is the name of the association; an ``N`` or ``M`` alone near an end is
+  "many". Crow's foot ends are read as
+  multiplicities.
+* **Generalizations**, an empty arrow head, also with a dashed line.
+* **Association classes**, a line from a class to the line between two others.
 
-1. Swimlane style (recommended)
-    - Uses Draw.io's built-in swimlane shape
-    - Supports attributes and methods
-    - Clear visual separation of class sections
+All pages of a file are read, compressed or not. What is not in the model is a Python warning (``UserWarning``): notes, texts,
+frames, dependencies, and lines that do not touch a class at both ends. ``read_drawio`` takes the text of a file and returns
+the model with the list of these messages:
 
-2. HTML style with verticalAlign
-    - Uses Draw.io's rectangle with HTML formatting
-    - Supports attributes and methods
-    - Sections separated by horizontal lines
+.. code-block:: python
 
-.. warning::
+    from besser.BUML.notations.structuralDrawIO import read_drawio
 
-    - All associations must have unique names
-    - Class names must be unique
-    - Attributes and methods should follow UML notation (e.g., "+ name: String")
-    - Supported multiplicity formats: "1", "*", "0..1", "1..*", etc.
-    - To add multiplicities and association/end names, click on the association end and create labels
-    - Association names should start with an uppercase letter (e.g., "HasBooks")
-    - Association end names should start with a lowercase letter (e.g., "books", "author")
+    with open("library.drawio", encoding="utf-8") as drawing:
+        model, left_out = read_drawio(drawing.read())
 
 B-UML model source code
 -------------------------
 
-When you run this Draw.io to B-UML transformation, the file ``buml/buml_model.py`` will be created with the python code of your B-UML model definition. 
+With ``buml_file_path``, the transformation also writes a file with the Python code of your B-UML model definition. Without it,
+no file is written.
 You could directly reuse this code to make quick modifications to your model. For example, you could add more classes, properties, or update the name 
 of the ends of an association.
 

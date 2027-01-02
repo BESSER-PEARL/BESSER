@@ -21,14 +21,14 @@ from besser.BUML.metamodel.uml_deployment import (
 )
 from besser.generators import GeneratorInterface
 from besser.generators.agents.baf_generator import BAFGenerator
-from besser.generators.docker_compose.agent_dependencies import baf_dependency_extras
+from besser.generators.agents.agent_dependencies import baf_dependency_extras
 from besser.generators.docker_compose.runtime_config import (
     CONTAINER_BIND_HOST,
     human_listener_ports,
     resolve_runtime_yaml,
 )
 # Tested tally engine; its source is baked into governed agents.
-from besser.generators.agents.baf_version import BAF_VERSION
+from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
 from besser.generators.agents import governance_engine as _gov_engine
 from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import trace_source, traced_environment
@@ -37,6 +37,17 @@ logger = logging.getLogger(__name__)
 
 # BESSER Agentic Framework release the BAF generator's templates target (see
 # besser.generators.agents.baf_version). Baked agent images install it.
+
+
+# Stereotypes of what an artifact uses but does not run itself: an LLM API, a vector DB, a RAG store.
+_CAPABILITY_STEREOTYPES = frozenset({'llm', 'db', 'rag', 'tool', 'skill'})
+
+
+def _is_service(artifact: Artifact) -> bool:
+    """Whether the compose file runs ``artifact``: not a ``DeploymentComponent`` (the manifested Component
+    shown on the diagram), and not a capability, which is hosted elsewhere."""
+    return (not isinstance(artifact, DeploymentComponent)
+            and not _CAPABILITY_STEREOTYPES.intersection(artifact.stereotypes))
 
 
 def _safe_service_name(name: str) -> str:
@@ -788,7 +799,8 @@ class DockerComposeGenerator(GeneratorInterface):
             with open(os.path.join(ctx_dir, agent_script), encoding="utf-8") as f:
                 dependency_extras = baf_dependency_extras(f.read())
             self._write_traced(f"{svc_name}/Dockerfile", dockerfile_tpl.render(
-                agent_script=agent_script, dependency_extras=dependency_extras, baf_version=BAF_VERSION),
+                agent_script=agent_script, dependency_extras=dependency_extras, baf_version=BAF_VERSION,
+                pyarrow_requirement=PYARROW_REQUIREMENT),
                 trace_source(art, "Dockerfile.j2#dockerfile"))
             logger.info("[docker_compose] baked build context: %s", ctx_dir)
 
@@ -879,8 +891,10 @@ class DockerComposeGenerator(GeneratorInterface):
                 src_key = id(rel.source)
                 if src_key not in art_replicas:
                     mult = rel.multiplicity
-                    if mult.max > 1:
-                        art_replicas[src_key] = mult.max
+                    # "*" sets no upper bound: run as many as the model asks for at least.
+                    replicas = mult.min if mult.max == UNLIMITED_MAX_MULTIPLICITY else mult.max
+                    if replicas > 1:
+                        art_replicas[src_key] = replicas
 
         # ----- Pass 4a: DeploymentDependency → depends_on -------------------
         # source depends_on target (source must start after target is running).
@@ -888,11 +902,10 @@ class DockerComposeGenerator(GeneratorInterface):
         for rel in all_rels:
             if isinstance(rel, DeploymentDependency):
                 if isinstance(rel.source, Artifact) and isinstance(rel.target, Artifact):
-                    # A DeploymentComponent is not rendered as a service, so a dependency
-                    # on it (the Artifact -> Component manifest arrow) would point at a
-                    # non-existent service -- and, sharing the artifact's name, degenerate
-                    # into a self-reference. Skip it, and skip self-dependencies.
-                    if isinstance(rel.target, DeploymentComponent):
+                    # Compose refuses a depends_on that names no service. A DeploymentComponent
+                    # (the Artifact -> Component manifest arrow) may also share the artifact's
+                    # name and become a self-reference; those are skipped too.
+                    if not _is_service(rel.target):
                         continue
                     svc_target = _safe_service_name(rel.target.name)
                     if svc_target == _safe_service_name(rel.source.name):
@@ -920,23 +933,12 @@ class DockerComposeGenerator(GeneratorInterface):
                         _add_net(id(art), link)
 
         # ----- Build service dicts -------------------------------------------
-        # Capability/resource stereotype tokens — these artifacts represent
-        # externally hosted services (LLM API, vector DB, RAG store), not
-        # deployable containers.
-        _CAP_TOKENS = frozenset(['llm', 'db', 'rag', 'tool', 'skill'])
         _entry = entry_services or set()
 
         services = []
         service_owner: dict = {}
         for art in all_artifacts:
-            # A DeploymentComponent is the manifested Component shown on the
-            # diagram, not a deployable unit.
-            if isinstance(art, DeploymentComponent):
-                continue
-
-            # Capability/resource artifacts are hosted externally, not built
-            # as Docker images.
-            if any(t in _CAP_TOKENS for t in art.stereotypes):
+            if not _is_service(art):
                 continue
 
             svc_name = _safe_service_name(art.name)

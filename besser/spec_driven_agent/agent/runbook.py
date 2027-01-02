@@ -85,7 +85,7 @@ def runbook_enabled() -> bool:
     return AgentSettings().llm_shell_runbook
 
 
-def _find_backend(output_dir: str) -> str | None:
+def find_backend(output_dir: str) -> str | None:
     """Workspace-relative path of the generated FastAPI service, if present.
 
     Same signature as ``constructibility._fastapi_backends``: ``main_api.py``
@@ -196,7 +196,7 @@ def backend_files(output_dir: str) -> dict[str, list[int]] | None:
     lists them (no dot-folder, no virtualenv, no run record); empty without a backend below
     the root, None past ``_MAX_COMMAND_LISTING`` files."""
     root = os.path.realpath(output_dir)
-    backend = _find_backend(root)
+    backend = find_backend(root)
     if backend in (None, "."):
         return {}
     found: dict[str, list[int]] = {}
@@ -387,7 +387,7 @@ def app_runtime_files(output_dir: str, keep: Iterable[str],
     files = {**files, **(command_files or {})}
     if not files:
         return [], [], note
-    backend = _find_backend(root)
+    backend = find_backend(root)
     if files and backend is None:
         files, note = {}, "no backend folder was found, so the record of files the app wrote was not used"
     elif files and backend == ".":
@@ -804,7 +804,7 @@ def runbook_section(output_dir: str) -> str:
     """
     if not runbook_enabled():
         return ""
-    backend = _find_backend(output_dir)
+    backend = find_backend(output_dir)
     if backend is None:
         return ""
     if not install_probe(output_dir):
@@ -1480,7 +1480,8 @@ def cmd_req(argv):
               "Run `routes %s` and correct the PAYLOAD - do not weaken the schema."
               % path.strip("/").split("/")[0])
     elif status == 404:
-        print("NEXT: that path does not exist. Run `routes` and use a real one.")
+        print("NEXT: the path, or a record named by an id in the path or the body, does not exist. "
+              "The body above says which; `routes` lists the paths.")
     elif status in (401, 403):
         if headers:
             print("NEXT: the credential was refused. Log in again through the app's own "

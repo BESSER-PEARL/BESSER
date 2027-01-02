@@ -9,12 +9,13 @@ import asyncio
 import io
 import json
 import os
+import re
 import zipfile
 
 import pytest
 
 from besser.BUML.metamodel.gui import GUIModel, Module, Screen, Text
-from besser.BUML.metamodel.gui.dashboard import AgentComponent
+from besser.BUML.metamodel.gui.dashboard import AgentComponent, Table
 from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
 from besser.generators.web_app import WebAppGenerator
 from besser.utilities.provenance import get_besser_version
@@ -55,6 +56,23 @@ def test_the_app_has_a_readme_that_tells_how_to_run_it(tmp_path):
     assert "uvicorn.run(app" in _read(out, "backend", "main_api.py")
     assert '"dev": "vite"' in _read(out, "frontend", "package.json")
     assert "agents/" not in readme
+
+
+def test_the_backend_is_installed_in_a_virtual_environment(tmp_path):
+    """The Python of Homebrew refuses to install packages outside one ("externally-managed-environment")."""
+    out = _generate(tmp_path)
+    steps = _read(out, "README.md").split("## Run it without Docker\n")[1]
+
+    assert steps.split("```bash\n")[1].split("```")[0].splitlines() == [
+        "cd backend", "python3 -m venv .venv", "source .venv/bin/activate", "pip install -r requirements.txt",
+        "python main_api.py"]
+    # Without activating: PowerShell runs no activation script unless its execution policy was changed.
+    assert steps.split("```bat\n")[1].split("```")[0].splitlines() == [
+        "cd backend", "py -m venv .venv", r".venv\Scripts\python -m pip install -r requirements.txt",
+        r".venv\Scripts\python main_api.py"]
+    # It goes neither into the user's repository nor into the image.
+    assert ".venv/" in _read(out, ".gitignore").splitlines()
+    assert "**/.venv" in _read(out, "backend", ".dockerignore").splitlines()
 
 
 def test_the_api_is_titled_after_the_app(tmp_path):
@@ -153,9 +171,32 @@ def test_the_agent_widget_ships_only_with_an_agent_component(tmp_path):
     with_agent = _generate(tmp_path / "agent", chat)
 
     assert os.path.exists(with_agent / widget) and os.path.exists(with_agent / image)
-    assert "VITE_AGENT_URL=ws://localhost:8765" in _read(with_agent, "frontend", "README.md")
+    assert "VITE_AGENT_URL=wss://agent.example.com" in _read(with_agent, "frontend", "README.md")
     assert 'import { AgentComponent } from "../components/AgentComponent";' in _read(
         with_agent, "frontend", "src", "pages", "Home.tsx")
+
+
+def _unresolved_imports(src):
+    """``file: import`` for each relative import of the shipped sources that names no shipped file."""
+    unresolved = []
+    for path in sorted(src.rglob("*.ts*")):
+        for target in re.findall(r"""^(?:import|export)\b[^;]*?["'](\.[^"']+)["'];""", path.read_text(encoding="utf-8"), re.M):
+            base = path.parent / target
+            if not any(candidate.is_file() for candidate in (
+                    base, *(base.with_name(base.name + suffix) for suffix in (".ts", ".tsx")), base / "index.ts")):
+                unresolved.append(f"{path.relative_to(src)}: {target}")
+    return unresolved
+
+
+@pytest.mark.parametrize("elements, has_table", [((), False), ((Table(name="books"),), True)])
+def test_every_import_of_the_shipped_sources_resolves(tmp_path, elements, has_table):
+    """An app without a table shipped TableBlock.tsx without the table component it imports: a type check
+    failed, and the Spec-Driven Agent's validation blocked untouched generator output."""
+    src = _generate(tmp_path, *elements) / "frontend" / "src"
+
+    assert _unresolved_imports(src) == []
+    assert (src / "components" / "runtime" / "TableBlock.tsx").exists() == has_table
+    assert (src / "components" / "table" / "TableComponent.tsx").exists() == has_table
 
 
 @pytest.fixture

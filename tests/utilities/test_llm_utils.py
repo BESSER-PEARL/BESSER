@@ -113,7 +113,7 @@ def test_image_to_plantuml_keeps_its_vision_payload_and_now_has_a_timeout(tmp_pa
 
     assert image_to_plantuml(_png(tmp_path), KEY) == "@startuml\nclass A\n@enduml"
     assert seen["timeout"] == DEFAULT_REQUEST_TIMEOUT                 # was: none at all
-    assert seen["json"]["max_tokens"] == 500                          # payload unchanged
+    assert seen["json"]["max_tokens"] == 8000                         # one limit, as on the command line
     assert "max_completion_tokens" not in seen["json"]
     parts = seen["json"]["messages"][0]["content"]
     assert [p["type"] for p in parts] == ["text", "image_url"]

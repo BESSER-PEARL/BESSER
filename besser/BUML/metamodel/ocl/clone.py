@@ -15,8 +15,21 @@ from besser.BUML.metamodel.ocl.ocl import (
     PropertyCallExpression, VariableExp, TypeExp, InfixOperator,
     IntegerLiteralExpression, RealLiteralExpression,
     BooleanLiteralExpression, StringLiteralExpression, DateLiteralExpression,
-    EnumLiteralExpression,
+    EnumLiteralExpression, CollectionItem, CollectionLiteralExp, CollectionRange,
 )
+
+
+def map_collection_literal(node, copy):
+    """A new ``CollectionLiteralExp`` like ``node``, with ``copy(value)`` for each of its values."""
+    new = CollectionLiteralExp(node.name, node.kind)
+    for item in node.collectionItems:
+        if isinstance(item, CollectionRange):
+            part = CollectionRange(item.name)
+            part.first, part.last = copy(item.first), copy(item.last)
+        else:
+            part = CollectionItem(item.name, copy(item.value))
+        new.add(part)
+    return new
 
 
 def clone(node):
@@ -66,6 +79,9 @@ def clone(node):
         if node.source is not None:
             new.source = clone(node.source)
         return new
+
+    if isinstance(node, CollectionLiteralExp):
+        return map_collection_literal(node, clone)
 
     if isinstance(node, VariableExp):
         return VariableExp(node.name, None)

@@ -93,6 +93,14 @@ def test_a_value_read_as_a_mapping_on_every_call_is_reported(tmp_path):
     assert "reads params['entry'] as a mapping (entry['date'])" in issue
 
 
+def test_the_record_of_an_abstract_class_is_sent_as_an_object(tmp_path):
+    """The button sends such a record with its subclass: several can have the same id."""
+    button = BUTTON.replace('"entity": "ProgressEntry"}', '"entity": "ProgressEntry", "typeField": "type"}')
+
+    assert button != BUTTON
+    assert collect_method_parameter_issues(_app(tmp_path, REFUSES_AN_ID, button=button)) == []
+
+
 def test_what_the_button_can_send_is_left_alone(tmp_path):
     # The generator's own reading of a class-typed parameter, a value that may be either,
     # and a mapping use that runs only on a branch.
@@ -127,7 +135,7 @@ def test_a_method_button_component_the_app_changed_is_not_assumed_to_send_scalar
     """An app whose MethodButton sends what it parses from a JSON field got a blocker it could not
     clear: the check assumed the generated component without reading it."""
     component = GENERATED_METHOD_BUTTON.replace(
-        "onChange={(e) => handleParamChange(param.name, e.target.value)}",
+        "onChange={(e) => handleParamChange(param.name, typed(e.target.value))}",
         "onChange={(e) => handleParamChange(param.name, JSON.parse(e.target.value))}", 1)
     assert component != GENERATED_METHOD_BUTTON
     assert collect_method_parameter_issues(_app(tmp_path, REFUSES_AN_ID, component=component)) == []

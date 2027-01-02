@@ -28,9 +28,9 @@ To transform this PlantUML model to B-UML and use the Django code generator, you
    :language: python
    :linenos:
 
-The generated code for the model layer of the Django application will be stored in the ``output/models.py`` file. 
-Additionally, the code to define the B-UML model is generated in ``buml/buml_model`` (this code can be used if you
-want to modify your model directly from the base code).
+The generated code for the model layer of the Django application will be stored in the ``dpp_project/dpp_app/models.py``
+file. To also get the code that defines the B-UML model, for example to modify it, pass a file name as ``buml_file_path``
+to ``plantuml_to_buml``.
 
 Now you can create your Django application and use the generated code. Below is the admin panel of a Django 
 web application that uses the code generated for the data layer or model layer.

@@ -1,0 +1,18 @@
+/* Several buttons beside each other wait for the same table: one hint, after the last of them and before
+   what follows the buttons. */
+.method-button-hint,
+.method-button-hint ~ :not(button),
+.method-button-hint ~ :not(button, .method-button-hint) ~ * {
+  order: 1;
+}
+
+.method-button-hint {
+  align-self: center;
+  margin-left: 8px;
+  color: var(--ds-muted, var(--bsr-muted, #64748b));
+  font-size: 13px;
+}
+
+.method-button-hint ~ .method-button-hint {
+  display: none;
+}

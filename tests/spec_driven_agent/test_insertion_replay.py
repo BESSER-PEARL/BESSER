@@ -179,3 +179,43 @@ def test_a_replayed_insertion_after_an_applied_hunk_is_refused_as_a_possible_rep
     assert result.get("status") == "possible_replay", result
     assert result["failed_hunk"] == 2
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("name, before, old, new", [
+    ("app.py", "def f(s):\n    for x in s:\n        g(x)\n        return s\n", "        return s", "    return s"),
+    ("app.py", "def f(s):\n    for x in s:\n        g(x)\n    h(s)\n", "    h(s)", "        h(s)"),
+    ("app.py", "class A:\n    x = 1\n\ndef f(self):\n    return 1\n",
+     "def f(self):\n    return 1\n", "    def f(self):\n        return 1\n"),
+    ("ci.yml", "on: push\njobs:\ntest:\n  runs-on: linux\n",
+     "test:\n  runs-on: linux\n", "  test:\n    runs-on: linux\n"),
+    ("Makefile", "all:\n    echo hi\n", "    echo hi", "\techo hi"),
+])
+def test_an_edit_that_only_moves_lines_sideways_is_applied_once(tmp_path, name, before, old, new):
+    """Such an old text always reads like its new one, so it was refused as a duplicate insertion."""
+    (tmp_path / name).write_text(before, encoding="utf-8")
+    executor = ToolExecutor(str(tmp_path), per_write_diagnostics=False)
+
+    def send(old_text, new_text):
+        return executor.execute_typed(
+            "modify_file", {"path": name, "old_text": old_text, "new_text": new_text}).payload
+
+    assert send(old, new).get("status") == "modified"
+    moved = before.replace(old, new)
+    assert (tmp_path / name).read_text(encoding="utf-8") == moved
+    # The same call again must not move the lines twice, with or without another edit in between.
+    assert send(old, new)["status"] == "already_applied"
+    first = before.split("\n")[0]
+    assert send(first, first + "  # edited").get("status") == "modified"
+    assert "error" in send(old, new)
+    assert (tmp_path / name).read_text(encoding="utf-8") == moved.replace(first, first + "  # edited", 1)
+
+
+def test_a_sideways_move_with_two_equal_targets_says_so(tmp_path):
+    (tmp_path / "ci.yml").write_text("a:\n  x: 1\nb:\n  x: 1\n", encoding="utf-8")
+    result = edit_file(tmp_path, "ci.yml", "  x: 1", "    x: 1")
+    assert "occurs 2 times" in result["error"]
+
+
+def edit_file(folder, name, old, new):
+    return ToolExecutor(str(folder), per_write_diagnostics=False).execute_typed(
+        "modify_file", {"path": name, "old_text": old, "new_text": new}).payload

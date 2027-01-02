@@ -324,20 +324,20 @@ the full picture.
 Testing and Quality Checks
 --------------------------
 
-Run the full suite before pushing, scoped to ``tests/``:
-
-.. code-block:: bash
-
-   python -m pytest tests/
-
-CI runs ``python -m pytest tests/ -n auto -q --tb=short``; ``-n auto`` is pytest-xdist (in the ``dev`` extra) with one worker per core.
-
-While iterating, target the area you are changing:
+Run the tests of the area you changed before pushing; they mirror the source tree:
 
 .. code-block:: bash
 
    python -m pytest tests/generators -k sqlalchemy
    python -m pytest tests/BUML/metamodel/structural -k library
+
+CI runs the full suite for every pull request, on several runners at once. On one machine it takes
+about an hour with four workers (``-n auto`` is pytest-xdist, in the ``dev`` extra, with one worker per core,
+or fewer when less than 2 GB of memory is free for each):
+
+.. code-block:: bash
+
+   python -m pytest tests/ -n auto --dist loadfile -q --tb=short
 
 If ``openpyxl`` is not installed, skip the module that imports it so collection
 does not fail:
@@ -380,7 +380,7 @@ Common pages to update:
 
 * ``buml_language.rst`` — metamodel additions
 * ``generators.rst`` — new deterministic generators (the toctree **and** the
-  "Choosing a Generator" table)
+  tables)
 * ``spec_driven_agent/`` — the Spec-Driven Agent: its pipeline
   (``how_it_works.rst``), tool surface (``tools.rst``), severities
   (``validation.rst``), caps and durable runs (``runs.rst``), the REST + SSE
@@ -626,7 +626,8 @@ Review and merging
 ~~~~~~~~~~~~~~~~~~
 
 * All PRs must pass automated checks. The CI workflow runs five jobs — tests
-  on Python 3.11 and 3.12, the Ruff lint above with the import-layer contracts,
+  on Python 3.12 (on 3.11 too once merged, and for PRs into ``master``), the
+  Ruff lint above with the import-layer contracts,
   the editor's OpenAPI schema check, a wheel build and install, and a docs
   build that fails on any Sphinx warning (``python docs/check_docs.py``) — plus
   CodeQL from the security workflow.

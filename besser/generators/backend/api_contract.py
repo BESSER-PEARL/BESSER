@@ -20,33 +20,52 @@ import logging
 from typing import Dict, List, Optional
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
-from besser.generators.backend.api_generator import clean_method_name, get_pk_names, method_route_code
+from besser.generators.backend.api_generator import (
+    clean_method_name, get_pk_names, is_class_level, method_route_code, sent_parameters,
+)
+from besser.generators.backend.list_queries import list_queries, list_query
 from besser.generators.backend.nn_methods import collect_nn_modules
+from besser.generators.backend.route_choice import RouteChoice
+from besser.generators.python_names import (
+    discriminator_name, python_safe_model, with_own_members_in_links, with_required_ends_navigable,
+)
 from besser.generators.structural_utils import (
+    end_key,
     get_deferred_fk_associations,
+    get_demanded_ends,
     get_foreign_keys,
     get_pk_py_types,
+    get_table_keys,
+    is_many_valued,
     is_password_field,
     is_secret_attribute,
     is_server_owned_attribute,
     is_shadowed_by_association_end,
+    is_tableless,
+    key_attribute,
+    path_parameters,
 )
 from besser.utilities.utils import sort_by_timestamp
 
 logger = logging.getLogger(__name__)
 
 #: Version of the contract's own layout; bumped when a key changes meaning.
-API_CONTRACT_VERSION = 1
+API_CONTRACT_VERSION = 2
 
-#: Environment variable the generated frontend reads the backend's address from, and its default.
+#: Environment variable the generated frontend reads the backend's address from. Without it the frontend calls
+#: this port of the host its page was opened on: a fixed ``localhost`` is the phone on a phone.
 BASE_URL_ENV = "VITE_API_URL"
-DEFAULT_BASE_URL = "http://localhost:8000"
+API_PORT = 8000
 
 ALL_HTTP_METHODS = ("GET", "POST", "PUT", "DELETE")
 
-# Attribute types the /search/ route filters on (router.py.j2, ns_search).
+# Attribute types that make a /search/ route; it and /paginated/ also filter by enumerations and dates (router.py.j2, lists).
 _SEARCH_TYPES = {"str": "str", "string": "str", "int": "int", "integer": "int", "float": "float",
                  "bool": "bool", "boolean": "bool"}
+# The most records one page of /paginated/ holds; a larger limit answers 422 (Limit in router.py.j2).
+PAGE_LIMIT = 1000
+# Parameters of /paginated/ that keep their name when an attribute has it.
+_PAGE_PARAMETERS = {"skip", "limit", "detailed", "sort"}
 # Method parameter types read as values (router_methods.py.j2); an enumeration is too, any other is a class.
 _PLAIN_PARAM_TYPES = {"str", "int", "float", "bool", "date", "datetime", "time", "timedelta", "any"}
 
@@ -71,6 +90,24 @@ def _field(name: str, type_name: str, *, many: bool = False, nullable: bool = Fa
 
 def _sorted_ends(association) -> list:
     return sorted(association.ends, key=lambda end: end.name)
+
+
+def _is_dated(attribute: Property) -> bool:
+    return attribute.type.name in ("date", "datetime") and not isinstance(attribute.type, Enumeration)
+
+
+def _filter_query(attribute: Property, cls: Class, list_search: bool) -> List[dict]:
+    """The query parameters that filter the lists of ``cls`` by ``attribute``: its value, for a date also a range,
+    with ``list_search`` for a number too. One of several values is asked for by itself, never as a range."""
+    type_name = _SEARCH_TYPES.get(attribute.type.name, attribute.type.name)
+    query = [{"name": attribute.name, "type": type_name, "default": None,
+              "match": "contains" if type_name == "str" else "equals"}]
+    if not is_many_valued(attribute) and (
+            _is_dated(attribute) or (list_search and type_name in ("int", "float"))):
+        names = {other.name for other in cls.all_attributes()}
+        query += [{"name": f"{attribute.name}_{bound}", "type": type_name, "default": None, "match": bound}
+                  for bound in ("from", "to") if f"{attribute.name}_{bound}" not in names]
+    return query
 
 
 class _Relations:
@@ -101,17 +138,23 @@ class _Relations:
         else:
             end1 = next(end for end in ends if end.type.name == owner.name)
             end2 = next(end for end in ends if end.type.name != owner.name)
-        if not end2.is_navigable:
-            return
         name1, name2 = end1.type.name, end2.type.name
+        # The schema of a class linked to itself has a field for both ends
+        if not end2.is_navigable and not (name1 == name2 and end1.is_navigable):
+            return
         max1, max2 = end1.multiplicity.max, end2.multiplicity.max
         if association.name in assoc_by_association:
-            self.links.append((name1, name2, end1.name, end2.name, assoc_by_association[association.name],
-                               end2.multiplicity.min, max2, end1.multiplicity.min))
+            if end2.is_navigable:
+                self.links.append((name1, name2, end1.name, end2.name, assoc_by_association[association.name],
+                                   end2.multiplicity.min, max2, end1.multiplicity.min))
+            if name1 == name2 and end1.is_navigable:
+                self.links.append((name1, name2, end2.name, end1.name, assoc_by_association[association.name],
+                                   end1.multiplicity.min, max1, end2.multiplicity.min))
         elif max1 > 1 and max2 > 1:
             table = association.name.lower()
-            self.many.append((name1, name2, end1.name, end2.name, table, end2.multiplicity.min, max2,
-                              end1.multiplicity.min))
+            if end2.is_navigable:
+                self.many.append((name1, name2, end1.name, end2.name, table, end2.multiplicity.min, max2,
+                                  end1.multiplicity.min))
             if name1 == name2 and end1.is_navigable:
                 self.many.append((name1, name2, end2.name, end1.name, table, end1.multiplicity.min, max1,
                                   end2.multiplicity.min))
@@ -131,30 +174,41 @@ class _Relations:
 
 
 class _ContractBuilder:
-    def __init__(self, model: DomainModel, http_methods):
+    def __init__(self, model: DomainModel, http_methods, list_search: bool = False, uniform_responses: bool = False,
+                 choice: Optional[RouteChoice] = None):
+        methods = tuple(http_methods or ALL_HTTP_METHODS)
+        self.choice = choice or RouteChoice(frozenset(methods), methods)
+        self.list_search = list_search
+        self.uniform_responses = uniform_responses
+        model = with_required_ends_navigable(with_own_members_in_links(model))
         self.model = model
-        self.http_methods = set(http_methods or ALL_HTTP_METHODS)
+        self.http_methods = set(self.choice.core_methods)
         self.classes = sorted(model.get_classes(), key=lambda c: c.name)
         self.fkeys = get_foreign_keys(model)
         self.deferred = get_deferred_fk_associations(model)
+        self.demanded = get_demanded_ends(model)
         self.pk_types = get_pk_py_types(model)
+        self.table_keys = get_table_keys(model)
         self.assoc_classes = {cls.name: cls for cls in self.classes if isinstance(cls, AssociationClass)}
         self.assoc_by_association = {cls.association.name: cls.name for cls in self.assoc_classes.values()}
         self.pk_names = get_pk_names(model)
         # Classes whose key is one of their attributes; the others get a surrogate `id` column.
-        self.declared_ids = {cls.name for cls in self.classes
-                             if any(a.is_id or a.name == "id" for a in cls.attributes)}
-        self.concrete_parents = {
-            cls.name for cls in self.classes
-            if cls.is_abstract and not cls.parents() and not cls.association_ends()
-        }
+        self.declared_ids = {cls.name for cls in self.classes if key_attribute(cls)}
+        self.concrete_parents = {cls.name for cls in self.classes if is_tableless(cls)}
         self.referenced_links = {
             end.type.name for association in model.associations for end in association.ends
             if end.type.name in self.assoc_classes and end.type.association is not association
         }
         self.nn_modules = collect_nn_modules(model)
+        # The routes run the code that reads the renamed members (self.from_).
+        self.code_model, _ = python_safe_model(model)
 
     # -- shared facts -------------------------------------------------------------------------
+
+    def _path_params(self, *keys) -> List[dict]:
+        """The path parameters of one route, for each ``(argument of its handler, class it identifies)``."""
+        return [{"name": name, "type": self.pk_type(class_name)}
+                for name, (_, class_name) in zip(path_parameters(*(argument for argument, _ in keys)), keys)]
 
     def pk_type(self, class_name: str) -> str:
         return self.pk_types.get(class_name, "int")
@@ -178,7 +232,7 @@ class _ContractBuilder:
             return columns
         table_parents = [p for p in cls.parents() if p.name not in self.concrete_parents]
         if table_parents:
-            columns.append(_field("id", self.pk_type(sorted(table_parents, key=lambda p: p.name)[0].name)))
+            columns.append(_field("id", self.table_keys[sorted(table_parents, key=lambda p: p.name)[0].name][1]))
         elif cls.name not in self.declared_ids:
             columns.append(_field("id", "int"))
         columns.extend(self._attribute_columns(cls))
@@ -195,7 +249,8 @@ class _ContractBuilder:
     def _attribute_columns(self, cls: Class) -> List[dict]:
         # A password column is stored but never returned: main_api.py's response class drops it.
         return [
-            _field(attribute.name, attribute.type.name, nullable=attribute.is_optional and not attribute.is_id)
+            _field(attribute.name, attribute.type.name, many=is_many_valued(attribute),
+                   nullable=attribute.is_optional and not attribute.is_id and not is_many_valued(attribute))
             for attribute in sorted(cls.attributes, key=lambda a: a.name)
             if not is_shadowed_by_association_end(attribute) and not is_password_field(attribute.name, attribute.type.name)
         ]
@@ -207,8 +262,9 @@ class _ContractBuilder:
             for column in self._own_columns(owner):
                 fields.setdefault(column["name"], column)
         if cls.name in self.concrete_parents:
-            # The discriminator of the polymorphic union mapped for an abstract root without a table.
-            fields.setdefault("type", _field("type", "str", nullable=True))
+            # The class each record of an abstract root without a table belongs to.
+            name = discriminator_name(cls)
+            fields.setdefault(name, _field(name, "str"))
         return list(fields.values())
 
     # -- request bodies (the <Class>Create schema) ----------------------------------------------
@@ -229,7 +285,8 @@ class _ContractBuilder:
                     or is_shadowed_by_association_end(attribute)):
                 continue
             optional = attribute.is_optional and not attribute.is_id
-            fields.append(_field(attribute.name, attribute.type.name, nullable=optional,
+            many = is_many_valued(attribute)
+            fields.append(_field(attribute.name, attribute.type.name, many=many, nullable=optional and not many,
                                  required=not optional and attribute.default_value is None))
         if cls.name in self.assoc_classes:
             for end in _sorted_ends(cls.association):
@@ -239,47 +296,47 @@ class _ContractBuilder:
                 fields.extend(self._association_write_fields(cls, association))
         return fields
 
+    def _demands(self, end) -> bool:
+        """Whether a request must name a record at ``end``."""
+        return end_key(end) in self.demanded
+
     def _association_write_fields(self, cls: Class, association) -> List[dict]:
         ends = _sorted_ends(association)
         link_class = self.assoc_by_association.get(association.name)
         if link_class:
             fields = []
             for end in ends:
-                if end.type.name == cls.name:
+                if end.opposite_end().type.name != cls.name:
                     continue
                 pk = self.pk_type(end.type.name)
                 if end.multiplicity.max > 1:
                     fields.append(_field(end.name, pk, many=True, link=link_class,
-                                         nullable=end.multiplicity.min == 0,
-                                         required=end.multiplicity.min > 0))
+                                         nullable=not self._demands(end), required=self._demands(end)))
                 else:
                     fields.append(_field(end.name, pk, link=link_class, nullable=True, required=False))
             return fields
         has_fk = self.fkeys.get(association.name, [""])[0] == cls.name
-        if ends[0].type.name == ends[1].type.name:
+        to_itself = ends[0].type.name == ends[1].type.name
+        if to_itself:
             pairs = [(ends[(i + 1) % 2], ends[i]) for i in range(2)]
-            deferred_matters = False
         else:
             near = next((end for end in ends if end.type.name == cls.name), None)
             far = next((end for end in ends if end.type.name != cls.name), None)
             if near is None or far is None or not far.is_navigable:
                 return []
             pairs = [(near, far)]
-            deferred_matters = True
         fields = []
         for near, far in pairs:
             pk = self.pk_type(far.type.name)
             to_many, from_many = far.multiplicity.max > 1, near.multiplicity.max > 1
+            required = self._demands(far)
             if from_many and to_many:
-                fields.append(_field(far.name, pk, many=True, nullable=far.multiplicity.min == 0,
-                                     required=far.multiplicity.min > 0))
+                fields.append(_field(far.name, pk, many=True, nullable=not required, required=required))
             elif from_many and has_fk:
-                fields.append(_field(far.name, pk, nullable=far.multiplicity.min == 0,
-                                     required=far.multiplicity.min > 0))
+                fields.append(_field(far.name, pk, nullable=not required, required=required))
             elif to_many:
                 fields.append(_field(far.name, pk, many=True, nullable=True, required=False))
-            elif not from_many and (has_fk or not deferred_matters):
-                required = far.multiplicity.min > 0 and not (deferred_matters and association.name in self.deferred)
+            elif not from_many and (has_fk or to_itself):
                 fields.append(_field(far.name, pk, nullable=not required, required=required))
         return fields
 
@@ -288,10 +345,13 @@ class _ContractBuilder:
     def entity(self, cls: Class, relations: _Relations) -> dict:
         is_link = cls.name in self.assoc_classes
         if is_link:
-            key = [{"name": f"{end.name}_id", "type": self.pk_type(end.type.name)}
-                   for end in _sorted_ends(cls.association)]
+            ends = _sorted_ends(cls.association)
+            key = self._path_params(*((f"{end.name}_id", end.type.name) for end in ends))
+            for part, end in zip(key, ends):
+                if part["name"] != f"{end.name}_id":  # the parameter is ASCII, the record's key is the model's
+                    part["field"] = f"{end.name}_id"
         else:
-            key = [{"name": f"{cls.name.lower()}_id", "type": self.pk_type(cls.name)}]
+            key = self._path_params((f"{cls.name.lower()}_id", cls.name))
         return {
             "name": cls.name,
             "path": f"/{cls.name.lower()}/",
@@ -303,15 +363,17 @@ class _ContractBuilder:
             "association_class": is_link,
             "read": self.read_fields(cls),
             "write": self.write_fields(cls),
-            "detailed": self._detailed_fields(relations),
-            "record_ids": [] if is_link else self._record_ids(relations),
+            "detailed": self._detailed_fields(cls, relations),
+            "record_ids": [] if is_link else self._record_ids(cls, relations),
         }
 
-    def _detailed_fields(self, relations: _Relations) -> List[dict]:
+    def _detailed_fields(self, cls: Class, relations: _Relations) -> List[dict]:
         """Keys ``GET /<class>/?detailed=true`` adds to each record (none when it adds nothing)."""
-        if not (relations.one or relations.many or relations.one_to_many or relations.links):
+        linked = _sorted_ends(cls.association) if cls.name in self.assoc_classes else []
+        if not (linked or relations.one or relations.many or relations.one_to_many or relations.links):
             return []
-        fields = [_field(x[2], x[0], nullable=True) for x in relations.one]
+        fields = [_field(end.name, end.type.name, nullable=True) for end in linked]
+        fields += [_field(x[2], x[0], nullable=True) for x in relations.one]
         fields += [_field(x[1], x[0], nullable=True) for x in relations.one_to_many if x[4]]
         fields += [_field(x[1], x[2], nullable=True) for x in relations.reverse_one]
         fields += [_field(x[3], x[1], many=True) for x in relations.many]
@@ -324,28 +386,32 @@ class _ContractBuilder:
             unique[field["name"]] = field
         return list(unique.values())
 
-    def _record_ids(self, relations: _Relations) -> List[dict]:
-        """The ``<end>_ids`` lists that GET by id (and wrapped writes) send next to the record."""
+    def _record_ids(self, cls: Class, relations: _Relations) -> List[dict]:
+        """The lists of ids that GET by id (and wrapped writes) send next to the record: each as ``<end>_ids``, and under
+        the name that the end is sent with, unless the answer has another value under it."""
         ids = [_field(f"{relations.many_name[x[3]]}_ids", self.pk_type(x[1]), many=True) for x in relations.many]
         ids += [_field(f"{x[3]}_ids", self.pk_type(x[1]), many=True) for x in relations.links]
         ids += [_field(f"{x[2]}_ids", self.pk_type(x[0]), many=True) for x in relations.one_to_many]
-        return ids
+        ends = [(x[3], x[1]) for x in relations.many] + [(x[3], x[1]) for x in relations.links if x[6] > 1]
+        ends += [(x[2], x[0]) for x in relations.one_to_many]
+        taken = {cls.name.lower(), *(field["name"] for field in ids)}
+        return [_field(name, self.pk_type(target), many=True) for name, target in ends if name not in taken] + ids
 
     def routes(self, cls: Class, relations: _Relations) -> List[dict]:
         name, lower = cls.name, cls.name.lower()
         base = f"/{lower}/"
         is_link = name in self.assoc_classes
         if is_link:
-            key_params = [{"name": f"{end.name}_id", "type": self.pk_type(end.type.name)}
-                          for end in _sorted_ends(cls.association)]
+            key_params = self._path_params(*((f"{end.name}_id", end.type.name) for end in _sorted_ends(cls.association)))
             record_path = base + "".join("{" + p["name"] + "}/" for p in key_params)
         else:
-            key_params = [{"name": f"{lower}_id", "type": self.pk_type(name)}]
-            record_path = f"{base}{{{lower}_id}}/"
+            key_params = self._path_params((f"{lower}_id", name))
+            record_path = f"{base}{{{key_params[0]['name']}}}/"
         wrapped = {"kind": "wrapped_record", "entity": name, "key": lower}
         flat = {"kind": "record", "entity": name}
-        write_response = wrapped if relations.wraps_writes and not is_link else flat
+        write_response = wrapped if (relations.wraps_writes or self.uniform_responses) and not is_link else flat
         body = {"kind": "create", "entity": name}
+        kind = self._kind_query(cls)
         routes = []
 
         def add(op, method, path, response, *, path_params=(), query=(), request=None, group="crud", extra=None):
@@ -353,33 +419,46 @@ class _ContractBuilder:
                      "path_params": list(path_params), "query": list(query), "body": request,
                      "response": response}
             route.update(extra or {})
-            routes.append(route)
+            if self.choice.serves(route):
+                routes.append(route)
 
         if "GET" in self.http_methods:
-            list_query = [{"name": "detailed", "type": "bool", "default": False}] if self._detailed_fields(relations) else []
+            detailed = [{"name": "detailed", "type": "bool", "default": False}] if self._detailed_fields(cls, relations) else []
             add("list", "GET", base, {"kind": "records", "entity": name,
-                                      "detailed": "records_detailed" if list_query else None},
-                query=list_query)
+                                      "detailed": "records_detailed" if detailed else None},
+                query=[*detailed, {"name": "skip", "type": "int", "default": 0, "min": 0},
+                       {"name": "limit", "type": "int", "default": None, "min": 1, "max": PAGE_LIMIT},
+                       *([] if is_link else [{"name": "ids", "type": key_params[0]["type"], "default": None, "match": "ids"}])])
             add("count", "GET", f"{base}count/", {"kind": "count"})
-            add("page", "GET", f"{base}paginated/", {"kind": "page", "entity": name},
-                query=[{"name": "skip", "type": "int", "default": 0},
-                       {"name": "limit", "type": "int", "default": 100},
-                       {"name": "detailed", "type": "bool", "default": False}])
-            search = self._search_params(cls)
-            if search:
+            filters = self._filter_attributes(cls)
+            filter_query = [query for attribute in filters for query in _filter_query(attribute, cls, self.list_search)]
+            if (self.list_search and any(query["match"] == "contains" for query in filter_query)
+                    and all(attribute.name != "search" for attribute in cls.all_attributes())):
+                filter_query.append({"name": "search", "type": "str", "default": None, "match": "any text"})
+            page = {"kind": "page", "entity": name}
+            if self.uniform_responses and not is_link:
+                page["detailed"] = "wrapped_record"
+            add("page", "GET", f"{base}paginated/", page,
+                query=[{"name": "skip", "type": "int", "default": 0, "min": 0},
+                       {"name": "limit", "type": "int", "default": 100, "min": 1, "max": PAGE_LIMIT},
+                       {"name": "detailed", "type": "bool", "default": False},
+                       {"name": "sort", "type": "str", "default": None, "match": "sort"},
+                       *(query for query in filter_query if query["name"] not in _PAGE_PARAMETERS)])
+            if any(attribute.type.name in _SEARCH_TYPES for attribute in filters):
                 add("search", "GET", f"{base}search/", {"kind": "records", "entity": name},
-                    query=[{"name": attribute.name, "type": _SEARCH_TYPES[attribute.type.name], "default": None,
-                            "match": "contains" if _SEARCH_TYPES[attribute.type.name] == "str" else "equals"}
-                           for attribute in search])
-            add("get", "GET", record_path, flat if is_link else wrapped, path_params=key_params)
+                    query=filter_query)
+            for declared in list_queries(cls):
+                add(clean_method_name(declared.name), "GET", declared.path, declared.response(self.model, cls),
+                    query=filter_query, group="query")
+            add("get", "GET", record_path, flat if is_link else wrapped, path_params=key_params, query=kind)
         if "POST" in self.http_methods and not cls.is_abstract:
             add("create", "POST", base, write_response, request=body)
-        if "POST" in self.http_methods and not is_link:
-            if not cls.is_abstract:
-                add("bulkCreate", "POST", f"{base}bulk/", {"kind": "bulk_create", "id_type": self.pk_type(name)},
-                    request={"kind": "create_list", "entity": name})
+        if "POST" in self.http_methods and not is_link and not cls.is_abstract:
+            add("bulkCreate", "POST", f"{base}bulk/", {"kind": "bulk_create", "id_type": self.pk_type(name)},
+                request={"kind": "create_list", "entity": name})
+        if "DELETE" in self.http_methods and not is_link and not cls.is_read_only:
             add("bulkDelete", "DELETE", f"{base}bulk/", {"kind": "bulk_delete", "id_type": self.pk_type(name)},
-                request={"kind": "id_list", "type": self.pk_type(name)})
+                query=kind, request={"kind": "id_list", "type": self.pk_type(name)})
         if cls.is_read_only:
             return routes
         if "PUT" in self.http_methods:
@@ -387,16 +466,16 @@ class _ContractBuilder:
             unchanged = [field["name"] for field in self.write_fields(cls)
                          if is_password_field(field["name"], field["type"])]
             update_body = {"kind": "update", "entity": name, "unchanged": unchanged} if unchanged else body
-            add("update", "PUT", record_path, write_response, path_params=key_params, request=update_body)
+            add("update", "PUT", record_path, write_response, path_params=key_params, query=kind,
+                request=update_body)
         if "DELETE" in self.http_methods:
-            add("delete", "DELETE", record_path, flat, path_params=key_params)
+            add("delete", "DELETE", record_path, flat, path_params=key_params, query=kind)
         routes.extend(self.relationship_routes(cls, relations))
         return routes
 
     def relationship_routes(self, cls: Class, relations: _Relations) -> List[dict]:
         """The routes under ``/x/{x_id}/<end>/``: the records at a to-many end, and adding and removing
-        a link of a many-to-many end. ``router.py.j2`` writes them whatever ``http_methods`` is, for every
-        class but a read-only one (the caller's check)."""
+        a link of a many-to-many end. Every class has them but a read-only one (the caller's check)."""
         name, lower = cls.name, cls.name.lower()
         base = f"/{lower}/"
         routes = []
@@ -405,43 +484,56 @@ class _ContractBuilder:
             route = {"entity": name, "group": "relation", "op": op, "method": method, "path": path,
                      "path_params": list(path_params), "query": [], "body": request, "response": response}
             route.update(extra or {})
-            routes.append(route)
+            if self.choice.serves(route):
+                routes.append(route)
 
-        own_id = [{"name": f"{lower}_id", "type": self.pk_type(name)}]
+        own_id = self._path_params((f"{lower}_id", name))
+        record_path = f"{base}{{{own_id[0]['name']}}}/"
         for x in relations.many:
             related = f"related_{x[1].lower()}_id" if lower == x[1].lower() else f"{x[1].lower()}_id"
-            item_path = f"{base}{{{lower}_id}}/{x[3]}/{{{related}}}/"
-            params = own_id + [{"name": related, "type": self.pk_type(x[1])}]
+            params = self._path_params((f"{lower}_id", name), (related, x[1]))
+            item_path = f"{record_path}{x[3]}/{{{params[1]['name']}}}/"
             extra = {"end": x[3], "target": x[1]}
             add("add", "POST", item_path, {"kind": "message"}, path_params=params, extra=extra)
             add("remove", "DELETE", item_path, {"kind": "message"}, path_params=params, extra=extra)
-            add("list", "GET", f"{base}{{{lower}_id}}/{x[3]}/",
+            add("list", "GET", f"{record_path}{x[3]}/",
                 {"kind": "related", "entity": x[1], "key": x[3], "owner_key": f"{lower}_id"},
                 path_params=own_id, extra=extra)
         for x in relations.links:
             related = f"related_{x[1].lower()}_id" if lower == x[1].lower() else f"{x[1].lower()}_id"
-            item_path = f"{base}{{{lower}_id}}/{x[3]}/{{{related}}}/"
-            params = own_id + [{"name": related, "type": self.pk_type(x[1])}]
+            params = self._path_params((f"{lower}_id", name), (related, x[1]))
+            item_path = f"{record_path}{x[3]}/{{{params[1]['name']}}}/"
             extra = {"end": x[3], "target": x[1], "link": x[4]}
             add("add", "POST", item_path, {"kind": "message"}, path_params=params,
                 request={"kind": "link_attributes", "entity": x[4]}, extra=extra)
             add("remove", "DELETE", item_path, {"kind": "message"}, path_params=params, extra=extra)
-            add("list", "GET", f"{base}{{{lower}_id}}/{x[3]}/",
+            add("list", "GET", f"{record_path}{x[3]}/",
                 {"kind": "related", "entity": x[1], "key": x[3], "owner_key": f"{lower}_id",
                  "links_key": f"{x[3]}_links", "link_entity": x[4]},
                 path_params=own_id, extra=extra)
         for x in relations.one_to_many:
-            add("list", "GET", f"{base}{{{lower}_id}}/{x[2]}/",
+            add("list", "GET", f"{record_path}{x[2]}/",
                 {"kind": "related", "entity": x[0], "key": x[2], "owner_key": f"{lower}_id"},
                 path_params=own_id, extra={"end": x[2], "target": x[0]})
         return routes
 
-    def _search_params(self, cls: Class) -> List[Property]:
+    def _kind_query(self, cls: Class) -> List[dict]:
+        """The query parameter of the routes by id of an abstract class whose subclasses number their records
+        themselves: which of them is meant, as its records name it. Needed (409) when several have the id."""
+        if cls.name not in self.concrete_parents or not cls.specializations():
+            return []
+        return [{"name": discriminator_name(cls), "type": "str", "default": None, "match": "class"}]
+
+    def _filter_attributes(self, cls: Class) -> List[Property]:
         params = []
         for owner in sorted(cls.all_parents(), key=lambda c: c.name) + [cls]:
             for attribute in sorted(owner.attributes, key=lambda a: a.name):
-                if (attribute.type.name in _SEARCH_TYPES and not is_secret_attribute(attribute)
-                        and not attribute.is_derived and not is_shadowed_by_association_end(attribute)):
+                if ((attribute.type.name in _SEARCH_TYPES or _is_dated(attribute)
+                     or isinstance(attribute.type, Enumeration))
+                        and not is_secret_attribute(attribute)
+                        and not is_password_field(attribute.name, attribute.type.name)
+                        and not attribute.is_derived
+                        and not is_shadowed_by_association_end(attribute)):
                     params.append(attribute)
         return params
 
@@ -451,23 +543,25 @@ class _ContractBuilder:
         name, lower = cls.name, cls.name.lower()
         routes = []
         for method in sorted(getattr(cls, "methods", None) or (), key=lambda m: m.name):
+            if list_query(cls, method):
+                continue
             method_name = clean_method_name(method.name)
             code = self._method_code(cls, method)
-            class_level = bool(code) and "(self" not in code
+            class_level = bool(code) and is_class_level(code)
             implemented = code is None or bool(code)
-            params = [self._method_param(parameter) for parameter in sort_by_timestamp(method.parameters)]
+            response = method_response(cls, class_level)
+            params = [self._method_param(parameter) for parameter in sort_by_timestamp(sent_parameters(method))]
             route = {"entity": name, "group": "method", "op": method_name, "method": "POST",
                      "query": [], "parameters": params,
                      "implemented": implemented, "class_level": class_level}
             if class_level:
                 route.update(path=f"/{lower}/methods/{method_name}/", path_params=[],
-                             body={"kind": "method_params"} if params else None,
-                             response={"kind": "method_result", "result": "any", "owner_key": "class"})
+                             body={"kind": "method_params"} if params else None, response=response)
             else:
-                route.update(path=f"/{lower}/{{{lower}_id}}/methods/{method_name}/",
-                             path_params=[{"name": f"{lower}_id", "type": self.pk_type(name)}],
-                             body={"kind": "method_params"},
-                             response={"kind": "method_result", "result": "str", "owner_key": f"{lower}_id"})
+                own_id = self._path_params((f"{lower}_id", name))
+                route.update(path=f"/{lower}/{{{own_id[0]['name']}}}/methods/{method_name}/",
+                             path_params=own_id, query=self._kind_query(cls),
+                             body={"kind": "method_params"}, response=response)
             routes.append(route)
         return routes
 
@@ -478,7 +572,10 @@ class _ContractBuilder:
         until the body is fixed; every BAL body that parses is an instance route.
         """
         try:
-            return method_route_code(self.model, cls, method, self.nn_modules)
+            if self.code_model is not self.model:
+                cls = self.code_model.get_class_by_name(cls.name)
+                method = next(coded for coded in cls.methods if coded.name == method.name)
+            return method_route_code(self.code_model, cls, method, self.nn_modules)
         except Exception as exc:  # parse_bal and bal_to_rest raise no common base class
             if method.implementation_type.name != "BAL":
                 raise
@@ -512,7 +609,8 @@ class _ContractBuilder:
         return {
             "contract_version": API_CONTRACT_VERSION,
             "model": self.model.name,
-            "base_url": {"env": BASE_URL_ENV, "default": DEFAULT_BASE_URL},
+            "base_url": {"env": BASE_URL_ENV, "default": f"http://<host the page was opened on>:{API_PORT}",
+                         "port": API_PORT},
             "trailing_slash": True,
             "errors": ERROR_SHAPES,
             "enums": {
@@ -544,23 +642,139 @@ class _ContractBuilder:
         ]
 
 
-def build_api_contract(model: DomainModel, http_methods=None) -> dict:
+def build_api_contract(model: DomainModel, http_methods=None, list_search: bool = False,
+                       uniform_responses: bool = False, choice: Optional[RouteChoice] = None,
+                       accounts: bool = False, sign_in_providers: bool = False) -> dict:
     """The routes ``BackendGenerator`` generates for ``model``, with their parameters and shapes.
 
     Args:
         model: The domain model the backend is generated from.
         http_methods: The HTTP methods the backend was generated with (default: all four).
+        list_search: Whether the backend was generated with ``list_search``.
+        uniform_responses: Whether the backend was generated with ``uniform_responses``.
+        choice: The routes it was generated with, when options leave some out; it stands for ``http_methods`` then.
+        accounts: Whether people sign in: the routes under ``/auth/`` are listed too.
+        sign_in_providers: Whether they can with an OpenID provider.
     """
-    return _ContractBuilder(model, http_methods).build()
+    contract = _ContractBuilder(model, http_methods, list_search, uniform_responses, choice).build()
+    if accounts:
+        contract["routes"] += _sign_in_routes(sign_in_providers)
+    return contract
 
 
-def relationship_routes(cls: Class, model: DomainModel) -> List[dict]:
+def _sign_in_routes(providers: bool) -> List[dict]:
+    """The routes of ``accounts.py.j2`` and, with ``providers``, of ``sign_in_providers.py.j2``."""
+    account = [("id", "int"), ("username", "str"), ("role", '"administrator" | "member"')]
+    account += [("provider_only", "bool")] if providers else []
+    listed = [*account, ("waiting", "bool")] + (
+        [("email", "str | null"), ("email_used", "bool")] if providers else [])
+    invitation = [("invitation", "str"), ("expires_at", "str")]
+    session = [("access_token", "str"), ("token_type", '"bearer"'), ("expires_at", "str"), ("account", keys_text(account))]
+    credentials, role = [_field("username", "str", required=True), _field("password", "str", required=True)], [
+        _field("role", "str", required=False)]
+    token = [_field("token", "str", required=True)]
+    passwords = [_field(name, "str", required=True) for name in ("current_password", "new_password")]
+    new_values = [_field(name, "str", nullable=True, required=False) for name in ("role", "password")]
+    routes = [
+        ("status", "GET", "/status", None, "object", [("sign_up_open", "bool")]),
+        ("signUp", "POST", "/sign-up", [*credentials, _field("setup_code", "str", required=False)], "object", session),
+        ("signIn", "POST", "/sign-in", credentials, "object", session),
+        ("signOut", "POST", "/sign-out", None, "nothing", None),
+        ("account", "GET", "/account", None, "object", account),
+        ("changePassword", "POST", "/password", passwords, "nothing", None),
+        ("invitation", "POST", "/invitation", token, "object", [("username", "str")]),
+        ("acceptInvitation", "POST", "/invitation/accept", token + credentials[1:], "object", session),
+        ("listAccounts", "GET", "/accounts", None, "objects", listed),
+        ("addAccount", "POST", "/accounts", [credentials[0], _field("password", "str", nullable=True, required=False), *role],
+         "object", account + [(name, f"{type_} | null") for name, type_ in invitation]),
+        ("inviteAgain", "POST", "/accounts/{account_id}/invitation", None, "object", invitation),
+        ("changeAccount", "PUT", "/accounts/{account_id}", new_values, "object", account),
+        ("removeAccount", "DELETE", "/accounts/{account_id}", None, "nothing", None),
+    ]
+    if providers:
+        email = [_field("email", "str", required=True)]
+        exchange = [_field(name, "str", required=True) for name in ("code", "verifier")]
+        routes += [
+            ("addAccountByEmail", "POST", "/accounts/by-email", email + role, "object", listed),
+            ("changeEmail", "PUT", "/accounts/{account_id}/email", email, "object", listed),
+            ("providers", "GET", "/providers", None, "objects", [("id", "str"), ("label", "str"), ("start", "str"),
+                                                                   ("app_url", "str")]),
+            ("providersToSetUp", "GET", "/providers/to-set-up", None, "objects",
+             [("id", "str"), ("label", "str"), ("missing", "str[]"), ("redirect_address", "str")]),
+            ("startSignIn", "GET", "/providers/{provider_id}/start", None, "redirect", None),
+            ("signInCallback", "GET", "/providers/{provider_id}/callback", None, "redirect", None),
+            ("exchange", "POST", "/exchange", exchange, "object", session),
+        ]
+    queries = {"startSignIn": ("challenge",), "signInCallback": ("state", "code", "error")}
+    return [
+        {"entity": None, "group": "auth", "op": op, "method": method, "path": f"/auth{path}",
+         "path_params": [{"name": name, "type": "int" if name == "account_id" else "str"}
+                         for name in ("account_id", "provider_id") if f"{{{name}}}" in path],
+         "query": [{"name": name, "type": "str", "default": ""} for name in queries.get(op, ())],
+         "body": {"kind": "fields", "fields": fields} if fields else None,
+         "response": {"kind": kind, **({"keys": [{"name": key, "type": type_} for key, type_ in keys]} if keys else {})}}
+        for op, method, path, fields, kind, keys in routes
+    ]
+
+
+def relationship_routes(cls: Class, model: DomainModel, http_methods=None,
+                        choice: Optional[RouteChoice] = None) -> List[dict]:
     """The relationship routes of ``cls`` alone, as the contract of ``model`` lists them: none for a
     read-only class."""
     if cls.is_read_only:
         return []
-    builder = _ContractBuilder(model, None)
+    builder = _ContractBuilder(model, http_methods, choice=choice)
     return builder.relationship_routes(cls, _Relations(cls, builder.fkeys, builder.assoc_by_association))
+
+
+def class_routes(cls: Class, model: DomainModel, http_methods=None,
+                 uniform_responses: bool = False, choice: Optional[RouteChoice] = None) -> tuple[List[dict], List[dict]]:
+    """The routes of ``cls`` alone as the contract of ``model`` has them, without those of its methods, and the
+    ``<end>_ids`` lists beside a wrapped record (``record_ids`` of the contract's entity)."""
+    builder = _ContractBuilder(model, http_methods, uniform_responses=uniform_responses, choice=choice)
+    relations = _Relations(cls, builder.fkeys, builder.assoc_by_association)
+    return builder.routes(cls, relations), builder.entity(cls, relations)["record_ids"]
+
+
+def method_response(cls: Class, class_level: bool) -> dict:
+    """What the route of a method of ``cls`` answers."""
+    if class_level:
+        return {"kind": "method_result", "result": "any", "owner_key": "class"}
+    return {"kind": "method_result", "result": "str", "owner_key": f"{cls.name.lower()}_id"}
+
+
+def response_keys(response: dict, record_ids: List[dict]) -> Optional[List[tuple]]:
+    """Each key of an answer of the contract with the type of its value, or None for an answer that is a record or a
+    list of them. ``API.md`` and ``besser info --class`` both show these. ``record_ids``: those of the record's class."""
+    kind, entity = response["kind"], response.get("entity")
+    if kind == "wrapped_record":
+        return [(response["key"], entity), *((field["name"], f"{field['type']}[]") for field in record_ids)]
+    if kind == "object":
+        return [(key["name"], key["type"]) for key in response["keys"]]
+    if kind == "count":
+        return [("count", "int")]
+    if kind == "page":
+        return [("total", "int"), ("skip", "int"), ("limit", "int"), ("data", f"{entity}[]")]
+    if kind == "related":
+        keys = [(response["owner_key"], "id"), (f"{response['key']}_count", "int"), (response["key"], f"{entity}[]")]
+        if response.get("links_key"):
+            keys.append((response["links_key"], f"{response['link_entity']}[]"))
+        return keys
+    if kind == "message":
+        return [("message", "str")]
+    if kind == "bulk_create":
+        return [("created_count", "int"), ("created_ids", f"{response['id_type']}[]"), ("message", "str")]
+    if kind == "bulk_delete":
+        return [("deleted_count", "int"), ("not_found", f"{response['id_type']}[]"), ("message", "str")]
+    if kind == "method_result":
+        return [(response["owner_key"], "..."), ("method", "str"), ("status", '"executed"'), ("result", "..."),
+                ("output", "str | null")]
+    return None
+
+
+def keys_text(keys: List[tuple]) -> str:
+    """``response_keys`` as one object: ``{"count": int}``."""
+    return "{" + ", ".join(f'"{key}": {value}' for key, value in keys) + "}"
 
 
 # -- API.md ---------------------------------------------------------------------------------------
@@ -603,33 +817,25 @@ def _response_text(response: dict, entities: dict) -> str:
         return text
     if kind == "record":
         return f"`{entity}` record"
-    if kind == "wrapped_record":
-        ids = "".join(f', "{f["name"]}": {f["type"]}[]' for f in entities[entity]["record_ids"])
-        return f'`{{"{response["key"]}": {entity}{ids}}}` (the record is under `"{response["key"]}"`)'
-    if kind == "count":
-        return '`{"count": int}`'
-    if kind == "page":
-        return (f'`{{"total": int, "skip": int, "limit": int, "data": {entity}[]}}`; with `detailed=true` and '
-                f"relations each item of `data` is shaped like GET by id")
-    if kind == "related":
-        text = (f'`{{"{response["owner_key"]}": id, "{response["key"]}_count": int, '
-                f'"{response["key"]}": {entity}[]')
-        if response.get("links_key"):
-            text += f', "{response["links_key"]}": {response["link_entity"]}[]'
-        return text + "}`"
-    if kind == "message":
-        return '`{"message": str}`'
-    if kind == "bulk_create":
-        return f'`{{"created_count": int, "created_ids": {response["id_type"]}[], "message": str}}`'
-    if kind == "bulk_delete":
-        return f'`{{"deleted_count": int, "not_found": {response["id_type"]}[], "message": str}}`'
-    if kind == "method_result":
-        result = "str | null (the return value converted with str())" if response["result"] == "str" else "any"
-        return (f'`{{"{response["owner_key"]}": ..., "method": str, "status": "executed", '
-                f'"result": ..., "output": str | null}}`; `result` is {result}')
+    keys = response_keys(response, entities[entity]["record_ids"] if kind == "wrapped_record" else [])
+    if keys is not None:
+        text = f"`{keys_text(keys)}`"
+        if kind == "wrapped_record":
+            text += f' (the record is under `"{response["key"]}"`)'
+        elif kind == "page":
+            when = "`detailed=true`" if response.get("detailed") else "`detailed=true` and relations"
+            text += f"; with {when} each item of `data` is shaped like GET by id"
+        elif kind == "method_result":
+            result = "str | null (the return value converted with str())" if response["result"] == "str" else "any"
+            text += f"; `result` is {result}"
+        return text
     return {"info": '`{"name": str, "version": str, "status": str}`',
             "health": '`{"status": str, "timestamp": str, "database": str}`',
-            "statistics": '`{"<class>_count": int, ..., "total_entities": int}`'}[kind]
+            "statistics": '`{"<class>_count": int, ..., "total_entities": int}`',
+            "csv": f"a CSV file: {', '.join(response.get('columns', ()))}",
+            "nothing": "nothing (204)", "redirect": "a redirect of the browser",
+            "objects": "a JSON array, each "
+                       f"`{keys_text([(key['name'], key['type']) for key in response.get('keys', ())])}`"}[kind]
 
 
 def _body_text(body: Optional[dict], route: dict, contract: dict) -> str:
@@ -640,6 +846,8 @@ def _body_text(body: Optional[dict], route: dict, contract: dict) -> str:
         return f"body `{body['entity']}Create`"
     if kind == "update":
         return f"body `{body['entity']}Update`"
+    if kind == "fields":
+        return f"body {_body_keys(body['fields'], contract['enums'])}"
     if kind == "create_list":
         return f"body `{body['entity']}Create[]` (a JSON array)"
     if kind == "id_list":
@@ -652,25 +860,34 @@ def _body_text(body: Optional[dict], route: dict, contract: dict) -> str:
         f"{', default ' + p['default'] if 'default' in p else ''})"
         for p in route["parameters"]
     )
-    return f'body `{{"params": {{...}}}}` with {params}, each optional (the route does not enforce them)'
+    return (f'body `{{"params": {{...}}}}` with {params}, each optional (the route does not require them; '
+            'a number or bool of another type answers 422)')
 
 
-def render_api_markdown(contract: dict) -> str:
-    """``API.md``: the contract as a compact reference for people and coding agents."""
+def render_api_markdown(contract: dict, title: str) -> str:
+    """``API.md``: the contract as a compact reference for people and coding agents, headed ``title`` (Markdown)."""
     enums = contract["enums"]
     entities = {entity["name"]: entity for entity in contract["entities"]}
     base = contract["base_url"]
+    if "port" in base:
+        base_url = [
+            f"- Base URL: `{base['env']}`, else port {base['port']} of the host the page was opened on (not a fixed",
+            "  `localhost`: on a phone that is the phone). Paths end with `/` except `/health` and `/statistics`.",
+        ]
+    else:  # a saved version-1 contract: its frontend falls back to the fixed address it states
+        base_url = [f"- Base URL: `{base['env']}` (default `{base['default']}`). Paths end with `/` except `/health` and"
+                    " `/statistics`."]
     lines = [
-        f"# {contract['model']} API",
+        f"# {title}",
         "",
         "Generated from the domain model, like `api_contract.json` (the same facts, machine-readable) and the",
         "frontend's typed client `src/api/generated/client.ts`. Regenerating the backend rewrites this file.",
         "",
-        f"- Base URL: `{base['env']}` (default `{base['default']}`). Paths end with `/` except `/health` and"
-        " `/statistics`.",
+        *base_url,
         "- A relation is WRITTEN by its end name holding ids (`project: 3`, `tags: [1, 2]`) and READ back as a",
         "  foreign-key column (`project_id`) on the record that holds it; lists of related records come from the",
         "  relation routes or `?detailed=true`.",
+        "- PUT never changes an identifier, also an inherited one: it keeps the stored value and answers 200.",
         "- Errors: a route's own error is `{\"error\": str, \"message\": str | object, \"detail\": str | object}`"
         " (show `detail`);",
         "  request validation (422) is `{\"detail\": [{\"loc\": [..., field], \"msg\": str, \"type\": str}]}`;",
@@ -707,8 +924,13 @@ def render_api_markdown(contract: dict) -> str:
         for route in routes_by_entity.get(name, []):
             lines.append(_route_line(route, contract, entities))
         lines.append("")
-    lines += ["## System", ""]
-    lines += [_route_line(route, contract, entities) for route in routes_by_entity.get(None, [])]
+    for heading, group in (("System", "system"), ("Sign-in", "auth")):
+        listed = [route for route in routes_by_entity.get(None, []) if route["group"] == group]
+        if listed:
+            lines += [*([""] if group == "auth" else []), f"## {heading}", ""]
+            lines += ["Every other route but those of System needs `Authorization: Bearer <access_token>`.", ""] if (
+                group == "auth") else []
+            lines += [_route_line(route, contract, entities) for route in listed]
     return "\n".join(lines) + "\n"
 
 
@@ -716,7 +938,11 @@ def _route_line(route: dict, contract: dict, entities: dict) -> str:
     parts = [f"- `{route['method']} {route['path']}`"]
     query = ", ".join(
         f"`{q['name']}` {q['type']}" + (f" = {_json_literal(q['default'])}" if q.get("default") is not None else "")
-        + (" (substring match)" if q.get("match") == "contains" else "")
+        + (f" ({q['min']} to {q['max']})" if "max" in q else "")
+        + {"contains": " (substring match)", "any text": " (substring match in any text attribute)",
+           "ids": " (repeated: only these records)", "from": " (or later)", "to": " (or earlier)",
+           "sort": " (attributes, comma-separated, `-` before one for descending)",
+           "class": " (the record's class, needed when several have the id: 409)"}.get(q.get("match"), "")
         for q in route["query"]
     )
     if query:

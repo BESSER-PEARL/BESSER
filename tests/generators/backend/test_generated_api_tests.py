@@ -147,11 +147,7 @@ def _many_to_many_model() -> DomainModel:
 
 
 def _self_association_model() -> DomainModel:
-    """A required self association (no first object can exist) and an optional one.
-
-    The backend generator itself writes a broken app for an N:M or a 1:1 self association (an ambiguous
-    secondary join, an unknown ``<end>_id`` keyword): their tests are skipped (see the test at the end).
-    """
+    """A required self association, which the first object is saved without, and an optional one."""
     node = Class(name="Node", attributes={Property(name="label", type=StringType)})
     person = Class(name="Person", attributes={Property(name="name", type=StringType)})
     return DomainModel(
@@ -263,7 +259,7 @@ MODELS = {
     "attribute_types": (_attribute_types_model, {"passed": 1}),
     "one_to_one": (_one_to_one_model, {"passed": 3}),
     "many_to_many": (_many_to_many_model, {"passed": 3}),
-    "self_association": (_self_association_model, {"passed": 1, "skipped": 1}),
+    "self_association": (_self_association_model, {"passed": 2}),
     "composite": (_composite_model, {"passed": 3}),
     "ocl": (_ocl_model, {"passed": 2}),
     "association_class": (_association_class_model, {"passed": 2, "skipped": 1}),
@@ -310,7 +306,7 @@ def test_a_class_without_a_valid_payload_gets_a_skipped_test_that_says_why(tmp_p
 def test_the_tests_use_only_the_generated_http_methods(tmp_path, library_book_author_model):
     counts, output = _run_generated_tests(library_book_author_model, tmp_path, http_methods=["GET", "POST"])
 
-    assert counts == {"passed": 3}, output
+    assert counts == {"passed": 4}, output  # one of them: the other methods answer 405
     text = (tmp_path / "tests" / "test_generated_api.py").read_text(encoding="utf-8")
     assert "client.put(" not in text and "client.delete(" not in text
 
@@ -346,11 +342,11 @@ def test_without_the_option_nothing_changes(tmp_path, library_book_author_model)
     tested = {p.relative_to(tmp_path / "tested") for p in (tmp_path / "tested").rglob("*") if p.is_file()}
     assert not (tmp_path / "plain" / "tests").exists()
     assert tested - plain == {Path("tests/conftest.py"), Path("tests/samples.py"), Path("tests/test_generated_api.py")}
-    for rel in plain:
+    for rel in plain - {Path("README.md")}:  # the README says how to run the tests that are there
         assert (tmp_path / "plain" / rel).read_bytes() == (tmp_path / "tested" / rel).read_bytes(), rel
 
 
-def _generator_limit_model(ends, subclass: bool) -> DomainModel:
+def _people_model(ends, subclass: bool) -> DomainModel:
     person = Class(name="Person", attributes={Property(name="name", type=StringType)})
     student = Class(name="Student", attributes={Property(name="school", type=StringType)})
     classes = {"Person": person, "Student": student}
@@ -361,56 +357,70 @@ def _generator_limit_model(ends, subclass: bool) -> DomainModel:
                        generalizations={Generalization(general=person, specific=student)} if subclass else set())
 
 
-# Valid models the backend generator writes an app for that does not run: an N:M self association, and a
-# to-one association between a class and its parent or child, break every mapper; a 1:1 self association
-# breaks POST of its class and of its subclasses.
-@pytest.mark.parametrize("ends, subclass, expected, reason", [
-    ([("friends", "Person", _many()), ("friend_of", "Person", _many())], False, {"skipped": 1},
-     "the many-to-many self-association 'link' of Person"),
-    ([("mentor", "Person", _one(0)), ("mentee", "Person", _one(0))], True, {"skipped": 2},
-     "the one-to-one self-association 'link' of Person"),
-    ([("tutor", "Person", _one(0)), ("pupils", "Student", _many())], True, {"skipped": 2},
-     "the association 'link' between Student and Person"),
-    ([("head", "Student", _one(0)), ("members", "Person", _many())], True, {"skipped": 2},
-     "the association 'link' between Person and Student"),
+# The two foreign keys between the tables of a class and its parent, and both ends of a self-association,
+# must be told apart for the generated app to run.
+@pytest.mark.parametrize("ends, subclass, passed", [
+    ([("friends", "Person", _many()), ("friend_of", "Person", _many())], False, 1),
+    ([("mentor", "Person", _one(0)), ("mentee", "Person", _one(0))], True, 2),
+    ([("tutor", "Person", _one(0)), ("pupils", "Student", _many())], True, 2),
+    ([("head", "Student", _one(0)), ("members", "Person", _many())], True, 2),
 ], ids=["many_to_many_self", "one_to_one_self", "subclass_to_parent", "parent_to_subclass"])
-def test_a_shape_the_backend_generator_breaks_is_skipped_naming_the_generator(ends, subclass, expected, reason,
-                                                                              tmp_path):
-    counts, output = _run_generated_tests(_generator_limit_model(ends, subclass), tmp_path)
+def test_a_class_linked_to_itself_or_to_its_parent_is_tested(ends, subclass, passed, tmp_path):
+    counts, output = _run_generated_tests(_people_model(ends, subclass), tmp_path)
 
-    assert counts == expected, output
-    assert reason in output and "A limitation of the generator, not of the model" in output
+    assert counts == {"passed": passed}, output
 
 
 def test_deleting_an_object_linked_to_its_own_parent_class_expects_what_the_api_answers(tmp_path):
     """A many-to-many between a class and its parent: the subclass object is created with the parent end
     it requires, and no linked object needs it, so its delete succeeds (it was expected to be refused)."""
     ends = [("members", "Student", _many()), ("mentors", "Person", _many(1))]
-    counts, output = _run_generated_tests(_generator_limit_model(ends, subclass=True), tmp_path)
+    counts, output = _run_generated_tests(_people_model(ends, subclass=True), tmp_path)
 
     assert counts == {"passed": 2}, output
 
 
-@pytest.mark.parametrize("abstract, expected", [
-    ((False, False), {"skipped": 3}),  # two parent tables: 'multiple mapped bases'
-    ((True, True), {"skipped": 3}),  # two abstract bases: their mappings stay pending
-    ((True, False), {"passed": 2, "skipped": 1}),  # one of each: the generated app runs
-], ids=["two_tables", "two_abstract_bases", "one_of_each"])
-def test_a_class_with_two_parents_the_generator_cannot_map_is_skipped(abstract, expected, tmp_path):
-    first = Class(name="Person", is_abstract=abstract[0], attributes={Property(name="name", type=StringType)})
-    second = Class(name="Worker", is_abstract=abstract[1], attributes={Property(name="wage", type=FloatType)})
+def _two_parents_model(first_abstract: bool, second_abstract: bool) -> DomainModel:
+    first = Class(name="Person", is_abstract=first_abstract, attributes={Property(name="name", type=StringType)})
+    second = Class(name="Worker", is_abstract=second_abstract, attributes={Property(name="wage", type=FloatType)})
     student = Class(name="Student", attributes={Property(name="school", type=StringType)})
-    model = DomainModel(name="People", types={first, second, student}, generalizations={
+    return DomainModel(name="People", types={first, second, student}, generalizations={
         Generalization(general=first, specific=student), Generalization(general=second, specific=student)})
 
-    counts, output = _run_generated_tests(model, tmp_path)
 
-    assert counts == expected, output
-    if "passed" not in expected:
-        assert "Student specializes Person, Worker: the backend generator maps a class onto one parent" in output
+@pytest.mark.parametrize("abstract", [False, True], ids=["two_tables", "two_abstract_bases"])
+def test_a_class_with_two_parents_of_one_kind_is_refused(abstract, tmp_path):
+    with pytest.raises(ValueError, match="Class 'Student' specializes 'Person' and 'Worker'.*Keep one"):
+        BackendGenerator(_two_parents_model(abstract, abstract), output_dir=str(tmp_path / "out")).generate()
+
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_class_below_a_table_and_an_abstract_base_is_tested(tmp_path):
+    counts, output = _run_generated_tests(_two_parents_model(True, False), tmp_path)
+
+    assert counts == {"passed": 2, "skipped": 1}, output
 
 
 # ── read-only attributes ────────────────────────────────────────────────────
+
+
+def test_a_password_is_posted_and_not_expected_back(tmp_path):
+    # No answer carries a password and PUT ignores it. In Vault it is the only attribute, in Account the
+    # first text one: the test would pick either as the value to update.
+    account = Class(name="Account", attributes={Property(name="adminPassword", type=StringType),
+                                                Property(name="login", type=StringType)})
+    vault = Class(name="Vault", attributes={Property(name="password", type=StringType)})
+    member = Class(name="Member", attributes={Property(name="nick", type=StringType)})
+    model = DomainModel(name="Accounts", types={account, vault, member},
+                        generalizations={Generalization(general=account, specific=member)})
+
+    counts, output = _run_generated_tests(model, tmp_path)
+
+    assert counts == {"passed": 3}, output
+    test = (tmp_path / "tests" / "test_generated_api.py").read_text(encoding="utf-8")
+    assert "payload = {'password': 'Vault password 1'}" in test
+    assert "payload['login'] = 'Account login 1 updated'" in test
 
 
 def _booking_model(read_only: bool) -> DomainModel:
@@ -524,7 +534,7 @@ def test_make(client, make):
     assert (stay["room_id"], stay["nights"]) == (room["number"], 9)
     assert len(client.get("/room/").json()) == 3
 
-    with pytest.raises(AssertionError, match=r"POST /stay/ answered 400.*Room not found"):
+    with pytest.raises(AssertionError, match=r"POST /stay/ answered 404.*Room not found"):
         make("Stay", room="no such room")
     with pytest.raises(LookupError, match="Cabin is not a class of this API.*guest, room, stay"):
         make("Cabin")
@@ -549,6 +559,25 @@ def test_samples_make_two_valid_objects_of_every_class(name, tmp_path):
     assert "2 passed" in _write_and_run(tmp_path, _EVERY_SAMPLE_TEST)
 
 
+def test_seed_stays_below_the_limit_of_links_of_a_parent(tmp_path):
+    """More samples than a parent may have: each gets a parent of its own, and none is refused."""
+    tandem = Class("Tandem", {Property("name", StringType)})
+    rider = Class("Rider", {Property("name", StringType)})
+    rides = _assoc("rides", Property("tandem", tandem, multiplicity=_one()),
+                   Property("riders", rider, multiplicity=Multiplicity(0, 2)))
+    model = DomainModel("Tandems", types={tandem, rider}, associations={rides})
+    BackendGenerator(model, output_dir=str(tmp_path), tests=True).generate()
+
+    assert "1 passed" in _write_and_run(tmp_path, '''
+import samples
+
+
+def test_seed(client):
+    made, refused = samples.seed(client, per_class=3)
+    assert refused == {} and len(made["rider"]) == 3
+''')
+
+
 def test_make_creates_the_required_objects_and_takes_your_values(tmp_path):
     backend = tmp_path / "app" / "backend"
     BackendGenerator(_string_key_model(), output_dir=str(backend), tests=True).generate()
@@ -561,14 +590,11 @@ def test_make_creates_the_required_objects_and_takes_your_values(tmp_path):
 def test_a_class_samples_cannot_make_says_why(tmp_path):
     BackendGenerator(_inheritance_model(), output_dir=str(tmp_path / "pets"), tests=True).generate()
     BackendGenerator(_association_class_model(), output_dir=str(tmp_path / "grades"), tests=True).generate()
-    BackendGenerator(_self_association_model(), output_dir=str(tmp_path / "self"), tests=True).generate()
 
     pets = (tmp_path / "pets" / "tests" / "samples.py").read_text(encoding="utf-8")
     assert "'animal': 'Animal is abstract: make one of its subclasses (Cat, Dog)'" in pets
     grades = (tmp_path / "grades" / "tests" / "samples.py").read_text(encoding="utf-8")
     assert "'grade': 'Grade is an association class:" in grades
-    cycle = (tmp_path / "self" / "tests" / "samples.py").read_text(encoding="utf-8")
-    assert "a cycle of required association ends" in cycle
 
 
 def test_samples_keep_the_values_a_constraint_needs(tmp_path):

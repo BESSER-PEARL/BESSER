@@ -13,7 +13,6 @@ These tests verify:
 """
 import os
 import pytest
-from besser.utilities.generation_trace import traced_environment
 
 from besser.BUML.metamodel.structural import (
     DomainModel,
@@ -87,16 +86,7 @@ def _render_models_template(
     fkeys: dict,
 ) -> str:
     """Render models.py.j2 in-memory and return the generated code string."""
-    templates_path = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
-        "..", "..", "..",
-        "besser", "generators", "django", "templates",
-    )
-    templates_path = os.path.normpath(templates_path)
-
-    env = traced_environment(templates_path)
-    env.tests["is_primitive_data_type"] = DjangoGenerator.is_primitive_data_type
-    template = env.get_template("models.py.j2")
+    template = DjangoGenerator(model, project_name="site", app_name="shop").env.get_template("models.py.j2")
     return template.render(
         model=model,
         sort_by_timestamp=sort_by_timestamp,
@@ -353,15 +343,6 @@ class TestSelfAssociationTemplateRendering:
             f"for both ends instead of just the owning side."
         )
 
-    @pytest.mark.xfail(
-        reason=(
-            "Known bug: models.py.j2 template iterates association_ends() which "
-            "returns BOTH ends for self-associations. The template condition "
-            "'class_obj.name == many_to_many.get(end.owner.name)' matches for both "
-            "ends, producing a duplicate ManyToManyField."
-        ),
-        strict=True,
-    )
     def test_self_m2m_no_duplicate_fields(self, category_m2m_model):
         """Self-referential M2M should produce exactly one ManyToManyField, not two."""
         model, category, assoc = category_m2m_model
@@ -377,15 +358,6 @@ class TestSelfAssociationTemplateRendering:
             f"for both ends instead of just the owning side."
         )
 
-    @pytest.mark.xfail(
-        reason=(
-            "Known bug: models.py.j2 template iterates association_ends() which "
-            "returns BOTH ends for self-associations. The template condition "
-            "'class_obj.name == one_to_one.get(end.owner.name)' matches for both "
-            "ends, producing a duplicate OneToOneField."
-        ),
-        strict=True,
-    )
     def test_self_one_to_one_no_duplicate_fields(self, node_one_to_one_model):
         """Self-referential O2O should produce exactly one OneToOneField, not two."""
         model, node, assoc = node_one_to_one_model

@@ -4,6 +4,7 @@ GitHub Service for Repository Creation and Code Push.
 Handles creating GitHub repositories and pushing generated code.
 """
 
+import asyncio
 import base64
 import hashlib
 import io
@@ -15,12 +16,14 @@ import tarfile
 import tempfile
 from typing import Any, Callable, Dict, List, Optional
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
-from besser.generators.agents.baf_version import BAF_VERSION
+from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
 
 from besser.utilities.provenance import readme_about
+from besser.utilities.three_way_merge import MergeUnavailableError, lf, merge_trees
 from besser.utilities.web_modeling_editor.backend.services.deployment.render_blueprint import RENDER_DEPLOY_URL
 from besser.utilities.web_modeling_editor.backend.services.deployment.repo_model import (
     MODEL_FILE,
@@ -45,6 +48,11 @@ _FILE_MODES = (_FILE_MODE, _EXECUTABLE_MODE)
 _PAGE_SIZE = 100
 _MAX_REPO_PAGES = 10
 _MAX_BRANCH_PAGES = 10
+# GitHub refuses a larger file.
+GITHUB_MAX_FILE_BYTES = 100 * 1024 * 1024
+# Text files up to this many bytes in all are sent in the one request that makes the tree;
+# any other file takes a request of its own.
+_MAX_INLINE_BYTES = 4 * 1024 * 1024
 
 
 # Caps on an unpacked archive, shared by a repo imported from GitHub and generated code
@@ -57,6 +65,17 @@ MAX_ARCHIVE_MEMBERS = 50_000
 _COMMIT_ATTEMPTS = 2
 
 
+def _client() -> httpx.AsyncClient:
+    """A client for the GitHub API. GitHub answers a renamed or moved repository's old name with a
+    redirect; httpx follows none by default, and drops the token when one leaves the host."""
+    return httpx.AsyncClient(follow_redirects=True)
+
+
+def _url_path(name: str) -> str:
+    """A branch name or file path as part of a URL: unquoted, a ``#`` in it ends the path there."""
+    return quote(name, safe="/")
+
+
 def git_blob_sha(content: bytes) -> str:
     """The object id git gives a blob holding ``content``, to tell an unchanged file without uploading it."""
     return hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()
@@ -65,6 +84,14 @@ def git_blob_sha(content: bytes) -> str:
 def content_hash(content: bytes) -> str:
     """The hash a run records of each file it got from a repo (``push_directory_to_repo``'s ``base_hashes``)."""
     return hashlib.sha256(content).hexdigest()
+
+
+def _as_text(content: bytes) -> Optional[str]:
+    """``content`` as text that gives the same bytes back, or None for a binary file."""
+    try:
+        return None if b"\0" in content else content.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
 
 
 def _merge_message(branch: str, commit_message: str) -> str:
@@ -78,6 +105,42 @@ def _branch_moved(exc: httpx.HTTPStatusError) -> bool:
     """True for GitHub refusing a ref update that is no longer a fast-forward (someone pushed meanwhile)."""
     return (exc.response is not None and exc.response.status_code == 422
             and exc.request.method == "PATCH" and "/git/refs/heads/" in exc.request.url.path)
+
+
+def github_error_message(error: httpx.HTTPStatusError) -> str:
+    """Pull the most user-actionable message out of a GitHub API error response.
+
+    GitHub returns a JSON body shaped like:
+        {"message": "Validation Failed",
+         "errors": [{"resource": "Repository", "field": "name",
+                     "message": "name already exists on this account"}]}
+
+    The nested ``errors[*].message`` is what the user actually needs to see;
+    fall back to the top-level ``message`` and finally to the HTTP reason.
+    """
+    response = error.response
+    if response is None:
+        return str(error)
+    try:
+        payload = response.json()
+    except ValueError:
+        return response.text or f"GitHub returned HTTP {response.status_code}"
+
+    if isinstance(payload, dict):
+        errors = payload.get("errors")
+        if isinstance(errors, list) and errors:
+            messages = [
+                item.get("message")
+                for item in errors
+                if isinstance(item, dict) and item.get("message")
+            ]
+            if messages:
+                return "; ".join(messages)
+        top_level = payload.get("message")
+        if isinstance(top_level, str) and top_level:
+            return top_level
+
+    return f"GitHub returned HTTP {response.status_code}"
 
 
 class GitHubService:
@@ -105,7 +168,7 @@ class GitHubService:
         Returns:
             User information dictionary
         """
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
                 f"{self.base_url}/user",
                 headers=self.headers,
@@ -142,7 +205,7 @@ class GitHubService:
 
         Calls ``GET /repos/{owner}/{repo}/tarball/{ref}``. GitHub answers
         with a 302 redirect to a pre-signed ``codeload.github.com`` URL;
-        ``follow_redirects=True`` follows it and httpx correctly drops the
+        ``_client`` follows it and httpx correctly drops the
         ``Authorization`` header on the cross-host hop (the codeload URL is
         already signed, and forwarding the token would be rejected).
 
@@ -166,11 +229,11 @@ class GitHubService:
             Path to the directory holding the extracted repo root. The caller
             owns cleanup of this directory.
         """
-        url = f"{self.base_url}/repos/{owner}/{repo}/tarball/{ref}"
+        url = f"{self.base_url}/repos/{owner}/{repo}/tarball/{_url_path(ref)}"
 
         buffer = io.BytesIO()
         total = 0
-        async with httpx.AsyncClient(follow_redirects=True) as client:
+        async with _client() as client:
             async with client.stream(
                 "GET", url, headers=self.headers, timeout=60
             ) as response:
@@ -295,7 +358,7 @@ class GitHubService:
             "has_wiki": False
         }
 
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.post(
                 f"{self.base_url}/user/repos",
                 headers=self.headers,
@@ -332,7 +395,7 @@ class GitHubService:
         if homepage is not None:
             data["homepage"] = homepage
 
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             if data:
                 response = await client.patch(
                     f"{self.base_url}/repos/{owner}/{repo_name}",
@@ -372,6 +435,22 @@ class GitHubService:
                 timeout=10
             )
             return response.status_code == 204
+
+    async def _stores_as_lf(self, owner: str, repo_name: str, path: str, ref: str, received: Optional[str]) -> bool:
+        """Whether the text file ``path``, now with CRLF line endings, goes back into the repository with LF.
+
+        A repo can mark a path ``eol=crlf`` in ``.gitattributes``: its archive, which a run
+        starts from, then has CRLF, and git stores the file with LF again on commit.
+        A run that ``received`` (its ``content_hash``) the LF text itself has converted the file: that is a change.
+        """
+        try:
+            held = await self.get_file_content(owner, repo_name, path, ref=ref)
+        except (httpx.HTTPError, UnicodeDecodeError):
+            logger.warning("Could not read %s of %s/%s; pushing it with its CRLF line endings", path, owner,
+                           repo_name, exc_info=True)
+            return False
+        content = (held or {}).get("content") or ""
+        return "\n" in content and "\r\n" not in content and content_hash(content.encode("utf-8")) != received
 
     async def push_directory_to_repo(
         self,
@@ -421,7 +500,7 @@ class GitHubService:
             ``total_files`` (paths added, changed or deleted), ``uploaded_files``,
             ``deleted_files`` and the ``commit_tree`` outcome.
         """
-        local = self._collect_push_files(directory_path)
+        local = await asyncio.to_thread(self._collect_push_files, directory_path)
         if not local:
             raise RuntimeError("No files found to upload.")
         # A plain file, so the contents API's 100644 is its mode.
@@ -432,13 +511,19 @@ class GitHubService:
         parent = await self.get_tree_entries(owner, repo_name, parent_sha) if parent_sha else {}
         base_hashes = base_hashes or {}
 
+        def as_in_parent() -> set[str]:
+            return {path for path, (content, _) in local.items() if (old := parent.get(path))
+                    and (old["sha"] == git_blob_sha(content) or base_hashes.get(path) == content_hash(content))}
+
+        same = await asyncio.to_thread(as_in_parent)
         tree_entries = []
         uploaded = []
+        inlined = 0
         for path, (content, executable) in local.items():
             old = parent.get(path)
             kept_mode = old["mode"] if old and old["mode"] in _FILE_MODES else None
             mode = kept_mode or (_EXECUTABLE_MODE if executable else _FILE_MODE)
-            unchanged = old and (old["sha"] == git_blob_sha(content) or base_hashes.get(path) == content_hash(content))
+            unchanged = path in same
             if not unchanged and old and path == MODEL_FILE:
                 # A new export stamp alone is no change: it would make a commit with no work in it.
                 try:
@@ -448,13 +533,23 @@ class GitHubService:
                                    exc_info=True)
                     current = None
                 unchanged = same_model_file(current and current.get("content"), content)
+            text = _as_text(content)
+            if (not unchanged and old and text is not None and b"\r\n" in content
+                    and await self._stores_as_lf(owner, repo_name, path, parent_sha, base_hashes.get(path))):
+                content = lf(content)
+                text = _as_text(content)
+                unchanged = old["sha"] == git_blob_sha(content)
             if unchanged and old["mode"] == mode:
+                continue
+            uploaded.append(path)
+            if text is not None and inlined + len(content) <= _MAX_INLINE_BYTES:
+                inlined += len(content)
+                tree_entries.append({"path": path, "mode": mode, "type": "blob", "content": text})
                 continue
             blob_sha = await self.create_blob(owner=owner, repo_name=repo_name, content=content)
             if not blob_sha:
                 raise RuntimeError(f"GitHub did not return a blob SHA for {path}.")
             tree_entries.append({"path": path, "mode": mode, "type": "blob", "sha": blob_sha})
-            uploaded.append(path)
 
         deleted = []
         if not preserve_existing_files:
@@ -488,7 +583,7 @@ class GitHubService:
         directory = Path(directory_path).resolve()
         files: Dict[str, tuple[bytes, bool]] = {}
         skipped_unsafe = 0
-        for candidate in directory.rglob("*"):
+        for candidate in sorted(directory.rglob("*")):
             if candidate.is_symlink():
                 skipped_unsafe += 1
                 continue
@@ -515,7 +610,7 @@ class GitHubService:
     async def get_tree_entries(self, owner: str, repo_name: str, commit_sha: str) -> Dict[str, Dict[str, str]]:
         """``path -> {mode, type, sha}`` of every blob, symlink and submodule at ``commit_sha``."""
         tree_sha = await self._get_commit_tree_sha(owner, repo_name, commit_sha)
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
                 f"{self.base_url}/repos/{owner}/{repo_name}/git/trees/{tree_sha}",
                 headers=self.headers,
@@ -553,7 +648,10 @@ class GitHubService:
         has moved on (someone pushed since), the commit goes on a side branch
         and GitHub's merge API merges it into ``branch``: both sides' changes
         are kept. A merge GitHub cannot resolve leaves the side branch in place
-        for a pull request.
+        for a pull request. When the base is not in the branch's history (a
+        commit of another branch), only the entries are added to ``branch``,
+        merged with its files from that base: a merge would bring every other
+        commit of the base's branch along.
 
         Args:
             layer_on_parent: Keep the parent's files that ``tree_entries`` does
@@ -597,8 +695,11 @@ class GitHubService:
         """One attempt of ``commit_tree``, against the branch head as it is now."""
         head_sha = await self._get_ref_sha(owner, repo_name, branch)
         parent_sha = base_commit_sha or head_sha
+        # A model derived from another commit differs from the branch's even where it equals the parent's.
+        model_base = model_merge.base_sha if model_merge is not None and head_sha else None
+        other_branch = bool(head_sha) and not await self.holds_commit(owner, repo_name, head_sha, parent_sha)
 
-        if not tree_entries and layer_on_parent and head_sha:
+        if not tree_entries and layer_on_parent and head_sha and not model_base:
             # Nothing differs from the parent: the branch already holds it, merged
             # with anything newer. No commit, so the history gets no empty one.
             status = "pushed" if head_sha == parent_sha else "merged"
@@ -609,7 +710,9 @@ class GitHubService:
         if layer_on_parent and parent_sha:
             base_tree_sha = await self._get_commit_tree_sha(owner, repo_name, parent_sha)
 
-        tree_sha = await self._create_tree(owner, repo_name, tree_entries, base_tree=base_tree_sha)
+        tree_sha = base_tree_sha
+        if tree_entries or not base_tree_sha:
+            tree_sha = await self._create_tree(owner, repo_name, tree_entries, base_tree=base_tree_sha)
         commit_sha = await self._create_commit(
             owner=owner,
             repo_name=repo_name,
@@ -618,15 +721,18 @@ class GitHubService:
             parent_sha=parent_sha
         )
 
-        if not head_sha or head_sha == parent_sha:
+        if not head_sha or (head_sha == parent_sha and not model_base):
             await self._update_or_create_ref(owner, repo_name, branch, commit_sha, head_sha)
             return {"commit_sha": commit_sha, "status": "pushed", "conflict_branch": None,
                     "own_commit_sha": commit_sha, "warnings": []}
 
-        if model_merge is not None and any(model_merge.is_model_path(e["path"]) for e in tree_entries):
+        if model_merge is not None and not (
+                model_base or any(model_merge.is_model_path(e["path"]) for e in tree_entries)):
+            model_merge = None
+        if model_merge is not None or other_branch:
             return await self._merge_with_model(
                 owner, repo_name, branch, head_sha, parent_sha, base_tree_sha,
-                commit_sha, commit_message, tree_entries, model_merge,
+                commit_sha, commit_message, tree_entries, model_merge, other_branch,
             )
 
         side_branch = f"{SYNC_BRANCH_PREFIX}{commit_sha[:7]}"
@@ -645,7 +751,7 @@ class GitHubService:
     async def _merge_with_model(
         self, owner: str, repo_name: str, branch: str, head_sha: str, parent_sha: str,
         base_tree_sha: Optional[str], own_sha: str, commit_message: str,
-        tree_entries: List[Dict[str, Any]], model_merge: Any,
+        tree_entries: List[Dict[str, Any]], model_merge: Optional[Any], other_branch: bool,
     ) -> Dict[str, Any]:
         """Merge ``own_sha`` into ``branch``: the code by GitHub, the model by ``model_merge``.
 
@@ -655,12 +761,21 @@ class GitHubService:
         its files are written from the result. The branch only moves, by a
         fast-forward, once both merges succeeded, to a merge commit whose
         parents are the branch head and ``own_sha``.
+
+        With ``other_branch`` the parent is not in the branch's history, and the
+        result is one commit on the branch head. The scratch branch then starts
+        from the branch's files as a commit on that parent, so GitHub merges
+        what changed since the parent and no commit before it.
         """
-        code_entries = [e for e in tree_entries if not model_merge.is_model_path(e["path"])]
+        code_entries = [e for e in tree_entries if model_merge is None or not model_merge.is_model_path(e["path"])]
         scratch = f"{SYNC_BRANCH_PREFIX}merge-{own_sha[:7]}"
-        await self._update_or_create_ref(owner, repo_name, scratch, head_sha, None)
+        start = head_sha
+        if other_branch:
+            head_tree = await self._get_commit_tree_sha(owner, repo_name, head_sha)
+            start = await self._create_commit(owner, repo_name, commit_message, head_tree, parent_sha)
+        await self._update_or_create_ref(owner, repo_name, scratch, start, None)
         try:
-            merged_head = head_sha
+            merged_head = start
             if code_entries:
                 code_tree = await self._create_tree(owner, repo_name, code_entries, base_tree=base_tree_sha)
                 code_sha = await self._create_commit(owner, repo_name, commit_message, code_tree, parent_sha)
@@ -671,25 +786,27 @@ class GitHubService:
                 )
                 await self.delete_branch(owner, repo_name, code_branch)
             merged = None
-            if merged_head is not None:
-                base_file = await self.get_file_content(owner, repo_name, model_merge.model_file, ref=parent_sha)
-                theirs_file = await self.get_file_content(owner, repo_name, model_merge.model_file, ref=head_sha)
-                merged = model_merge.merge(
-                    base_file and base_file.get("content"), theirs_file and theirs_file.get("content"),
-                )
-            if merged is None:
-                return await self._keep_for_pull_request(owner, repo_name, branch, own_sha)
+            if merged_head is not None and model_merge is not None:
+                merged = await self._merge_model(owner, repo_name, model_merge, parent_sha, head_sha)
+            if merged_head is None or (merged is None and model_merge is not None):
+                warnings = []
+                if other_branch:
+                    own_sha, warnings = await self._commit_for_pull_request(
+                        owner, repo_name, head_sha, parent_sha, own_sha, commit_message, tree_entries, model_merge)
+                outcome = await self._keep_for_pull_request(owner, repo_name, branch, own_sha)
+                return {**outcome, "warnings": warnings}
 
             current = await self.get_tree_entries(owner, repo_name, merged_head)
             entries = [
                 {"path": path, "mode": _FILE_MODE, "type": "blob",
                  "sha": await self.create_blob(owner, repo_name, content)}
-                for path, content in merged.files.items()
+                for path, content in (merged.files.items() if merged else ())
                 if (current.get(path) or {}).get("sha") != git_blob_sha(content)
             ]
             # Model files the merged model no longer produces (a removed agent's source).
             stale = [path for path, entry in current.items()
-                     if model_merge.is_model_path(path) and path not in merged.files and entry["mode"] in _FILE_MODES]
+                     if merged and model_merge.is_model_path(path) and path not in merged.files
+                     and entry["mode"] in _FILE_MODES]
             warnings = []
             if stale and not merged.sources_built:
                 logger.warning("Kept %s in %s/%s: the merged model's B-UML export failed", stale, owner, repo_name)
@@ -700,9 +817,12 @@ class GitHubService:
             merged_tree = await self._get_commit_tree_sha(owner, repo_name, merged_head)
             if entries:
                 merged_tree = await self._create_tree(owner, repo_name, entries, base_tree=merged_tree)
+            if other_branch and merged_tree == head_tree:  # the branch has these changes already
+                return {"commit_sha": head_sha, "status": "merged", "conflict_branch": None,
+                        "own_commit_sha": own_sha, "warnings": warnings}
             merge_sha = await self._create_commit(
-                owner, repo_name, _merge_message(branch, commit_message), merged_tree, head_sha,
-                second_parent=own_sha,
+                owner, repo_name, commit_message if other_branch else _merge_message(branch, commit_message),
+                merged_tree, head_sha, second_parent=None if other_branch else own_sha,
             )
             # A fast-forward: it fails, rather than reverting, if the branch moved again meanwhile.
             await self._update_or_create_ref(owner, repo_name, branch, merge_sha, head_sha)
@@ -710,6 +830,93 @@ class GitHubService:
                     "own_commit_sha": own_sha, "warnings": warnings}
         finally:
             await self.delete_branch(owner, repo_name, scratch)
+
+    async def _merge_model(self, owner: str, repo_name: str, model_merge: Any, parent_sha: str, head_sha: str,
+                           prefer_ours: bool = False) -> Optional[Any]:
+        """``model_merge.merge`` with the model at ``head_sha``."""
+        base, theirs = [await self.get_file_content(owner, repo_name, model_merge.model_file, ref=ref)
+                        for ref in (model_merge.base_sha or parent_sha, head_sha)]
+        return await asyncio.to_thread(
+            model_merge.merge, base and base.get("content"), theirs and theirs.get("content"), prefer_ours)
+
+    async def _commit_for_pull_request(
+        self, owner: str, repo_name: str, head_sha: str, parent_sha: str, own_sha: str, commit_message: str,
+        tree_entries: List[Dict[str, Any]], model_merge: Optional[Any],
+    ) -> tuple[str, List[str]]:
+        """``(commit, warnings)``: what ``own_sha`` changed since ``parent_sha``, a commit of another branch, for a
+        pull request into the branch at ``head_sha``.
+
+        The commit starts where the two histories parted, so GitHub shows a conflict where the branch has changes of
+        its own; on the branch's head it would take them for older, and merging would take them back. Each file is the
+        branch's with the change merged in, and has the change's text only in the lines that do not fit.
+        """
+        start = await self.merge_base(owner, repo_name, head_sha, parent_sha)
+        if start is None:
+            return own_sha, []  # no history in common: GitHub does not merge the two, so nothing is taken back
+        held, parent, shared = [await self.get_tree_entries(owner, repo_name, sha)
+                                for sha in (head_sha, parent_sha, start)]
+        entries = []
+        for entry in tree_entries:
+            path = entry["path"]
+            if model_merge is not None and model_merge.is_model_path(path):
+                continue
+            was, now = parent.get(path), held.get(path)
+            if now and now != was and now["mode"] in _FILE_MODES and entry.get("sha", "") is not None:
+                base_sha = parent_sha if was and was["mode"] in _FILE_MODES else None
+                text = await self._merge_text(owner, repo_name, path, base_sha, own_sha, head_sha)
+                if text is not None:
+                    entry = await self._blob_entry(owner, repo_name, path, text, entry["mode"])
+            entries.append(entry)
+        if model_merge is not None:
+            merged = await self._merge_model(owner, repo_name, model_merge, parent_sha, head_sha, prefer_ours=True)
+            if merged is None:  # one of the two is no model BESSER can merge
+                entries += [entry for entry in tree_entries if model_merge.is_model_path(entry["path"])]
+            else:
+                entries += [await self._blob_entry(owner, repo_name, path, content)
+                            for path, content in merged.files.items()]
+                entries += [{"path": path, "mode": entry["mode"], "type": "blob", "sha": None}
+                            for path, entry in held.items() if merged.sources_built and entry["mode"] in _FILE_MODES
+                            and model_merge.is_model_path(path) and path not in merged.files]
+
+        changed, not_shown = [], []
+        for entry in entries:
+            path = entry["path"]
+            sha = entry["sha"] if "sha" in entry else git_blob_sha(entry["content"].encode("utf-8"))
+            now, then = [(tree.get(path) or {**entry, "sha": None}) for tree in (held, shared)]
+            if (sha, entry["mode"]) == (now["sha"], now["mode"]):
+                continue  # the branch has it so already: left out, the branch's stays
+            if (sha, entry["mode"]) == (then["sha"], then["mode"]):
+                not_shown.append(path)  # as the shared commit has it, so there is no change to show
+            else:
+                changed.append(entry)
+        tree_sha = await self._get_commit_tree_sha(owner, repo_name, start)
+        if changed:
+            tree_sha = await self._create_tree(owner, repo_name, changed, base_tree=tree_sha)
+        warnings = []
+        if not_shown:
+            logger.warning("The pull request into %s/%s cannot take back %s", owner, repo_name, not_shown)
+            warnings.append(f"The pull request leaves out {', '.join(sorted(not_shown))}: deleting it or setting it back "
+                            "would take back what the branch it goes to got on its own. Do that there if it is right.")
+        return await self._create_commit(owner, repo_name, commit_message, tree_sha, start), warnings
+
+    async def _merge_text(self, owner: str, repo_name: str, path: str, base: Optional[str], ours: str,
+                          theirs: str) -> Optional[bytes]:
+        """The text file ``path`` at ``theirs`` with what ``ours`` changed since ``base`` (None: it is not there), and
+        our lines where both changed the same ones; None when it is no text at one of these commits."""
+        try:
+            texts = await asyncio.gather(*(
+                self.get_file_content(owner, repo_name, path, ref=ref) for ref in (base, ours, theirs) if ref))
+            files = texts if base else [None, *texts]
+            merge = await asyncio.to_thread(
+                merge_trees, *({path: (file["content"] or "").encode("utf-8")} if file else {} for file in files), True)
+        except (UnicodeDecodeError, MergeUnavailableError) as exc:
+            logger.warning("%s of %s/%s goes into the pull request as a whole: %s", path, owner, repo_name, exc)
+            return None
+        return merge.clean.get(path)
+
+    async def _blob_entry(self, owner: str, repo_name: str, path: str, content: bytes, mode: str = _FILE_MODE) -> Dict[str, Any]:
+        """The tree entry of a file with this content, which is uploaded."""
+        return {"path": path, "mode": mode, "type": "blob", "sha": await self.create_blob(owner, repo_name, content)}
 
     async def _keep_for_pull_request(self, owner: str, repo_name: str, branch: str, own_sha: str) -> Dict[str, Any]:
         """Leave an unmergeable commit on its own branch, for a pull request."""
@@ -724,7 +931,7 @@ class GitHubService:
 
     async def _get_commit_tree_sha(self, owner: str, repo_name: str, commit_sha: str) -> Optional[str]:
         """Return the tree SHA of ``commit_sha``."""
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
                 f"{self.base_url}/repos/{owner}/{repo_name}/git/commits/{commit_sha}",
                 headers=self.headers,
@@ -737,6 +944,19 @@ class GitHubService:
         """Return the commit SHA ``branch`` points at, or None when it does not exist."""
         return await self._get_ref_sha(owner, repo_name, branch)
 
+    async def holds_commit(self, owner: str, repo_name: str, head: str, commit: str) -> bool:
+        """Whether ``commit`` is in the history of ``head``."""
+        return head == commit or await self.merge_base(owner, repo_name, head, commit) == commit
+
+    async def merge_base(self, owner: str, repo_name: str, head: str, commit: str) -> Optional[str]:
+        """The newest commit that the histories of ``head`` and ``commit`` share; None without one."""
+        try:
+            return (await self.compare_commits(owner, repo_name, commit, head))["merge_base"]
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:  # nothing in common, or no such commit any more
+                return None
+            raise
+
     async def merge_branch(
         self, owner: str, repo_name: str, base: str, head: str, commit_message: str
     ) -> Optional[str]:
@@ -746,7 +966,7 @@ class GitHubService:
         unchanged head when there was nothing to merge), or None on a merge
         conflict.
         """
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.post(
                 f"{self.base_url}/repos/{owner}/{repo_name}/merges",
                 headers=self.headers,
@@ -762,9 +982,9 @@ class GitHubService:
 
     async def delete_branch(self, owner: str, repo_name: str, branch: str) -> None:
         """Delete ``branch``. A failure is logged, not raised: the push already landed."""
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.delete(
-                f"{self.base_url}/repos/{owner}/{repo_name}/git/refs/heads/{branch}",
+                f"{self.base_url}/repos/{owner}/{repo_name}/git/refs/heads/{_url_path(branch)}",
                 headers=self.headers,
                 timeout=10
             )
@@ -781,7 +1001,7 @@ class GitHubService:
 
         When ``head`` already has an open pull request, that one is returned.
         """
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.post(
                 f"{self.base_url}/repos/{owner}/{repo_name}/pulls",
                 headers=self.headers,
@@ -798,7 +1018,7 @@ class GitHubService:
 
     async def get_pull_request_for_branch(self, owner: str, repo_name: str, branch: str) -> Optional[Dict[str, Any]]:
         """The newest pull request from ``branch`` (open, closed or merged), or None."""
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
                 f"{self.base_url}/repos/{owner}/{repo_name}/pulls",
                 headers=self.headers,
@@ -820,10 +1040,10 @@ class GitHubService:
     async def compare_commits(
         self, owner: str, repo_name: str, base: str, head: str
     ) -> Dict[str, Any]:
-        """Compare ``base...head``: how many commits ``head`` is ahead/behind and which."""
-        async with httpx.AsyncClient() as client:
+        """Compare ``base...head``: how many commits ``head`` is ahead/behind and which, and where they parted."""
+        async with _client() as client:
             response = await client.get(
-                f"{self.base_url}/repos/{owner}/{repo_name}/compare/{base}...{head}",
+                f"{self.base_url}/repos/{owner}/{repo_name}/compare/{_url_path(base)}...{_url_path(head)}",
                 headers=self.headers,
                 params={"per_page": 100},
                 timeout=15
@@ -834,12 +1054,13 @@ class GitHubService:
             "status": data.get("status", ""),
             "ahead_by": data.get("ahead_by", 0),
             "behind_by": data.get("behind_by", 0),
+            "merge_base": (data.get("merge_base_commit") or {}).get("sha"),
             "commits": [self._simplify_commit(c) for c in data.get("commits", [])],
         }
 
     async def get_commit_files(self, owner: str, repo_name: str, sha: str) -> List[str]:
         """The paths commit ``sha`` changed (a rename lists both names); GitHub's first page, up to 300."""
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
                 f"{self.base_url}/repos/{owner}/{repo_name}/commits/{sha}",
                 headers=self.headers,
@@ -857,7 +1078,7 @@ class GitHubService:
         """
         url = f"{self.base_url}/repos/{owner}/{repo_name}/topics"
         try:
-            async with httpx.AsyncClient() as client:
+            async with _client() as client:
                 response = await client.get(url, headers=self.headers, timeout=10)
                 response.raise_for_status()
                 names = response.json().get("names", [])
@@ -900,9 +1121,9 @@ class GitHubService:
         if branch:
             data["branch"] = branch
 
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.put(
-                f"{self.base_url}/repos/{owner}/{repo_name}/contents/{file_path}",
+                f"{self.base_url}/repos/{owner}/{repo_name}/contents/{_url_path(file_path)}",
                 headers=self.headers,
                 json=data,
                 timeout=30
@@ -948,8 +1169,9 @@ class GitHubService:
         repo_name: str = "",
         deployment_type: str = "webapp",
         description: Optional[str] = "",
+        baf_package: str = "besser-agentic-framework[llms]",
     ) -> str:
-        """Generate README.md content; ``description`` is the project's."""
+        """Generate README.md content; ``description`` is the project's, ``baf_package`` what a chatbot runs on."""
         about = readme_about(description, "Generated")
         if deployment_type == "chatbot":
             readme = f"""<div align=\"center\">
@@ -988,7 +1210,7 @@ The Render blueprint runs one Python web service with Streamlit UI and websocket
 ## Local Development
 
 ```bash
-pip install besser-agentic-framework[llms]=={BAF_VERSION}
+pip install "{baf_package}=={BAF_VERSION}" "{PYARROW_REQUIREMENT}"
 python <agent_name>.py
 ```
 
@@ -1031,6 +1253,7 @@ backend/           FastAPI Python backend
 agents/<name>/     BESSER conversational agents (one subfolder per agent, if any)
 render.yaml        Render deployment config
 docker-compose.yml Local development setup
+start.py           Installs, starts and opens the app on your computer
 ```
 
 ## Deploy
@@ -1042,6 +1265,12 @@ After the first deploy, pushing updates to this repo will auto-redeploy.
 
 ## Local Development
 
+**Frontend and backend, with one command** (Python 3.11 or later, on Debian and Ubuntu with the package
+`python3-venv`, and Node.js 22 or later):
+```bash
+python3 start.py
+```
+
 **Frontend:**
 ```bash
 cd frontend && npm install && npm start
@@ -1049,7 +1278,7 @@ cd frontend && npm install && npm start
 
 **Backend:**
 ```bash
-cd backend && pip install -r requirements.txt && uvicorn main_api:app --reload
+cd backend && pip install -r requirements.txt && uvicorn main_api:app --reload --host 0.0.0.0
 ```
 
 **Full stack (Docker):**
@@ -1083,7 +1312,7 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
             "content": base64.b64encode(content).decode("utf-8"),
             "encoding": "base64"
         }
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.post(
                 f"{self.base_url}/repos/{owner}/{repo_name}/git/blobs",
                 headers=self.headers,
@@ -1103,12 +1332,12 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
         payload: Dict[str, Any] = {"tree": tree}
         if base_tree:
             payload["base_tree"] = base_tree
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.post(
                 f"{self.base_url}/repos/{owner}/{repo_name}/git/trees",
                 headers=self.headers,
                 json=payload,
-                timeout=30
+                timeout=60
             )
             response.raise_for_status()
             return response.json().get("sha", "")
@@ -1128,7 +1357,7 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
             "tree": tree_sha,
             "parents": [sha for sha in (parent_sha, second_parent) if sha]
         }
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.post(
                 f"{self.base_url}/repos/{owner}/{repo_name}/git/commits",
                 headers=self.headers,
@@ -1149,7 +1378,7 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
         """
         if await self._get_ref_sha(owner, repo_name, branch):
             return
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
                 f"{self.base_url}/repos/{owner}/{repo_name}/branches",
                 headers=self.headers,
@@ -1164,9 +1393,9 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
 
     async def _get_ref_sha(self, owner: str, repo_name: str, branch: str) -> Optional[str]:
         """Get the current SHA for a branch ref, or None if it doesn't exist (or the repo has no commit)."""
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
-                f"{self.base_url}/repos/{owner}/{repo_name}/git/ref/heads/{branch}",
+                f"{self.base_url}/repos/{owner}/{repo_name}/git/ref/heads/{_url_path(branch)}",
                 headers=self.headers,
                 timeout=10
             )
@@ -1185,10 +1414,10 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
         parent_sha: Optional[str]
     ) -> None:
         """Update the branch ref if it exists, otherwise create it."""
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             if parent_sha:
                 response = await client.patch(
-                    f"{self.base_url}/repos/{owner}/{repo_name}/git/refs/heads/{branch}",
+                    f"{self.base_url}/repos/{owner}/{repo_name}/git/refs/heads/{_url_path(branch)}",
                     headers=self.headers,
                     json={"sha": commit_sha, "force": False},
                     timeout=10
@@ -1205,7 +1434,7 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
             if response.status_code == 422:
                 # Ref already exists; fall back to patch.
                 response = await client.patch(
-                    f"{self.base_url}/repos/{owner}/{repo_name}/git/refs/heads/{branch}",
+                    f"{self.base_url}/repos/{owner}/{repo_name}/git/refs/heads/{_url_path(branch)}",
                     headers=self.headers,
                     json={"sha": commit_sha, "force": False},
                     timeout=10
@@ -1242,7 +1471,7 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
         items: List[Any] = []
         next_url: Optional[str] = url
         query: Optional[Dict[str, Any]] = {**params, "per_page": _PAGE_SIZE}
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             for _ in range(max_pages):
                 response = await client.get(next_url, headers=self.headers, params=query, timeout=15)
                 response.raise_for_status()
@@ -1301,7 +1530,7 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
 
         Raises ``httpx.HTTPStatusError`` (404) when the repo does not exist or is not visible.
         """
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
                 f"{self.base_url}/repos/{owner}/{repo_name}",
                 headers=self.headers,
@@ -1331,9 +1560,9 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
         """
         params = {"ref": branch}
 
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
-                f"{self.base_url}/repos/{owner}/{repo_name}/contents/{file_path}",
+                f"{self.base_url}/repos/{owner}/{repo_name}/contents/{_url_path(file_path)}",
                 headers=self.headers,
                 params=params,
                 timeout=10
@@ -1369,9 +1598,9 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
         if path.startswith("/"):
             path = path[1:]
 
-        url = f"{self.base_url}/repos/{owner}/{repo_name}/contents/{path}"
+        url = f"{self.base_url}/repos/{owner}/{repo_name}/contents/{_url_path(path)}"
 
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
                 url,
                 headers=self.headers,
@@ -1416,7 +1645,7 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
         if ref:
             params["sha"] = ref
 
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
                 f"{self.base_url}/repos/{owner}/{repo_name}/commits",
                 headers=self.headers,
@@ -1466,9 +1695,9 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
         # Use ref (commit SHA) if provided, otherwise use branch
         params = {"ref": ref if ref else branch}
 
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
-                f"{self.base_url}/repos/{owner}/{repo_name}/contents/{file_path}",
+                f"{self.base_url}/repos/{owner}/{repo_name}/contents/{_url_path(file_path)}",
                 headers=self.headers,
                 params=params,
                 timeout=15
@@ -1486,9 +1715,9 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
             content = base64.b64decode(data["content"]).decode("utf-8")
         elif data.get("encoding") == "none" and data.get("size"):
             # Over 1 MB the JSON response carries no content; the raw media type returns it.
-            async with httpx.AsyncClient() as client:
+            async with _client() as client:
                 raw = await client.get(
-                    f"{self.base_url}/repos/{owner}/{repo_name}/contents/{file_path}",
+                    f"{self.base_url}/repos/{owner}/{repo_name}/contents/{_url_path(file_path)}",
                     headers={**self.headers, "Accept": "application/vnd.github.raw+json"},
                     params=params,
                     timeout=60
@@ -1542,9 +1771,9 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
         if existing and existing.get("sha"):
             data["sha"] = existing["sha"]
 
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.put(
-                f"{self.base_url}/repos/{owner}/{repo_name}/contents/{file_path}",
+                f"{self.base_url}/repos/{owner}/{repo_name}/contents/{_url_path(file_path)}",
                 headers=self.headers,
                 json=data,
                 timeout=30
@@ -1586,7 +1815,7 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
             }
         }
 
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.post(
                 f"{self.base_url}/gists",
                 headers=self.headers,

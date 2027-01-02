@@ -4,6 +4,7 @@ by `TFGenerator` and `PytorchGenerator` to generates code for neural
 networks based on the B-UML model.
 """
 
+import json
 import logging
 import os
 import re
@@ -14,6 +15,8 @@ from jinja2 import Environment, FileSystemLoader
 from besser.BUML.metamodel.nn import NN
 from besser.BUML.metamodel.nn.neural_network import GRULayer, LSTMLayer, SimpleRNNLayer
 from besser.generators import GeneratorInterface
+from besser.generators.generator_interface import InvalidIdentifierError
+from besser.utilities.unused_imports import head_names, without_unused
 from besser.utilities.generation_trace import (
     FileTrace, TraceRegion, extract_trace_regions, trace_source, traced_environment,
 )
@@ -26,6 +29,7 @@ from besser.generators.nn.utils_nn import (
     add_in_out_var_to_subnn,
     handle_layer,
     handle_tensorop,
+    output_activation,
     renumber_tensorop_variables,
 )
 
@@ -71,6 +75,28 @@ def remap_regions(regions, before: str, after: str) -> list:
             for r in regions if r.start_line in mapping and r.end_line in mapping]
 
 
+def require_activation_names(model: NN) -> None:
+    """Refuse an activation function that is not a (dotted) name.
+
+    One outside the known list is written into the code as it is.
+
+    Raises:
+        InvalidIdentifierError: With the layer it belongs to.
+    """
+    for module in model.modules:
+        if isinstance(module, NN):
+            require_activation_names(module)
+            continue
+        actv_func = getattr(module, "actv_func", None)
+        if actv_func and not all(part.isidentifier() for part in actv_func.split(".")):
+            raise InvalidIdentifierError(
+                f"Cannot generate the network: '{actv_func}' of layer '{module.name}' is not an activation function.")
+
+
+def _file_of(base_file_name: str, generation_type: str) -> str:
+    return f"{base_file_name[:-3]}_{generation_type}.py"
+
+
 class NNCodeGenerator(GeneratorInterface):
     """
     NNCodeGenerator is a class that implements the GeneratorInterface
@@ -101,6 +127,14 @@ class NNCodeGenerator(GeneratorInterface):
             and attributes.
 
     """
+    # The file it writes, before the code style is added to its name.
+    base_file_name = "nn.py"
+
+    @classmethod
+    def _placing_options(cls, paths, read):
+        return [{"generation_type": style} for style in ("subclassing", "sequential")
+                if _file_of(cls.base_file_name, style) in paths]
+
     def __init__(self, model: NN,
                  setup_layer: SetupLayerTF | SetupLayerTorch,
                  get_tensorop_syntax: Callable, generation_type: str,
@@ -113,6 +147,7 @@ class NNCodeGenerator(GeneratorInterface):
         self.validate_graph_structure: bool = validate_graph_structure
         model.resolve_var_chain()
         model.validate(validate_graph_structure=self.validate_graph_structure)
+        require_activation_names(model)
         self.setup_layer: SetupLayerTF | SetupLayerTorch = setup_layer
         self.get_tensorop_syntax: Callable = get_tensorop_syntax
         self.generation_type: str = generation_type
@@ -598,6 +633,8 @@ class NNCodeGenerator(GeneratorInterface):
         searched in order, with the ``strip_counter_suffix`` filter."""
         env = traced_environment(FileSystemLoader(templates_paths))
         env.globals['element_of'] = element_of
+        env.filters['uses_same_padding'] = lambda details: 'SamePadding(' in str(details)
+        env.filters['str_literal'] = lambda value: json.dumps(str(value), ensure_ascii=False)
 
         def strip_counter_suffix_filter(name):
             """Strip trailing _cN where N is one or more digits
@@ -639,7 +676,7 @@ class NNCodeGenerator(GeneratorInterface):
             None, but stores the generated code as a file
                 named nn_code.py
         """
-        file_name = f"{self.file_name[:-3]}_{self.generation_type}.py"
+        file_name = _file_of(self.file_name, self.generation_type)
         file_path = self.build_generation_path(file_name=file_name)
         templates_path = os.path.join(os.path.dirname(
             os.path.abspath(__file__)), self.template_dir, "templates")
@@ -652,7 +689,8 @@ class NNCodeGenerator(GeneratorInterface):
             generation_type=self.generation_type,
             strip_layer_counter_suffix=self.strip_layer_counter_suffix,
             has_training_aware_dropout=self.has_training_aware_dropout,
-            forward_input_var=self.forward_input_var())
+            forward_input_var=self.forward_input_var(),
+            output_activation=output_activation(self.model))
 
         # Post-process: clean excessive blank lines
         self._write_cleaned(file_name, rendered, self._clean_generated_code)
@@ -667,6 +705,11 @@ class NNCodeGenerator(GeneratorInterface):
         """
         code, regions = extract_trace_regions(rendered)
         cleaned = clean(code)
+        # A TensorFlow script imports some packages only to say at once that they are not installed.
+        if self.template_dir == "pytorch" and without_unused(code) != code:
+            cleaned = clean(without_unused(code))
+            self._unused_left_out[file_name] = (
+                cleaned, lambda previous: clean(without_unused(code, head_names(previous))))
         self._write_file(file_name, cleaned, trace_source(self.model, f"{template or self.template_name}#network"))
         trace = self.traced_files[file_name]
         self.traced_files[file_name] = FileTrace(tuple(remap_regions(regions, code, cleaned)), trace.sources)

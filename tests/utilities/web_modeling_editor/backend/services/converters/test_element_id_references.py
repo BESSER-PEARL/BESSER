@@ -202,7 +202,7 @@ def test_project_python_round_trip_keeps_ids_and_every_reference(tmp_path):
     assert components["t-books"]["data-source"] == "c-book"
     lookup = [c for c in components["t-books"]["columns"] if c["columnType"] == "lookup"]
     assert [(c["field"], c["lookupEntity"]) for c in lookup] == [("library", "c-library")]
-    assert components["b-renew"]["data-method"] == "m-renew"
+    assert components["b-renew"]["data-method-name"] == "m-renew"
     assert components["b-renew"]["data-method-class"] == "c-book"
 
     api = next(n for n in _model(back, "ComponentDiagram")["nodes"] if n["id"] == "k-api")

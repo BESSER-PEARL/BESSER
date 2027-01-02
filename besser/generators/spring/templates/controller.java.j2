@@ -23,6 +23,10 @@ public class {{ cls }}Controller {
 
     @PostMapping
     public ResponseEntity<{{ cls }}> create(@RequestBody {{ cls }} entity) {
+        // save() would replace the record that has this key
+        if (entity.get{{ id_accessor }}() != null && _{{ instance }}Service.findById(entity.get{{ id_accessor }}()).isPresent()) {
+            return ResponseEntity.status(409).build();
+        }
         {{ cls }} saved = _{{ instance }}Service.save(entity);
         return ResponseEntity.ok(saved);
     }

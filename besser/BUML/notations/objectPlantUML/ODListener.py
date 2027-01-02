@@ -7,7 +7,7 @@ else:
 from besser.BUML.metamodel.object.object import *
 from datetime import datetime
 from besser.BUML.metamodel.structural import (
-    DateType, FloatType, IntegerType, StringType
+    BooleanType, Class, DateType, FloatType, IntegerType, StringType
 )
 
 
@@ -15,6 +15,8 @@ def parse_property_value(text: str):
     """Return the typed Python value and primitive type of a propertyValue token."""
     if text.startswith('"') and text.endswith('"'):
         return text[1:-1], StringType
+    if text in ("true", "false"):
+        return text == "true", BooleanType
     if text.isdigit():
         return int(text), IntegerType
     try:
@@ -32,6 +34,7 @@ class ODListener(ParseTreeListener):
 
     def __init__(self,objs):
         self.objs = objs
+        self.classes = {}  # name -> the class of the objects written with it
 
     # Enter a parse tree produced by ODParser#objectDiagram.
     def enterObjectDiagram(self, ctx:ODParser.ObjectDiagramContext):
@@ -54,7 +57,11 @@ class ODListener(ParseTreeListener):
     # Enter a parse tree produced by ODParser#objectName.
     def enterObjectName(self, ctx:ODParser.ObjectNameContext):
 
-        self.obj = Object(name = ctx.getText(),classifier= "not found", slots = [])
+        class_name = ctx.parentCtx.className()
+        classifier = "not found"
+        if class_name is not None:
+            classifier = self.classes.setdefault(class_name.getText(), Class(class_name.getText()))
+        self.obj = Object(name = ctx.getText(),classifier= classifier, slots = [])
         self.objs.append(self.obj)
 
         # print(ctx.getText())
@@ -128,10 +135,13 @@ class ODListener(ParseTreeListener):
 
     # Exit a parse tree produced by ODParser#linkDeclaration.
     def exitLinkDeclaration(self, ctx:ODParser.LinkDeclarationContext):
-        linkParts = ctx.getText().split(":")[0].split(self.linkType)
-        linkName = ctx.getText().split(":")[1]
-        obj1 = self.getObject(linkParts[0])
-        obj2 = self.getObject(linkParts[1])
+        ends = [end.getText() for end in ctx.linkObjectName()]
+        obj1, obj2 = (self.getObject(end) for end in ends)
+        for end, found in zip(ends, (obj1, obj2)):
+            if found is None:
+                raise ValueError(f"Line {ctx.start.line}: the link '{ends[0]} {self.linkType} {ends[1]}' names the object "
+                                 f"'{end}', which is not declared before it. Write: Object {end} : ClassName")
+        linkName = ctx.linkName().getText().strip('"').replace(" ", "_") if ctx.linkName() else "_".join(ends)
         prop = Property(name = linkName, type= 'NF')
         linkEndLeft = LinkEnd(linkName,prop, obj1)
         linkEndRight = LinkEnd(linkName,prop, obj2)

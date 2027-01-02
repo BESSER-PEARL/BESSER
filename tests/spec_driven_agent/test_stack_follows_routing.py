@@ -1,14 +1,11 @@
-"""The stack a run builds is the routing answer's, not a keyword in the request.
+"""The stack a run builds is the routing answer's, and nothing is written for it before the agent.
 
-Phase 0.5 picked its manifest template from bare words of the request. A
-domain word ("a cargo tracking company", "a model rocket club", "rust-proof
-paint", "a Kotlin user-group meetup") planted a Rust or Kotlin manifest in a
-Go, NestJS or FastAPI run, and the inventory told Phase 2 to build on it. The
-system prompt's idiom block came from the same words: "rust-proof paint" put
-the Rust (axum) block (about 170 tokens) into a FastAPI run's prompt, and "a
-FastAPI backend for a model rocket club" got it instead of the Python block. The routing call already decided the stack
-(``unsupported_stack``). The keywords are kept only for the manifest of runs with no
-routing answer; the idiom block follows the routing answer alone.
+A minimal manifest used to be planted for some stacks, chosen by keyword: a
+Java + Maven request got a Kotlin ``build.gradle.kts``, an actix one a
+``Cargo.toml`` with axum, and the planted file made the prompt say "extending a
+deterministic scaffold" and "ignore" the stack the user named. The system
+prompt's idiom block follows the routing answer too, never the request's words
+("rust-proof paint").
 """
 
 import pytest
@@ -37,45 +34,39 @@ class _Selector:
         return {"content": [{"type": "tool_use", "input": dict(self.answer)}]}
 
 
-def _routed_phase0_5(tmp_path, model, instructions, answer):
+def _routed(tmp_path, model, instructions, answer):
     orch = LLMOrchestrator(llm_client=_Selector(answer), domain_model=model,
                            output_dir=str(tmp_path), enable_tracing=False,
                            enable_checkpointing=False)
     orch._instructions = instructions
     orch._select_generator(instructions)
-    # Phase 1 wrote nothing: no generator fits, or the chosen one failed.
-    orch._run_phase0_5_metadata(instructions)
     return orch
 
 
-@pytest.mark.parametrize("instructions, answer", [
-    ("Build a REST API in Go for a cargo tracking company.",
-     {**API, "unsupported_stack": "Go", "generator": "NONE"}),
-    ("Build a NestJS backend for a model rocket club: members, launches, rockets.",
-     {**API, "unsupported_stack": "NestJS", "generator": "NONE"}),
-    ("Build an Express API for a Kotlin user-group meetup calendar.",
-     {**API, "unsupported_stack": "Express", "generator": "NONE"}),
-    # A Python web app whose FastAPI scaffold failed.
-    ("A web app for a paint shop selling rust-proof coatings.",
-     {**WEB, "unsupported_stack": "", "generator": "generate_fastapi_backend"}),
+@pytest.mark.parametrize("stack", [
+    "Java + Spring Boot (Maven)", "Kotlin + Ktor", "Rust + Actix", "Next.js", "Go",
 ])
-def test_a_domain_word_plants_no_manifest(tmp_path, library_book_author_model, instructions, answer):
-    orch = _routed_phase0_5(tmp_path, library_book_author_model, instructions, answer)
-    assert orch._phase0_5_stack is None
-    assert list(tmp_path.iterdir()) == []
-    assert "Phase 0.5" not in orch._inventory
+def test_a_stack_no_generator_builds_starts_from_an_empty_workspace(tmp_path, monkeypatch, library_book_author_model, stack):
+    instructions = f"Build the library API with {stack}."
+    orch = LLMOrchestrator(llm_client=_Selector({**API, "unsupported_stack": stack, "generator": "NONE"}),
+                           domain_model=library_book_author_model, output_dir=str(tmp_path),
+                           enable_tracing=False, enable_checkpointing=False)
+    seen = {}
 
+    class Reached(BaseException):
+        pass
 
-@pytest.mark.parametrize("instructions, stack, manifest", [
-    ("Build the library backend in Rust with Axum.", "Rust + Axum", "Cargo.toml"),
-    ("Build the library service on the JVM, Spring Boot please.", "Spring Boot", "build.gradle.kts"),
-])
-def test_the_routed_stack_still_gets_its_manifest(tmp_path, library_book_author_model,
-                                                  instructions, stack, manifest):
-    orch = _routed_phase0_5(tmp_path, library_book_author_model, instructions,
-                            {**API, "unsupported_stack": stack, "generator": "NONE"})
-    assert (tmp_path / manifest).is_file()
-    assert manifest in orch._inventory
+    def phase2(text, extra_issues=None):
+        seen.update(files=sorted(p.name for p in tmp_path.iterdir()), prompt=orch._build_system_prompt(text))
+        raise Reached
+
+    monkeypatch.setattr(orch, "_run_phase2", phase2)
+    with pytest.raises(Reached):
+        orch.run(instructions)
+    assert seen["files"] == []
+    assert "No generator produced a scaffold" in seen["prompt"]
+    assert "ignore that and use the one that is already generated" not in seen["prompt"]
+    assert "Every project must ship the STANDARD project" in seen["prompt"]
 
 
 # -- the idiom block in the system prompt ------------------------------------
@@ -103,6 +94,6 @@ def test_without_a_routing_answer_there_is_no_idiom_block():
 
 def test_the_run_prompt_carries_no_rust_block_for_rust_proof_paint(tmp_path, library_book_author_model):
     instructions = "A web app for a paint shop selling rust-proof coatings."
-    orch = _routed_phase0_5(tmp_path, library_book_author_model, instructions,
+    orch = _routed(tmp_path, library_book_author_model, instructions,
                             {**WEB, "unsupported_stack": "", "generator": "generate_fastapi_backend"})
     assert RUST_IDIOMS not in orch._build_system_prompt(instructions)

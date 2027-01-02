@@ -312,6 +312,20 @@ class TestSerializeDomainModel:
         assert "describe" in inherited_names
         assert "area" not in inherited_names  # overridden, skipped
 
+    def test_an_inherited_method_comes_from_the_nearest_ancestor_that_declares_it(self):
+        """``Puppy`` inherits ``speak`` as ``Dog`` overrides it, not ``Animal``'s original."""
+        animal = Class(name="Animal")
+        animal.methods = {Method(name="speak", code="return 'animal'"), Method(name="sleep")}
+        dog = Class(name="Dog")
+        dog.methods = {Method(name="speak", code="return 'dog'")}
+        puppy = Class(name="Puppy")
+        model = DomainModel(name="Zoo", types={animal, dog, puppy}, generalizations={
+            Generalization(general=animal, specific=dog), Generalization(general=dog, specific=puppy)})
+
+        puppy_data = next(c for c in serialize_domain_model(model)["classes"] if c["name"] == "Puppy")
+        assert [(m["name"], m["from"], m.get("body")) for m in puppy_data["inherited_methods"]] == [
+            ("sleep", "Animal", None), ("speak", "Dog", "return 'dog'")]
+
 
 class _FakeClassifier:
     def __init__(self, name):
@@ -619,3 +633,27 @@ def test_attribute_value_range_reaches_the_agent():
     assert (attrs["age"]["min_value"], attrs["age"]["max_value"]) == (0, 130)
     assert attrs["price"]["min_value"] == 0.5 and "max_value" not in attrs["price"]
     assert "min_value" not in attrs["name"] and "max_value" not in attrs["name"]
+
+
+def test_attribute_max_length_reaches_the_agent():
+    """An attribute's optional max length is in its entry, and absent when unset."""
+    code = Property(name="code", type=PrimitiveDataType("str"), max_length=50)
+    note = Property(name="note", type=PrimitiveDataType("str"))
+    item = Class(name="Item", attributes={code, note})
+    result = serialize_domain_model(DomainModel(name="M", types={item}))
+
+    attrs = {a["name"]: a for a in result["classes"][0]["attributes"]}
+    assert attrs["code"]["max_length"] == 50
+    assert "max_length" not in attrs["note"]
+
+
+def test_attribute_precision_and_scale_reach_the_agent():
+    """A float attribute's (precision, scale) is in its entry, and absent when unset."""
+    price = Property(name="price", type=PrimitiveDataType("float"), precision=10, scale=2)
+    weight = Property(name="weight", type=PrimitiveDataType("float"))
+    item = Class(name="Item", attributes={price, weight})
+    result = serialize_domain_model(DomainModel(name="M", types={item}))
+
+    attrs = {a["name"]: a for a in result["classes"][0]["attributes"]}
+    assert (attrs["price"]["precision"], attrs["price"]["scale"]) == (10, 2)
+    assert "precision" not in attrs["weight"] and "scale" not in attrs["weight"]

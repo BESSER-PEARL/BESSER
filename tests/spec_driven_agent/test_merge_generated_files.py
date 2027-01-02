@@ -10,6 +10,7 @@ old model finished 78% again.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -19,7 +20,7 @@ import pytest
 
 pygit2 = pytest.importorskip("pygit2")
 
-from besser.utilities import three_way_merge
+from besser.BUML.metamodel.structural import Class, IntegerType, Multiplicity, Property, StringType  # noqa: E402
 import besser.spec_driven_agent.pipeline.regeneration as regeneration_module  # noqa: E402
 import besser.spec_driven_agent.state.generator_output as generator_output_module  # noqa: E402
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator  # noqa: E402
@@ -265,6 +266,52 @@ def test_the_router_of_a_removed_class_is_deleted(app):
     assert "backend/routers/library.py" in regeneration.removed
 
 
+@pytest.mark.parametrize("library, least, words", [
+    (None, 0, ["Least", "Optional", "Statement"]),  # every backend says "a whole number" now (bal_stdlib.py)
+    ("Library", 0, ["Least"]),
+    ("Library", 1, ["Short"]),
+], ids=["no links", "optional links", "required links"])
+def test_the_router_of_a_removed_class_is_deleted_when_its_name_is_no_word_of_the_code(
+        tmp_path, library, least, words):
+    """A dropped file whose name another file still says is kept, unless that file is what the generator writes for
+    the new model: the generated code has many ordinary words (Order, Parent, Wait) that name no class there.
+
+    ``words`` are those that only the code of that app would have."""
+    names = ["Order", "Table", "Cascade", "Circle", "Direction", "Parent", "Stay", "Stuck", "Trip", "Two", "Union", "Wait", "Zip", *words]
+
+    def model(*more):
+        shelf = shelf_model(library=library)
+        for association in shelf.associations:
+            for end in association.ends:
+                end.multiplicity = Multiplicity(least, end.multiplicity.max)
+        if not library:  # the check of a number says "a whole number"
+            for book in shelf.get_classes():
+                book.attributes = {attribute for attribute in book.attributes if attribute.type is StringType}
+        shelf.types = shelf.types | {Class(name, attributes={Property(name="label", type=StringType)}) for name in more}
+        return shelf
+
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    generate_backend(workspace, model(*names))
+
+    regeneration = _regenerate(workspace, model())
+
+    assert regeneration.kept_in_use == []
+    assert sorted(regeneration.removed) == sorted(f"backend/routers/{name.lower()}.py" for name in names)
+
+
+@pytest.mark.parametrize("path", ["backend/database_update.py", "backend/reports.py"], ids=["edited", "own file"])
+def test_the_router_of_a_removed_class_stays_while_the_apps_own_code_uses_it(app, path):
+    """An edit in a generated file counts as much as a file the generator never wrote."""
+    with open(app / path, "a", encoding="utf-8") as handle:
+        handle.write("\nfrom routers import library\n")
+
+    regeneration = _regenerate(app, shelf_model(library=None))
+
+    assert "backend/routers/library.py" in regeneration.kept_in_use
+    assert (app / "backend/routers/library.py").is_file()
+
+
 def test_a_refused_delete_is_reported_and_the_rest_still_lands(app):
     """An unguarded delete raised after the writes, so the store and the note were never written."""
     router = app / "backend" / "routers" / "library.py"
@@ -341,6 +388,123 @@ def test_a_pending_file_still_missing_the_change_stays_pending(app):
     assert ORM in load_generator_output(str(app), "backend").pending
     update = next(u for u in second.to_update if u.path == ORM)
     assert any("isbn" in line for line, _ in update.added)
+
+
+_PAGES = "    pages: Mapped_[int] = mapped_column(Integer_)\n"
+_EDITED_PAGES = "    pages: Mapped_[int] = mapped_column(Integer_, index=True)\n"
+_EDITED_NAME = '    name: Mapped_[str] = mapped_column(Text_().with_variant(String_(4000), "oracle"))\n'
+
+
+def _shelf(pages=IntegerType, optional=False, **kwargs):
+    """``shelf_model`` with ``Book.pages`` of another type or optional, or without it (``pages=None``)."""
+    model = shelf_model(**kwargs)
+    book = model.get_class_by_name("Book")
+    if pages is None:
+        book.attributes = {a for a in book.attributes if a.name != "pages"}
+    else:
+        attribute = next(a for a in book.attributes if a.name == "pages")
+        attribute.type, attribute.is_optional = pages, optional
+    return model
+
+
+# What the first change is, the lines the agent writes for it, and the text it leaves when it does not.
+_CHANGES = {
+    "made_optional": ({"optional": True}, "    pages: Mapped_[Optional_[int]] = mapped_column(Integer_, index=True)\n"),
+    "made_optional_without_the_aliases": (
+        {"optional": True}, "    pages: Mapped_[int | None] = mapped_column(Integer_, nullable=True, index=True)\n"),
+    "other_type": ({"pages": StringType}, "    pages: Mapped_[str] = mapped_column(String_(40), index=True)\n"),
+    "removed": ({"pages": None}, ""),
+}
+
+
+def _second_change(app, change, applied):
+    """The app with an edited ``pages`` column, after ``change`` was left to the agent, which wrote
+    ``applied``, and after class Author was added next."""
+    _replace(app / ORM, _PAGES, _EDITED_PAGES)
+    first = _regenerate(app, _shelf(**change), previous_model=shelf_model())
+    assert any(u.path == ORM for u in first.to_update)
+    if applied is not None:
+        _replace(app / ORM, _EDITED_PAGES, applied)
+    return _regenerate(app, _shelf(author=True, **change), previous_model=_shelf(**change))
+
+
+@pytest.mark.parametrize("name", sorted(_CHANGES))
+def test_a_change_without_a_new_name_the_agent_left_out_stays_pending(app, name):
+    """Only the names a change added were looked for. A change that adds none (optional, another type, a
+    removal) counted as applied: the next edit run told the agent nothing about it, the column stayed NOT
+    NULL while the schema said optional, and a create without it answered 409."""
+    second = _second_change(app, _CHANGES[name][0], None)
+    assert second.caught_up == []
+    assert ORM in load_generator_output(str(app), "backend").pending
+    update = next(u for u in second.to_update if u.path == ORM)
+    assert "pages" in "".join(str(line) for line in (*update.added, *update.removed))
+
+
+@pytest.mark.parametrize("name", sorted(_CHANGES))
+def test_a_change_without_a_new_name_the_agent_applied_is_merged_again(app, name):
+    change, applied = _CHANGES[name]
+    second = _second_change(app, change, applied)
+    assert second.caught_up == [ORM]
+    text = (app / ORM).read_text(encoding="utf-8")
+    assert "class Author(Base):" in text and applied in text
+    assert ORM not in load_generator_output(str(app), "backend").pending
+
+
+def test_an_import_the_change_no_longer_needs_does_not_keep_the_file_pending():
+    old = "from datetime import date as dt_date\nclass Loan(Base):\n    due: Mapped_[dt_date] = mapped_column(Date_)\n"
+    new = "class Loan(Base):\n    pass\n"
+    agent = "from datetime import date as dt_date\nclass Loan(Base):\n    pass  # by hand\n"
+    assert regeneration_module._has_change(old, new, agent, set())
+    assert not regeneration_module._has_change(old, new, old, set())
+
+
+def test_a_change_applied_in_part_stays_pending(app):
+    """``isbn`` was added by the agent, ``pages`` was not made optional."""
+    second = _second_change(app, {"optional": True, "isbn": True}, _EDITED_PAGES + _HAND_WRITTEN_ISBN)
+    assert second.caught_up == [] and any(u.path == ORM for u in second.to_update)
+
+
+CONTRACT = "backend/api_contract.json"
+
+
+def _describe_pages(text: str) -> str:
+    """A custom key beside ``nullable`` in each entry of ``pages`` of the contract."""
+    return re.sub(r'("name": "pages",[^}]*?)"nullable"', r'\1"description": "number of pages", "nullable"', text)
+
+
+@pytest.mark.parametrize("applied", ["whole", "in part", "not"])
+def test_a_contract_with_the_whole_change_is_merged_again(app, tmp_path, applied):
+    """Making ``pages`` optional changes only lines that also stand elsewhere in the contract
+    (``"nullable": true``). Compared as sets of lines nothing had changed, so a contract with the whole
+    change stayed pending and went to the agent once more."""
+    optional = _shelf(optional=True)
+    generated = _fresh(tmp_path, optional)[CONTRACT].decode("utf-8")
+    contract = app / CONTRACT
+    edited = _describe_pages(contract.read_text(encoding="utf-8"))
+    contract.write_text(edited, encoding="utf-8")
+    first = _regenerate(app, optional, previous_model=shelf_model())
+    assert any(u.path == CONTRACT for u in first.to_update)
+
+    agents = json.loads(edited if applied == "not" else _describe_pages(generated))
+    if applied == "in part":
+        book = next(entity for entity in agents["entities"] if entity["name"] == "Book")
+        next(entry for entry in book["write"] if entry["name"] == "pages")["nullable"] = False
+    contract.write_text(json.dumps(agents, indent=2) + "\n", encoding="utf-8")
+    second = _regenerate(app, _shelf(optional=True, author=True), previous_model=optional)
+
+    assert (CONTRACT in second.caught_up) == (applied == "whole")
+    assert (CONTRACT in load_generator_output(str(app), "backend").pending) == (applied != "whole")
+
+
+def test_a_class_the_agent_did_not_remove_stays_pending(app):
+    _replace(app / ORM, _EDITED_NAME, _EDITED_NAME.replace('"oracle"))', '"oracle"), index=True)'))
+    first = _regenerate(app, shelf_model(library=None), previous_model=shelf_model())
+    assert any(u.path == ORM for u in first.to_update)
+
+    second = _regenerate(app, shelf_model(library=None, isbn=True), previous_model=shelf_model(library=None))
+
+    assert second.caught_up == [] and "class Library(Base):" in (app / ORM).read_text(encoding="utf-8")
+    assert ORM in load_generator_output(str(app), "backend").pending
 
 
 def test_a_renamed_class_whose_edit_conflicts_is_left_to_the_agent(app):
@@ -431,9 +595,9 @@ def test_a_store_check_that_cannot_run_is_reported(app, monkeypatch):
     real = regeneration_module._generate
     calls = []
 
-    def first_fails(generator, model, out_dir, app_name=None):
+    def first_fails(generator, model, *rest):
         calls.append(model)
-        return (None, "the generator failed: boom") if len(calls) == 1 else real(generator, model, out_dir, app_name)
+        return (None, "the generator failed: boom") if len(calls) == 1 else real(generator, model, *rest)
 
     monkeypatch.setattr(regeneration_module, "_generate", first_fails)
     regeneration = _regenerate(app, shelf_model(isbn=True), previous_model=shelf_model())
@@ -575,7 +739,7 @@ def test_a_store_over_the_size_cap_is_not_read(app, monkeypatch):
 
 
 def test_without_pygit2_edited_files_are_left_to_the_agent(app, monkeypatch):
-    monkeypatch.setattr(three_way_merge, "pygit2", None)
+    monkeypatch.setitem(sys.modules, "pygit2", None)
     _append(app / SCHEMAS, "# validated by hand")
 
     regeneration = _regenerate(app, shelf_model(isbn=True))

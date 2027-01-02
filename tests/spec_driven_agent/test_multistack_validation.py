@@ -428,7 +428,7 @@ def test_go_vet_offline_module_errors_emit_validation_unverified(tmp_path, monke
     _fake_go(monkeypatch, returncode=1, stderr=stderr)
     issues = toolchain._collect_go_issues(workspace)
     assert len(issues) == 1
-    assert issues[0].startswith("validation unverified: go [backend]")
+    assert issues[0].startswith("validation unverified: the Go compiler [backend] did not run")
     classified = _classify_issue(issues[0])
     assert is_not_confirmed(classified) and not is_completion_issue(classified)
 
@@ -452,7 +452,7 @@ def test_go_vet_runner_failures_emit_validation_unverified(tmp_path, monkeypatch
     monkeypatch.setattr(sandbox_mod, "run_confined", _boom)
     issues = toolchain._collect_go_issues(workspace)
     assert len(issues) == 1
-    assert issues[0].startswith("validation unverified: go [backend]")
+    assert issues[0].startswith("validation unverified: the Go compiler [backend] did not run")
     assert not is_completion_issue(_classify_issue(issues[0]))
 
 
@@ -466,7 +466,7 @@ def test_go_vet_real_errors_emit_go_blockers_and_truncate(tmp_path, monkeypatch)
     assert len(issues) == 11
     assert issues[0] == "go [backend]: ./main.go:1:5: undefined: broken_1"
     assert _classify_issue(issues[0]).severity == "blocker"
-    assert finding_families(issues[0]) == {("toolchain", "backend")}
+    assert finding_families(issues[0]) == {("go", "backend")}
     assert issues[-1] == "go [backend]: (+2 more errors truncated)"
     assert _classify_issue(issues[-1]).severity == "style"
     assert toolchain._toolchain_commands_for([_classify_issue(issues[0])], shell_tools=False) == [

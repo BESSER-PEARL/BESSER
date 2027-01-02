@@ -264,10 +264,50 @@ def test_a_created_record_whose_text_no_opened_screen_shows_is_reported(shop, mo
 
 
 def test_a_record_the_api_does_not_list_is_not_checked():
-    created = {"Order": {"path": "/order/", "texts": ["p1-order-title"]}}
+    created = {"Order": {"path": "/order/", "texts": ["p1-order-title"], "expected": ["p1-order-title"]}}
     screens = [{"route": "/", "found": [], "calls": []}]
     assert ui_probe._data_findings("[web]", created, {}, {"Order": {"status": 401, "listed": False}}, screens) == [
         "screen warning: [web] not checked: records on the screens: Order (GET /order/ answered 401)"]
+
+
+def test_a_record_whose_only_text_is_optional_is_looked_for_but_not_missed(tmp_path):
+    """Its row may be on a screen without its notes: not found means not checked, never a warning."""
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
+    from besser.generators.backend import BackendGenerator
+
+    pytest.importorskip("fastapi")
+    model = DomainModel(name="Clinic", types={
+        Class(name="Visit", attributes={Property(name="minutes", type=IntegerType),
+                                        Property(name="notes", type=StringType, is_optional=True)}),
+        Class(name="Site", attributes={Property(name="url", type=StringType)}),
+        Class(name="Doctor", attributes={Property(name="name", type=StringType),
+                                         Property(name="photo", type=StringType, is_optional=True)}),
+        Class(name="Weight", attributes={Property(name="grams", type=IntegerType)})})
+    BackendGenerator(model=model, output_dir=str(tmp_path / "backend")).generate()
+    created, skipped = ui_probe._seed(str(tmp_path / "backend"), str(tmp_path / "seed.db"), str(tmp_path), model, 60)
+
+    assert skipped == {"Weight": "it has no text field to look for"}
+    assert re.fullmatch(r"p\d-visit-notes", created["Visit"]["texts"][0]) and created["Visit"]["expected"] == []
+    assert re.fullmatch(r"https://example.com/probe/\d", created["Site"]["texts"][0]) and not created["Site"]["expected"]
+    # A required text is enough to look for: the optional one is left out, as a user may.
+    assert created["Doctor"]["texts"] == created["Doctor"]["expected"] and len(created["Doctor"]["texts"]) == 1
+
+    listed = {name: {"status": 200, "listed": True} for name in created}
+    shown = [{"route": "/", "calls": [], "found": [created["Visit"]["texts"][0], created["Doctor"]["texts"][0]]}]
+    assert ui_probe._data_findings("[web]", created, {}, listed, shown) == [
+        "screen warning: [web] not checked: records on the screens: "
+        "Site (its only text is optional or a link, and no opened screen shows it)"]
+    missing, unchecked = ui_probe._data_findings("[web]", created, {}, listed, [{"route": "/", "found": []}])
+    assert "created a Doctor" in missing and "Site (" in unchecked and "Visit (" in unchecked
+
+
+def test_an_image_at_a_sample_text_is_no_broken_image():
+    def parts(path):
+        return ui_probe._screen_findings({"rendered": True, "idle": True, "requests": [
+            {"type": "Image", "method": "GET", "url": f"http://127.0.0.1:1/{path}", "status": 404}]}, True)[0]
+
+    assert parts("p3-doctor-photo") == []
+    assert parts("logo.png") == ["GET /logo.png answered 404"]
 
 
 def test_a_record_the_check_could_not_create_blames_the_sample_not_the_app():
@@ -632,8 +672,8 @@ def test_a_check_the_time_limit_stopped_before_any_screen_did_not_run(tmp_path, 
 def test_every_frontend_shares_one_deadline(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(ui_probe, "find_browser", lambda: "chromium")
-    monkeypatch.setattr(ui_probe, "_probe_project", lambda output, rel, browser, backend, model, deadline:
-                        seen.append(deadline) or {"issues": [], "screens": [], "candidates": []})
+    monkeypatch.setattr(ui_probe, "_probe_project", lambda output, rel, browser, backend, model, deadline, forms:
+                        seen.append(deadline) or {"issues": [], "screens": [], "candidates": [], "forms": []})
     started = time.monotonic()
     collect_screen_report(str(tmp_path), ["web", "admin"], timeout=10_000)
     assert len(seen) == 2 and seen[0] == seen[1]
@@ -690,6 +730,21 @@ def test_the_backend_answers_on_every_local_port_the_bundle_calls(tmp_path):
     assert ui_probe._bundle_backend_ports(str(tmp_path)) == [8130, 8000]
     (tmp_path / "a.js").write_text('fetch("/api/x")', encoding="utf-8")
     assert ui_probe._bundle_backend_ports(str(tmp_path)) == [8000]
+
+
+@pytest.mark.parametrize("address", [
+    # The generated client, as Vite builds it.
+    '`http://${((e=globalThis.location)==null?void 0:e.hostname)||"localhost"}:8000`.replace(/\\/+$/,"")',
+    '`${window.location.protocol}//${window.location.hostname}:8000`',
+    '"http://"+location.hostname+":8000"',
+])
+def test_the_backend_answers_on_the_port_the_bundle_calls_on_the_pages_host(tmp_path, address):
+    """The app calls the host it was opened on, so its bundle holds no ``localhost:8000``: another local service
+    the app names was taken for the backend's address, and the backend answered on that port alone."""
+    (tmp_path / "a.js").write_text(f'const A={address};fetch("http://localhost:11434/api/tags");'
+                                   'new WebSocket(`ws://${location.hostname}:8765`)', encoding="utf-8")
+
+    assert sorted(ui_probe._bundle_backend_ports(str(tmp_path))) == [8000, 11434]
 
 
 def test_screen_findings_never_block_and_read_for_the_user():
@@ -1007,3 +1062,88 @@ def test_a_build_failure_hides_the_screens():
     hidden = hidden_families(["frontend build [frontend]: src/App.jsx: Unexpected token"])
     assert ("screens", "") in hidden
     assert could_not_run("screen crash: [frontend] every one of the 3 opened screen(s) threw", hidden)
+
+
+# ------------------------------------------------------------ an app that asks for a sign-in
+
+_BEHIND_A_SIGN_IN = """<!doctype html><title>Shop</title><body><script type="module">
+const session = JSON.parse(localStorage.getItem("besser.session") ?? "null");
+const send = (method, body) => fetch("http://localhost:PORT/customer/", { method, body,
+  headers: { "content-type": "application/json", ...(session && { authorization: `Bearer ${session.token}` }) } });
+if (!session) document.body.innerHTML = "<h1>Sign in</h1><form><input type=password><button>Sign in</button></form>";
+else {
+  const show = async () => { list.textContent = JSON.stringify(await (await send("GET")).json()); };
+  document.body.innerHTML = '<p id="list"></p><form id="add"><input name="name"><button>Add customer</button></form>';
+  add.onsubmit = async (event) => {
+    event.preventDefault();
+    await send("POST", JSON.stringify({ name: add.elements.name.value }));
+    show();
+  };
+  show();
+}
+</script>"""
+
+
+@pytest.fixture
+def behind_a_sign_in(tmp_path, monkeypatch):
+    """An app with BESSER's accounts, whose one page shows the data only to whoever is signed in; and its check."""
+    for package in ("argon2", "limits"):
+        pytest.importorskip(package)
+    from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
+    from besser.generators.backend import BackendGenerator
+
+    model = DomainModel(name="Shop", types={Class(name="Customer", attributes={Property(name="name", type=StringType)})})
+    BackendGenerator(model, output_dir=str(tmp_path / "backend"), accounts=True).generate()
+    port = _free_port()
+    (tmp_path / "frontend" / "src").mkdir(parents=True)
+    (tmp_path / "frontend" / "dist").mkdir()
+    (tmp_path / "frontend" / "package.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "frontend" / "dist" / "index.html").write_text(
+        _BEHIND_A_SIGN_IN.replace("PORT", str(port)), encoding="utf-8")
+    monkeypatch.setattr(ui_probe, "_bundle_backend_ports", lambda site: [port])
+    return lambda: collect_screen_report(str(tmp_path), ["frontend"], domain_model=model)
+
+
+@needs_browser
+def test_the_check_signs_in_and_sees_the_data_and_the_forms(behind_a_sign_in):
+    # It opened every screen signed out: of an app with a sign-in it saw that page and nothing else.
+    report = behind_a_sign_in()
+    assert _delivered(report["issues"]) == []
+    assert [screen["route"] for screen in report["screens"]] == ["/", "/"]  # signed out, then signed in
+    assert [(form["route"], form["status"], form["shown"]) for form in report["forms"]] == [("/", 200, True)]
+
+
+@needs_browser
+def test_a_check_that_cannot_sign_in_says_what_it_saw(behind_a_sign_in, monkeypatch):
+    real = ui_probe._run_driver
+
+    def refused(config, **kwargs):
+        config["backend"]["sign_in"]["password"] = "another-password"
+        return real(config, **kwargs)
+
+    monkeypatch.setattr(ui_probe, "_run_driver", refused)
+    report = behind_a_sign_in()
+    [said] = [issue for issue in report["issues"] if "sign in" in issue]
+    assert "not checked: the screens behind the sign-in" in said and "saw only the page to sign in on" in said
+    assert _classify_issue(said).severity == "warning"
+    assert user_sentence(said) == ("The screens behind the sign-in could not be checked in a browser: the check saw only "
+                                   "the page to sign in on.")
+    assert report["forms"] == []
+
+
+@pytest.mark.parametrize("accounts, sign_in", [("ACCOUNTS = ['cash']", False), ('__tablename__ = "besser_account"', True)])
+def test_only_an_app_with_bessers_accounts_is_signed_in_to(tmp_path, monkeypatch, accounts, sign_in):
+    root = tmp_path / "workspace"
+    shutil.copytree(FIXTURE, root)
+    (root / "backend" / "accounts.py").write_text(accounts + "\n", encoding="utf-8")
+    monkeypatch.setattr(ui_probe, "find_browser", lambda: "chromium")
+    monkeypatch.setattr(ui_probe, "_seed", lambda *_, **__: ({}, {}))
+    configs = []
+    monkeypatch.setattr(ui_probe, "_run_driver", lambda config, **_: configs.append(config) or {"not_run": "stopped here"})
+    collect_screen_report(str(root), ["frontend"])
+    assert bool(configs[0]["backend"]["sign_in"]) is sign_in
+
+
+def test_a_finding_of_the_page_seen_signed_out_says_so():
+    said = "screen warning: [frontend] route / signed out: not checked: the check could not finish this screen: closed"
+    assert _classify_issue(said).severity == "warning" and "could not be checked" in user_sentence(said)

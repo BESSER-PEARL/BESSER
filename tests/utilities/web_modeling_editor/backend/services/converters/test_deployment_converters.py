@@ -273,6 +273,15 @@ class TestDeploymentObjectToJson:
         assert len(entries) == 1
         assert entries[0]["data"]["stereotype"] == "device"
 
+    @pytest.mark.parametrize("name, counts", [("worker", []), ("worker [3]", [3])])
+    def test_a_nested_artifact_has_a_relation_only_for_its_multiplicity(self, name, counts):
+        node = Node(name="VM", nested_artifacts={Artifact(name="worker")})
+        diagram = deployment_object_to_json(DeploymentModel(name="m", nodes={node}))
+        next(n for n in diagram["nodes"] if n["type"] == "deploymentArtifact")["data"]["name"] = name
+        model = process_deployment_diagram({"title": "m", "model": diagram})
+        assert [r.multiplicity.max for r in model.relationships] == counts
+        assert [a.name for n in model.nodes for a in n.nested_artifacts] == ["worker"]
+
     def test_artifact_emits_multiplicity_in_name(self):
         node = Node(name="VM")
         artifact = Artifact(name="worker")
@@ -297,6 +306,20 @@ class TestDeploymentObjectToJson:
         out = deployment_object_to_json(model)
         artifact_entry = [n for n in out["nodes"] if n["type"] == "deploymentArtifact"][0]
         assert artifact_entry["data"]["name"] == "worker"
+
+    @pytest.mark.parametrize("name, imported, multiplicity, shown", [
+        ("Coder", "Coder [1]", Multiplicity(1, 1), "Coder [1]"),  # as it was imported
+        ("Coder", "Coder [3]", None, "Coder [3]"),  # deployed on no node: the count is only in the name
+        ("Coder", "Coder [3]", Multiplicity(1, 1), "Coder"),  # the count was changed since
+        ("Tester", "Coder [1]", Multiplicity(1, 1), "Tester"),  # the artifact was renamed since
+    ])
+    def test_the_imported_name_does_not_hide_a_change(self, name, imported, multiplicity, shown):
+        artifact = Artifact(name=name, layout={"original_name": imported})
+        node = Node(name="Server")
+        relations = {DeploymentRelation(artifact, node, multiplicity=multiplicity)} if multiplicity else set()
+        model = DeploymentModel(name="M", nodes={node}, artifacts={artifact}, relationships=relations)
+        emitted = next(n for n in deployment_object_to_json(model)["nodes"] if n["type"] == "deploymentArtifact")
+        assert emitted["data"]["name"] == shown
 
     def test_deployment_relation_and_communication_path_both_emit_association(self):
         n1 = Node(name="N1")

@@ -62,19 +62,14 @@ from rdflib import BNode, Literal, URIRef
 from rdflib.namespace import OWL, RDF, RDFS
 
 from besser.BUML.metamodel.kg import (
-    KGClass,
-    KGIndividual,
     KGNode,
     KGNodeConstraint,
-    KGProperty,
     KGPropertyConstraint,
     KnowledgeGraph,
 )
 from besser.BUML.notations.kg_rdf._common import (
     KGConversionWarning,
     add_warning,
-    is_meta_vocab,
-    looks_like_datatype_iri,
 )
 from besser.BUML.notations.kg_rdf._emit import (
     CLASS_EXPRESSION_PREDICATES,
@@ -85,6 +80,7 @@ from besser.BUML.notations.kg_rdf._emit import (
     SHACL_PROPERTY_KINDS,
     blank_handles,
     build_constraint_indexes,
+    declaration_for,
     emit_flattened_lists,
     emit_nodeconstraint_owl_axioms,
     emit_owl_class_expression,
@@ -94,6 +90,7 @@ from besser.BUML.notations.kg_rdf._emit import (
     emit_shacl_node_constraint,
     natural_key,
     predicate_for_edge,
+    range_index,
     spec_folded_by_term,
     term_for_node,
 )
@@ -247,7 +244,10 @@ def _pass_a2_declarations(g, nodes, edges, terms, default_ns, warnings) -> None:
 
     Only nodes with no OWL/RDFS ``rdf:type`` of their own are declared, so an
     imported ontology is untouched and classes it merely *references* keep being
-    reported as external stubs. A partially-edited graph — import a TTL, then
+    reported as external stubs. A property with no range at all is declared as a
+    datatype property, so it lands as a (string) attribute rather than
+    disappearing; the preflight ``PROPERTY_NO_RANGE`` issue is what prompts the
+    user to give it a real one. A partially-edited graph — import a TTL, then
     add a class in the UI — gets exactly the missing declarations.
     """
     typed: Dict[str, bool] = {}
@@ -258,57 +258,16 @@ def _pass_a2_declarations(g, nodes, edges, terms, default_ns, warnings) -> None:
         if target_iri.startswith(_OWL_NS) or target_iri.startswith(str(RDFS)):
             typed[edge.source.id] = True
 
-    ranges = _range_index(edges)
+    ranges = range_index(edges)
     for node in nodes:
         if typed.get(node.id) or not node.iri:
             continue
         term = terms.get(node.id)
         if not isinstance(term, URIRef):
             continue
-        declaration = _declaration_for(node, ranges)
+        declaration = declaration_for(node, ranges, no_range=OWL.DatatypeProperty)
         if declaration is not None:
             g.add((term, RDF.type, declaration))
-
-
-def _range_index(edges) -> Dict[str, List[str]]:
-    out: Dict[str, List[str]] = {}
-    for edge in edges:
-        if str(edge.iri or "") == str(RDFS.range):
-            out.setdefault(edge.source.id, []).append(edge.target.iri or "")
-    return out
-
-
-def _declaration_for(node: KGNode, ranges) -> Optional[URIRef]:
-
-    if is_meta_vocab(node.iri):
-        return None
-    if isinstance(node, KGProperty):
-        return _property_declaration(node, ranges.get(node.id, []))
-    if isinstance(node, KGClass):
-        # The importer classifies xsd:* terms as KGClass so they render on the
-        # canvas; they are datatypes, not classes.
-        return None if looks_like_datatype_iri(node.iri) else OWL.Class
-    if isinstance(node, KGIndividual):
-        return OWL.NamedIndividual
-    return None
-
-
-def _property_declaration(node: KGProperty, range_iris: List[str]) -> URIRef:
-    """Object vs datatype property, from the recorded kind or the range.
-
-    A property with no range at all is treated as a datatype property, so it
-    lands as a (string) attribute rather than disappearing — the preflight
-    ``PROPERTY_NO_RANGE`` issue is what prompts the user to give it a real one.
-    """
-
-    kind = node.metadata.get("kind")
-    if kind == "Object":
-        return OWL.ObjectProperty
-    if kind == "Datatype":
-        return OWL.DatatypeProperty
-    if range_iris and not any(looks_like_datatype_iri(iri) for iri in range_iris):
-        return OWL.ObjectProperty
-    return OWL.DatatypeProperty
 
 
 # ----------------------------------------------------------------------

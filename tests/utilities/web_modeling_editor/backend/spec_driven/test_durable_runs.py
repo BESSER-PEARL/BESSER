@@ -19,6 +19,7 @@ from besser.utilities.web_modeling_editor.backend.routers import (
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import (
     runner as runner_module,
 )
+from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_manager
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_manager import (
     DurableRunManager,
     SqliteRunEventStore,
@@ -69,7 +70,8 @@ def _start(run_id: str) -> bytes:
     )
 
 
-def _done(run_id: str, *, incomplete: bool = False, blocker_count: int = 0, cancelled: bool = False) -> bytes:
+def _done(run_id: str, *, incomplete: bool = False, blocker_count: int = 0, cancelled: bool = False,
+          incomplete_reason: str | None = None) -> bytes:
     return format_sse(
         DoneEvent(
             runId=run_id,
@@ -77,6 +79,7 @@ def _done(run_id: str, *, incomplete: bool = False, blocker_count: int = 0, canc
             fileName="result.zip",
             isZip=True,
             incomplete=incomplete,
+            incompleteReason=incomplete_reason,
             blockerCount=blocker_count,
             cancelled=cancelled,
         )
@@ -243,6 +246,38 @@ def test_a_cancel_that_ends_in_done_is_stored_as_cancelled_not_succeeded(abandon
         await manager.wait(run_id)
         record = manager.get_run(run_id)
         assert (record.status, record.terminal_event) == (status, "done")
+        store.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("abandoned", [False, True])
+def test_a_run_nobody_was_connected_to_does_not_say_the_user_cancelled_it(abandoned):
+    """The run's own last frames read the same for both cancels; only the manager knows which one it was."""
+    wording = "The run was cancelled before the customization loop finished."
+
+    async def exercise() -> None:
+        store = SqliteRunEventStore(":memory:")
+        manager = DurableRunManager(store)
+        run_id = ("6" if abandoned else "5") * 32
+        cancel_signal = asyncio.Event()
+
+        async def source():
+            yield _start(run_id)
+            if abandoned:
+                await cancel_signal.wait()
+            yield format_sse(ErrorEvent(code="INCOMPLETE", message=wording))
+            yield _done(run_id, incomplete=True, cancelled=True, incomplete_reason=wording)
+
+        await manager.start(run_id, source(), on_abandoned=cancel_signal.set, resume_available=lambda: False,
+                            disconnect_grace_seconds=0.01 if abandoned else 60)
+        await manager.wait(run_id)
+        warning, done = [event.payload for event in store.events_after(run_id, 0)][-2:]
+        assert done["cancelled"] is True and done["fileName"] == "result.zip"
+        assert done["reason"] == ("abandoned" if abandoned else None)
+        for said in (warning["message"], done["incompleteReason"]):
+            assert ("nobody was connected" in said) is abandoned
+            assert (said == wording) is not abandoned
         store.close()
 
     asyncio.run(exercise())
@@ -833,6 +868,7 @@ def test_a_failing_store_stops_the_worker_before_its_slot_is_freed(monkeypatch):
         return real_append(run_id, frame)
 
     monkeypatch.setattr(store, "append", append_until_the_disk_is_full)
+    monkeypatch.setattr(run_manager, "_STORE_RETRY_SECONDS", 0.0)
 
     async def exercise() -> None:
         response = await router_module.smart_generate(

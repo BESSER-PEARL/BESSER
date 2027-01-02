@@ -12,6 +12,7 @@ Wire shape: ``docs/source/migrations/uml-v4-shape.md`` (DeploymentDiagram).
 import logging
 
 from besser.BUML.metamodel.structural import (
+    Metadata,
     Multiplicity,
     UNLIMITED_MAX_MULTIPLICITY,
 )
@@ -34,6 +35,7 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     DEPLOYMENT_REQUIRED_INTERFACE_EDGE_TYPES,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._node_builders import (
+    add_comments,
     envelope_size,
     layout_unplaced_nodes,
     make_positions_parent_relative,
@@ -46,12 +48,14 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.multiplicity_format import (
     format_to_name,
+    parse_from_name,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.stereotype_tokens import (
     format_artifact_stereotype,
     format_node_stereotype,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import element_id_taker
+from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     ConversionError,
 )
@@ -119,6 +123,7 @@ def deployment_object_to_json(model: DeploymentModel) -> dict:
         if (rel.layout or {}).get("wme_origin") != "owner"
     ]
 
+    add_comments(nodes, edges, model, {node_id: obj for obj, node_id in id_map.items()}, new_id)
     return {
         "version": "4.0.0",
         "type": "DeploymentDiagram",
@@ -178,7 +183,8 @@ def _artifact_node(artifact: Artifact, id_for, artifact_to_relation: dict) -> di
     Suffixes the artifact's name with the multiplicity of its first
     DeploymentRelation (when non-default). Falls back to
     ``layout["original_name"]`` when the multiplicity is the default and the
-    imported name carried an explicit suffix (e.g. ``"Coder [1]"``).
+    imported name carried an explicit suffix (e.g. ``"Coder [1]"``), unless
+    the artifact was renamed or its multiplicity changed since.
     """
     layout = artifact.layout or {}
     is_component = isinstance(artifact, DeploymentComponent)
@@ -186,11 +192,11 @@ def _artifact_node(artifact: Artifact, id_for, artifact_to_relation: dict) -> di
 
     rel = artifact_to_relation.get(artifact)
     mult = rel.multiplicity if rel is not None else None
-    is_default = mult is None or (mult.min == 1 and mult.max == 1)
-    if is_default and layout.get("original_name"):
+    name = format_to_name(artifact.name, mult)
+    base_name, imported = parse_from_name(layout.get("original_name"))
+    if imported is not None and base_name == artifact.name and (
+            mult is None or (mult.min, mult.max) == (imported.min, imported.max) == (1, 1)):
         name = layout["original_name"]
-    else:
-        name = format_to_name(artifact.name, mult)
 
     data = {"name": name}
     stereotype = format_artifact_stereotype(artifact)
@@ -266,6 +272,7 @@ def deployment_buml_to_json(content: str) -> dict:
         "InterfaceProvided": InterfaceProvided,
         "InterfaceRequired": InterfaceRequired,
         "Locality": Locality,
+        "Metadata": Metadata,
         "Multiplicity": Multiplicity,
         "Node": Node,
         "NodeKind": NodeKind,

@@ -20,6 +20,33 @@ import pytest
 # start that many, several times more threads than cores.
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
+#: What one ``pytest -n auto`` worker can grow to on the generator and agent suites.
+WORKER_MEMORY = 2 * 1024 ** 3
+
+
+def _free_memory():
+    """Bytes a new process can use: what Linux says is available, elsewhere all there is; None if not known."""
+    try:
+        with open("/proc/meminfo", encoding="ascii") as meminfo:
+            return next(int(line.split()[1]) * 1024 for line in meminfo if line.startswith("MemAvailable:"))
+    except (OSError, StopIteration):
+        pass
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, OSError, ValueError):  # Windows has no sysconf
+        return None
+
+
+@pytest.hookimpl(wrapper=True, optionalhook=True)
+def pytest_xdist_auto_num_workers():
+    """``-n auto`` starts no more workers than fit in memory: one per core took down machines that ran
+    several suites at once. ``-n <number>`` and ``PYTEST_XDIST_AUTO_NUM_WORKERS`` are used as they are."""
+    workers = yield
+    free = _free_memory()
+    if free is None or os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"):
+        return workers
+    return max(1, min(workers, free // WORKER_MEMORY))
+
 from besser.BUML.metamodel.structural import (  # noqa: E402
     Class, DomainModel, Property, BinaryAssociation, Multiplicity,
     Enumeration, EnumerationLiteral,
@@ -214,50 +241,61 @@ def player_team_domain_model(player_class, team_class):
 # Scaling: whether work grows linearly with its input, without a wall-clock bound
 # ---------------------------------------------------------------------------
 
-# time(4n) / time(n) is about 4 for linear work and 16 for quadratic work. Under xdist on a busy
-# host the larger input misses the caches more and linear work measured up to 9, so the bound is
-# 10 (doubling, 2 against 4, could not be told apart at all). A ratio, not a duration, so a slow
-# host does not fail the test either.
+# time(4n) / time(n) is about 4 for linear work and 16 for quadratic work; the bound leaves room for
+# a busy host on both sides (doubling, 2 against 4, could not be told apart at all). A ratio, not a
+# duration, so a slow host does not fail the test either.
 SCALING_FACTOR = 4
 LINEAR_SCALING_MAX_RATIO = 10.0
-# The smaller input is grown until its work takes this long: a few milliseconds are mostly noise.
-SCALING_MIN_SECONDS = 0.05
+# The smaller input is grown until SCALING_FACTOR runs of its work take this long together: a few
+# milliseconds are mostly noise.
+SCALING_MIN_SECONDS = 0.1
 
 
 @pytest.fixture
 def assert_scales_linearly():
     """``check(make, n)``: assert time(4n) / time(n) of the work ``make(size)`` returns is at most
-    ``LINEAR_SCALING_MAX_RATIO``.
+    ``LINEAR_SCALING_MAX_RATIO``. Another ``factor`` than 4 raises that bound in proportion: a larger one
+    finds the same quadratic share in a smaller input, for work that is slow although it is linear.
 
     ``make(size)`` builds the input (not timed) and returns a no-argument callable doing the
-    work (timed); ``n`` is doubled until that work takes ``SCALING_MIN_SECONDS``. Each size keeps its best of ``repeats`` runs, so a slow run does not count;
-    the garbage collector is off while timing (as in ``timeit``), since a collection costs what
+    work (timed). The time of ``n`` is that of ``factor`` runs in a row, each on its own
+    input. That is as much linear work as one run of ``4n``, so a busy host slows both alike: a
+    single run of ``n`` can fit between two interruptions, when no run of ``4n`` does. Whenever that
+    time is below ``SCALING_MIN_SECONDS``, ``n`` is doubled and the measuring starts again, so no
+    slow run can settle on an ``n`` that is too small. Each size keeps its best of ``repeats`` times.
+
+    The garbage collector is off while timing (as in ``timeit``), since a collection costs what
     the whole process holds, not what the work does.
+    CPU time is measured, as the tests that run at the same time take turns on the processors. On a
+    busy CI host it still varies: the same work has taken seven times as long.
     """
     import gc
     import time
 
-    def timed(make, size):
-        work = make(size)
+    def timed(make, size, runs=1):
+        works = [make(size) for _ in range(runs)]
         gc.collect()
         gc.disable()
         try:
-            started = time.perf_counter()
-            work()
-            return time.perf_counter() - started
+            started = time.thread_time()
+            for work in works:
+                work()
+            return time.thread_time() - started
         finally:
             gc.enable()
 
-    def check(make, n, repeats=5):
-        while timed(make, n) < SCALING_MIN_SECONDS:
-            n *= 2
-        # The two sizes alternate, so a burst of load on a shared host slows both alike.
-        small, large = float("inf"), float("inf")
-        for _ in range(repeats):
-            small = min(small, timed(make, n))
-            large = min(large, timed(make, SCALING_FACTOR * n))
-        assert large / small <= LINEAR_SCALING_MAX_RATIO, (
-            f"{SCALING_FACTOR}x the input ({n}) took {large / small:.1f}x as long ({small:.3f}s -> {large:.3f}s): "
+    def check(make, n, repeats=5, factor=SCALING_FACTOR):
+        rounds = []
+        while len(rounds) < repeats:
+            small = timed(make, n, runs=factor)
+            if small < SCALING_MIN_SECONDS:
+                n, rounds = 2 * n, []
+            else:
+                rounds.append((small, timed(make, factor * n)))
+        small, large = (min(times) for times in zip(*rounds))
+        small /= factor
+        assert large / small <= LINEAR_SCALING_MAX_RATIO * factor / SCALING_FACTOR, (
+            f"{factor}x the input ({n}) took {large / small:.1f}x as long ({small:.3f}s -> {large:.3f}s): "
             "not linear")
 
     return check

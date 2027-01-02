@@ -128,6 +128,45 @@ def test_value_range_changes_are_listed():
     assert describe_model_change(bounded, bounded) == []
 
 
+def test_max_length_changes_are_listed():
+    def with_lengths(**lengths):
+        model = _domain(HOTEL)
+        for key, length in lengths.items():
+            cls_name, attr_name = key.split("__")
+            attr = next(a for a in model.get_class_by_name(cls_name).attributes if a.name == attr_name)
+            attr.max_length = length
+        return model_summary(model)
+
+    plain = with_lengths()
+    assert "max_length" not in plain["classes"]["Person"]["attributes"]["email"]
+    short = with_lengths(Person__email=50)
+    assert short["classes"]["Person"]["attributes"]["email"]["max_length"] == 50
+    assert describe_model_change(plain, short) == ["Person.email max length none -> 50"]
+    assert describe_model_change(short, with_lengths(Person__email=100)) == [
+        "Person.email max length 50 -> 100",
+    ]
+    assert describe_model_change(short, plain) == ["Person.email max length 50 -> none"]
+    assert describe_model_change(short, short) == []
+
+
+def test_precision_and_scale_changes_are_listed():
+    def with_price(**kwargs):
+        price = Property(name="price", type=PrimitiveDataType("float"), **kwargs)
+        return model_summary(DomainModel(name="Shop", types={Class(name="Item", attributes={price})}))
+
+    plain = with_price()
+    assert "precision" not in plain["classes"]["Item"]["attributes"]["price"]
+    money = with_price(precision=10, scale=2)
+    entry = money["classes"]["Item"]["attributes"]["price"]
+    assert (entry["precision"], entry["scale"]) == (10, 2)
+    assert describe_model_change(plain, money) == ["Item.price precision and scale none -> (10, 2)"]
+    assert describe_model_change(money, with_price(precision=12, scale=2)) == [
+        "Item.price precision and scale (10, 2) -> (12, 2)",
+    ]
+    assert describe_model_change(money, plain) == ["Item.price precision and scale (10, 2) -> none"]
+    assert describe_model_change(money, money) == []
+
+
 def test_a_bound_written_as_int_or_as_float_is_the_same_range():
     def rating(low, high):
         model = _domain({"Room": {"rating": "float"}})
@@ -140,6 +179,59 @@ def test_a_bound_written_as_int_or_as_float_is_the_same_range():
     assert describe_model_change(rating(None, 1e22), rating(None, 10 ** 22)) == []
     assert describe_model_change(rating(0.0, 5.0), rating(0, 5.5)) == ["Room.rating value range 0.0..5.0 -> 0..5.5"]
     assert describe_model_change(rating(0.0, None), rating(None, 0)) == ["Room.rating value range 0.0.. -> ..0"]
+
+
+def _shelf(default=None, read_only=False, composite=False, navigable=True, enum_default=False) -> DomainModel:
+    genre = Enumeration("Genre", literals={EnumerationLiteral("NOVEL"), EnumerationLiteral("ESSAY")})
+    if enum_default:
+        default = next(lit for lit in genre.literals if lit.name == "NOVEL")
+    book = Class("Book", attributes={Property(
+        "pages", genre if enum_default else PrimitiveDataType("int"), default_value=default, is_read_only=read_only)})
+    shelf = Class("Shelf", attributes={Property("name", PrimitiveDataType("str"))})
+    holds = BinaryAssociation("holds", ends={
+        Property("books", book, multiplicity=Multiplicity(0, UNLIMITED_MAX_MULTIPLICITY), is_navigable=navigable),
+        Property("shelf", shelf, multiplicity=Multiplicity(0, 1), is_composite=composite)})
+    return DomainModel("Shelves", types={book, shelf, genre}, associations={holds})
+
+
+@pytest.mark.parametrize("before, after, line", [
+    ({}, {"default": 10}, "Book.pages default none -> '10'"),
+    ({"default": 10}, {"default": 12}, "Book.pages default '10' -> '12'"),
+    ({"default": 10}, {}, "Book.pages default '10' -> none"),
+    ({}, {"read_only": True}, "Book.pages is now read-only"),
+    ({}, {"composite": True}, "association holds: Book.shelf is now composite"),
+    ({"composite": True}, {}, "association holds: Book.shelf is no longer composite"),
+    ({}, {"navigable": False}, "association holds: Shelf.books is no longer navigable"),
+])
+def test_default_read_only_and_end_flag_changes_are_listed(before, after, line):
+    """These change the generated code, but the comparison did not record them: the edit run saw no
+    model change, regenerated nothing and said nothing (a composite end kept its books after the delete)."""
+    old, new = json.loads(json.dumps(model_summary(_shelf(**before)))), model_summary(_shelf(**after))
+    assert describe_model_change(old, new) == [line]
+    assert compare_models(old, new).verdict == SMALL
+    assert describe_model_change(new, new) == []
+
+
+def test_an_enumeration_default_is_stored_by_its_literal_name():
+    summary = model_summary(_shelf(enum_default=True))
+    assert json.loads(json.dumps(summary)) == summary
+    assert summary["classes"]["Book"]["attributes"]["pages"]["default"] == "NOVEL"
+
+
+def test_a_recipe_from_before_these_were_recorded_gives_no_change():
+    """An absent key says nothing about the old model, so it is no change."""
+    old = json.loads(json.dumps(model_summary(_shelf())))
+    pages = old["classes"]["Book"]["attributes"]["pages"]
+    del pages["default"], pages["read_only"], old["associations"]["holds"]["end_flags"]
+    for changed in ({"default": 10, "read_only": True, "composite": True}, {"navigable": False}):
+        assert describe_model_change(old, model_summary(_shelf(**changed))) == []
+
+
+def test_a_renamed_class_is_no_change_of_its_ends():
+    old, renamed = model_summary(_shelf(composite=True)), _shelf(composite=True)
+    renamed.get_class_by_name("Shelf").name = "Rack"
+    lines = describe_model_change(old, model_summary(renamed))
+    assert "class Shelf renamed to Rack" in lines and not [line for line in lines if "composite" in line], lines
 
 
 @pytest.mark.parametrize("stored, shown", [("abc", "abc"), ("nan..5", "nan..5"), (5, "5"), ("1..2..3", "1..2..3")])
@@ -396,7 +488,8 @@ def test_recipe_records_the_users_full_model(tmp_path):
     _orch(tmp_path, _domain(HOTEL, optional={"Person.phone"}))._save_recipe("build it", elapsed=1.0)
     recipe = json.loads((tmp_path / ".besser_recipe.json").read_text(encoding="utf-8"))
     user_model = recipe["model"]["user_model"]
-    assert user_model["classes"]["Person"]["attributes"]["phone"] == {"type": "str", "optional": True}
+    assert user_model["classes"]["Person"]["attributes"]["phone"] == {
+        "type": "str", "optional": True, "default": None, "read_only": False}
     assert user_model["associations"]["handledBy"]["ends"] == (
         "Booking.handledBy[1..1] - Employee.bookingsHandled[0..*]")
     assert compare_with_base(str(tmp_path), _domain(HOTEL, optional={"Person.phone"})).changes == ()

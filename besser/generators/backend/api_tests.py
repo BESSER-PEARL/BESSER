@@ -21,7 +21,8 @@ B-UML model, by the rules the generated code follows:
 A read-only attribute (``is_read_only``) is the server's to set, so the test also sends a value for it, on
 the update and on a second create, and expects that value not to be stored. The value sent is chosen when
 the test runs, other than the one the server holds, and nothing is expected of what the server stores
-instead: a default, or what hand-written code computes.
+instead: a default, or what hand-written code computes. A password (``is_password_field``) is posted, but
+neither compared nor updated: no answer carries it and PUT ignores it.
 
 ``samples.py`` gives hand-written tests the same payloads at run time: ``make(client, "<Class>", **values)``
 posts a valid object after the objects its required ends name, each call with fresh values, and ``seed``
@@ -29,7 +30,7 @@ fills a database with linked objects of every class.
 
 A class for which no valid payload can be derived gets a skipped test that says why, never a failing one.
 The Spec-Driven Agent's ``validation/constructibility.py`` builds payloads too, but at run time from the
-running app's OpenAPI schemas; that is a different input, so nothing is shared with it.
+running app's OpenAPI schemas; it shares only ``rule_abiding_values``, because no schema states the OCL rules.
 """
 
 from __future__ import annotations
@@ -43,19 +44,25 @@ import re
 import types
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
-from typing import Any
+from typing import Any, Callable
 
 from jinja2 import Environment, FileSystemLoader
 
-from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
+from besser.BUML.metamodel.structural import (
+    UNLIMITED_MAX_MULTIPLICITY, AssociationClass, Class, DomainModel, Enumeration, Property,
+)
 from besser.generators.backend.api_generator import get_association_classes, get_pk_names
 from besser.generators.backend.ocl_invariants import collect_invariants
 from besser.generators.pydantic_classes.ocl_utils import build_constraints_map, skip_rules_on_server_owned_attributes
 from besser.generators.structural_utils import (
-    get_deferred_fk_associations,
-    get_foreign_keys,
+    end_key,
+    get_demanded_ends,
+    is_password_field,
+    is_many_valued,
     is_server_owned_attribute,
+    is_shadowed_by_association_end,
 )
+from besser.utilities.template_cache import CachedEnvironment
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +134,8 @@ def _type_name(attribute: Property) -> str:
 
 def _json_source(value: Any) -> str:
     """The python source of ``value`` as the JSON payload carries it."""
+    if isinstance(value, list):
+        return f"[{', '.join(map(_json_source, value))}]"
     if isinstance(value, enum.Enum):
         return repr(value.name)
     if isinstance(value, (date, datetime, time)):
@@ -256,9 +265,21 @@ def _unique(values: list) -> list:
     return seen
 
 
+def _fitted(text: str, attribute: Property) -> str:
+    """``text`` cut to the ``max_length`` of ``attribute``, keeping its end: the number that tells objects apart."""
+    return text if attribute.max_length is None else text[-attribute.max_length:]
+
+
 def _candidates(cls: Class, attribute: Property, ordinal: int, expressions: list[str]) -> list | None:
     """The values tried for ``attribute`` of an object numbered ``ordinal``, the likeliest first; None for a
     type no value is generated for."""
+    values = _single_values(cls, attribute, ordinal, expressions)
+    if values and is_many_valued(attribute):
+        return [[values[n % len(values)] for n in range(max(attribute.multiplicity.min, 1))]]
+    return values
+
+
+def _single_values(cls: Class, attribute: Property, ordinal: int, expressions: list[str]) -> list | None:
     kind = _type_name(attribute)
     numbers, strings, patterns = _constants(expressions)
     if kind == "enum":
@@ -270,14 +291,20 @@ def _candidates(cls: Class, attribute: Property, ordinal: int, expressions: list
         first = (f"{cls.name.lower()}-{attribute.name.lower()}-{ordinal}" if attribute.is_id
                  else f"{cls.name} {attribute.name} {ordinal}")
         samples = [_regex_sample(pattern, ordinal + shift) for pattern in patterns for shift in range(4)]
-        return _unique([*(s for s in samples if s is not None), first, *strings, f"{first}x", "x" * 10, ""])
+        options = [*(s for s in samples if s is not None), first, *strings, f"{first}x", "x" * 10, ""]
+        return _unique([_fitted(option, attribute) for option in options])
     if kind in ("int", "integer"):
         ints = [int(n) for n in numbers]
         derived = [v for n in ints for v in (n + ordinal, n, n + 1, n - 1, n * 2, n + 10, n - 10, n + 100)]
         return _unique([ordinal, *derived, 0, 1, 10, 100, 1000, -1, ordinal + 1000])
     if kind == "float":
         derived = [float(v) for n in numbers for v in (n + ordinal, n, n + 0.5, n - 0.5, n + 1, n - 1, n * 2, n + 10)]
-        return _unique([ordinal + 0.5, *derived, 0.5, 1.0, 10.0, 100.0, 0.0, -1.0, ordinal + 1000.5])
+        floats = _unique([ordinal + 0.5, *derived, 0.5, 1.0, 10.0, 100.0, 0.0, -1.0, ordinal + 1000.5])
+        if attribute.precision is None:
+            return floats
+        # A float stored in DECIMAL(precision, scale) must fit it, and read back as sent.
+        room = 10 ** (attribute.precision - attribute.scale)
+        return [value for value in floats if round(value, attribute.scale) == value and abs(value) < room]
     if kind in ("bool", "boolean"):
         return [True, False]
     if kind == "date":
@@ -289,6 +316,8 @@ def _candidates(cls: Class, attribute: Property, ordinal: int, expressions: list
         return [time(9, 30), time(12, 0), time(18, 45), time(0, 15), time(23, 30)]
     if kind == "timedelta":
         return [timedelta(hours=1), timedelta(days=1), timedelta(0)]
+    if kind == "any":
+        return [f"{cls.name} {attribute.name} {ordinal}"]
     return None
 
 
@@ -320,10 +349,11 @@ def _class_constraints(cls: Class, constraints_map: dict) -> list[_Constraint]:
 
 def _holds(constraint: _Constraint, values: dict[str, Any]) -> bool:
     """Whether the validator the pydantic generator writes for ``constraint`` accepts ``values``. The source
-    passed its AST white-list (names ``v``, ``self``, ``re``; no calls but ``re.fullmatch``)."""
+    passed its AST white-list (names ``v``, ``self``, ``re``; no calls but ``re.fullmatch``, and ``round`` in a
+    rule checked at commit)."""
     if any(name not in values for name in constraint.attributes):
         return False
-    scope: dict[str, Any] = {"re": re}
+    scope: dict[str, Any] = {"re": re, "round": round}
     if constraint.on_value:
         scope["v"] = values[constraint.attributes[0]]
     else:
@@ -368,8 +398,7 @@ class _ApiShape:
     def __init__(self, model: DomainModel, http_methods: list[str]):
         self.model = model
         self.http_methods = set(http_methods)
-        self.fkeys = get_foreign_keys(model)
-        self.deferred = get_deferred_fk_associations(model)
+        self.demanded = get_demanded_ends(model)
         self.assoc_classes = get_association_classes(model)
         self.link_class = {info["association"]: name for name, info in self.assoc_classes.items()}
         self.pk_names = get_pk_names(model)
@@ -381,59 +410,13 @@ class _ApiShape:
         for invariant in collect_invariants(model):
             self.commit_rules.setdefault(invariant["class_name"], []).append(invariant["name"])
         self.classes = {cls.name: cls for cls in model.get_classes()}
-        self.unmapped, self.uncreatable = self._generator_limits()
-
-    def _generator_limits(self) -> tuple[str | None, dict[str, str]]:
-        """Shapes the backend generator writes code for that does not run, though the model is valid: why no
-        route of the app works (its SQLAlchemy mappers cannot be configured), or None; and, by class, why
-        ``POST`` of that class fails. Their tests are skipped with that reason, not left to fail."""
-        unmapped = None
-        uncreatable: dict[str, str] = {}
-        for cls in sorted(self.model.get_classes(), key=lambda cls: cls.name):
-            # An abstract root without association ends is a concrete-table base (SQLAlchemy generator's
-            # get_concrete_table_inheritance); any other parent is a table the class joins.
-            concrete = [p for p in cls.parents() if p.is_abstract and not p.parents() and not p.association_ends()]
-            if len(concrete) > 1 or len(cls.parents()) - len(concrete) > 1:
-                unmapped = unmapped or (
-                    f"{cls.name} specializes {', '.join(sorted(p.name for p in cls.parents()))}: the backend "
-                    "generator maps a class onto one parent table or one abstract base only, so no route of the "
-                    "generated app works. A limitation of the generator, not of the model")
-        for association in sorted(self.model.associations, key=lambda assoc: assoc.name):
-            ends = list(association.ends)
-            if len(ends) != 2 or association.name in self.link_class:
-                continue
-            first, second = ends[0].type, ends[1].type
-            to_many = [end.multiplicity.max > 1 for end in ends]
-            if first is second and all(to_many):
-                unmapped = unmapped or (
-                    f"the many-to-many self-association '{association.name}' of {first.name}: the backend generator "
-                    "writes it without the join columns SQLAlchemy needs (ambiguous join), so no route of the "
-                    "generated app works. A limitation of the generator, not of the model")
-            elif first is second and not any(to_many):
-                for cls in [first, *first.all_specializations()]:
-                    uncreatable.setdefault(cls.name, (
-                        f"the one-to-one self-association '{association.name}' of {first.name}: the backend "
-                        f"generator's POST /{cls.name.lower()}/ passes its foreign key under a name the table "
-                        "does not have. A limitation of the generator, not of the model"))
-            elif first is not second and not all(to_many):
-                holder_name, _ = self.fkeys.get(association.name, ("", ""))
-                holder = first if first.name == holder_name else second
-                target = second if holder is first else first
-                if target in holder.all_parents() or holder in target.parents():
-                    unmapped = unmapped or (
-                        f"the association '{association.name}' between {holder.name} and {target.name}, which "
-                        f"{'specializes' if target in holder.all_parents() else 'is specialized by'} it: the "
-                        "backend generator writes its foreign key beside the inheritance one without telling "
-                        "SQLAlchemy which joins them (ambiguous inherit condition), so no route of the generated "
-                        "app works. A limitation of the generator, not of the model")
-        return unmapped, uncreatable
 
     def attributes(self, cls: Class) -> list[Property]:
         """The client-supplied attributes of ``cls``, inherited ones included, by name."""
         found = {}
         for owner in [*sorted(cls.all_parents(), key=lambda parent: parent.name), cls]:
             for attribute in owner.attributes:
-                if not is_server_owned_attribute(attribute):
+                if not is_server_owned_attribute(attribute) and not is_shadowed_by_association_end(attribute):
                     found[attribute.name] = attribute
         return [found[name] for name in sorted(found)]
 
@@ -472,32 +455,19 @@ class _ApiShape:
                 ends = sorted(association.ends, key=lambda end: end.name)
                 if len(ends) != 2:
                     continue
-                if ends[0].type is ends[1].type:
-                    pairs = [(ends[1], ends[0]), (ends[0], ends[1])]  # as the templates read a self association
-                else:
-                    near = ends[0] if ends[0].type is owner else ends[1]
-                    pairs = [(near, ends[1] if near is ends[0] else ends[0])]
-                for near, far in pairs:
-                    shape = self._required_shape(association, near, far, self_association=len(pairs) == 2)
+                # A class linked to itself is at both ends
+                for far in ends if ends[0].type is ends[1].type else [end for end in ends if end.type is not owner]:
+                    shape = self._required_shape(association, far)
                     if shape:
                         required[far.name] = (association, far, max(far.multiplicity.min, 1), shape)
         return [required[name] for name in sorted(required)]
 
-    def _required_shape(self, association, near: Property, far: Property, self_association: bool) -> str | None:
-        if far.multiplicity.min == 0:
+    def _required_shape(self, association, far: Property) -> str | None:
+        if end_key(far) not in self.demanded:
             return None
         if association.name in self.link_class:
-            return "links" if far.multiplicity.max > 1 else None
-        if not self_association and not far.is_navigable:
-            return None
-        if far.multiplicity.max > 1:
-            return "ids" if near.multiplicity.max > 1 else None
-        holds_fk = self_association or self.fkeys.get(association.name, [""])[0] == near.type.name
-        if not holds_fk:
-            return None
-        if near.multiplicity.max == 1 and association.name in self.deferred and not self_association:
-            return None
-        return "id"
+            return "links"
+        return "ids" if far.multiplicity.max > 1 else "id"
 
     def guards(self, association, far: Property) -> bool:
         """Whether the objects at ``far`` of ``association`` need at least one object at its other end: the
@@ -553,8 +523,6 @@ class _Planner:
 
     def build(self, cls: Class, chain: tuple[str, ...] = ()) -> _Object:
         """Plan an object of ``cls`` after the objects its required ends name."""
-        if cls.name in self.shape.uncreatable:
-            raise _Unbuildable(self.shape.uncreatable[cls.name])
         chain = (*chain, cls.name)
         fields: list[tuple[str, str]] = []
         links = []
@@ -610,6 +578,51 @@ class _Planner:
         raise _Unbuildable(reason)
 
 
+def _read_together(constraints: list[_Constraint], names: set[str]) -> set[str]:
+    """``names`` and every attribute a chain of ``constraints`` ties to them."""
+    while more := {name for c in constraints if names & set(c.attributes) for name in c.attributes} - names:
+        names = names | more
+    return names
+
+
+def rule_abiding_values(model: DomainModel, classes: list[str], count: int,
+                        usual: Callable[[Class, Property, int], Any],
+                        constraints_map: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+    """For each of ``classes`` whose OCL constraints refuse a caller's ``usual`` values (of an attribute, for an
+    object by its number): up to ``count`` sets of JSON values that satisfy all of them together, each naming only
+    the attributes the refusing constraints depend on. The sets differ in a unique attribute; one set is enough for
+    a class without one. A class no values are found for is left out. ``constraints_map`` holds the constraints
+    (``build_constraints_map``), also those checked at commit."""
+    shape = _ApiShape(model, ["POST"])
+    skip_rules_on_server_owned_attributes(constraints_map, model)
+    shape.constraints_map = constraints_map
+    found: dict[str, list[dict[str, Any]]] = {}
+    for name in sorted(classes):
+        cls = shape.classes.get(name)
+        if cls is None or not shape.is_creatable(cls):
+            continue
+        attributes = shape.attributes(cls)
+        constraints = _class_constraints(cls, shape.constraints_map)
+        # The first and the last object: a usual value may grow with the number.
+        samples = [{a.name: usual(cls, a, ordinal) for a in attributes} for ordinal in (1, count)]
+        read = _read_together(constraints, {name for c in constraints for name in c.attributes
+                                            if not all(_holds(c, values) for values in samples)})
+        if not read:
+            continue
+        unique = any(a.is_id or a.is_external_id for a in attributes if a.name in read)
+        planner = _Planner(shape)
+        for ordinal in range(1, (count if unique else 1) + 1):
+            try:
+                values = planner.values(cls, ordinal)
+            except _Unbuildable as exc:
+                if ordinal == 1:
+                    logger.info("no values that satisfy the rules of %s: %s", name, exc)
+                break
+            found.setdefault(name, []).append({key: _json_value(value) for key, value in values.items()
+                                               if key in read})
+    return found
+
+
 def _update(shape: _ApiShape, planner: _Planner, obj: _Object) -> tuple[str, Any] | None:
     """An attribute of ``obj`` to change, and its new valid value; None when none can change."""
     constraints = _class_constraints(obj.cls, shape.constraints_map)
@@ -617,14 +630,15 @@ def _update(shape: _ApiShape, planner: _Planner, obj: _Object) -> tuple[str, Any
     # Never a key, own or inherited: a subclass's row is addressed by its parent's is_id attribute, which
     # is not the class's own primary key name.
     attributes = [a for a in shape.attributes(obj.cls)
-                  if a.name != pk and not a.is_id and not a.is_external_id and _type_name(a) in _UPDATE_ORDER]
+                  if a.name != pk and not a.is_id and not a.is_external_id and _type_name(a) in _UPDATE_ORDER
+                  and not is_password_field(a.name, a.type.name)]
     attributes.sort(key=lambda a: (_UPDATE_ORDER.index(_type_name(a)), a.name))
     for attribute in attributes:
         current = obj.values[attribute.name]
         expressions = [c.source for c in constraints if attribute.name in c.attributes]
         options = list(_candidates(obj.cls, attribute, len(planner.objects) + 1, expressions) or [])
         if isinstance(current, str):
-            options.insert(0, f"{current} updated")
+            options.insert(0, _fitted(f"{current} updated", attribute))
         for option in options:
             if type(option) is type(current) and option == current:
                 continue
@@ -639,8 +653,9 @@ def _payload_source(obj: _Object) -> str:
 
 
 def _compared(shape: _ApiShape, cls: Class) -> set[str]:
-    """The attributes of ``cls`` whose value the read-back compares."""
-    return {a.name for a in shape.attributes(cls) if _type_name(a) in _COMPARED_TYPES}
+    """The attributes of ``cls`` whose value the read-back compares: no password, which no answer carries."""
+    return {a.name for a in shape.attributes(cls)
+            if _type_name(a) in _COMPARED_TYPES and not is_password_field(a.name, a.type.name)}
 
 
 def _expected(shape: _ApiShape, obj: _Object, names=None) -> str:
@@ -659,8 +674,6 @@ def _class_test(shape: _ApiShape, cls: Class) -> _ClassTest:
                                            "the objects it links, so test them in your own tests")
     if "POST" not in shape.http_methods:
         return _ClassTest(name, cls, skip="the API has no POST route (http_methods), so nothing can be created")
-    if shape.unmapped:
-        return _ClassTest(name, cls, skip=shape.unmapped)
     for owner in [cls, *sorted(cls.all_parents(), key=lambda parent: parent.name)]:
         if owner.name in shape.commit_rules:
             return _ClassTest(name, cls, skip=f"the rule {shape.commit_rules[owner.name][0]} of {owner.name} is "
@@ -753,14 +766,22 @@ def _numbered_source(cls: Class, attribute: Property) -> str | None:
     """The source of a value of ``attribute`` that differs for each ``n``, as ``_candidates`` numbers its
     first choice; None for a type whose values are not numbered."""
     kind = _type_name(attribute)
+    if is_many_valued(attribute):
+        return None
     if kind in ("str", "string"):
         text = (f"{cls.name.lower()}-{attribute.name.lower()}-" if attribute.is_id
                 else f"{cls.name} {attribute.name} ")
-        return f"{text!r} + str(n)"
+        source = f"{text!r} + str(n)"
+        return source if attribute.max_length is None else f"({source})[-{attribute.max_length}:]"
     if kind in ("int", "integer"):
         return "n"
     if kind == "float":
-        return "n + 0.5"
+        if attribute.precision is None:
+            return "n + 0.5"
+        # Fewer digits before the point than the column holds, whatever n is, and none after it that the
+        # column would round.
+        room = 10 ** (attribute.precision - attribute.scale)
+        return f"n % {room} + 0.5" if attribute.scale else f"float(n % {room})"
     if kind == "date":
         return "_day(n)"
     if kind == "datetime":
@@ -786,8 +807,8 @@ def _sample(shape: _ApiShape, cls: Class) -> _Sample:
         near = next(end for end in association.ends if end is not far)
         end = {"end": name, "as": kind, "of": [by_var[target].cls.name.lower() for target in targets]}
         if kind == "id":
-            # Several objects may name the same one: seed() links to one that exists.
-            end["shared"] = near.multiplicity.max > 1
+            # Any number of objects may name the same one: seed() links to one that exists. Below a limit each gets its own.
+            end["shared"] = near.multiplicity.max >= UNLIMITED_MAX_MULTIPLICITY
         if kind == "links":
             end["with"] = [{attr: _json_value(value) for attr, value in attrs.items()} for attrs in link_values]
         ends.append(end)
@@ -815,8 +836,6 @@ def class_samples(model: DomainModel, http_methods: list[str]) -> tuple[list[_Sa
                                 "it links")
         elif "POST" not in shape.http_methods:
             unavailable[key] = "the API has no POST route (http_methods), so nothing can be created"
-        elif shape.unmapped:
-            unavailable[key] = shape.unmapped
         else:
             try:
                 samples[key] = _sample(shape, cls)
@@ -843,8 +862,8 @@ def class_samples(model: DomainModel, http_methods: list[str]) -> tuple[list[_Sa
 
 
 def _env() -> Environment:
-    return Environment(loader=FileSystemLoader(_TEMPLATES_DIR), trim_blocks=True, lstrip_blocks=True,
-                       keep_trailing_newline=True)
+    return CachedEnvironment(loader=FileSystemLoader(_TEMPLATES_DIR), trim_blocks=True, lstrip_blocks=True,
+                             keep_trailing_newline=True)
 
 
 def class_tests(model: DomainModel, http_methods: list[str]) -> list[_ClassTest]:
@@ -857,17 +876,23 @@ def class_tests(model: DomainModel, http_methods: list[str]) -> list[_ClassTest]
     return tests
 
 
-def generate_api_tests(model: DomainModel, http_methods: list[str], output_dir: str) -> None:
+def generate_api_tests(model: DomainModel, http_methods: list[str], output_dir: str, accounts: bool = False,
+                       sign_in_providers: bool = False, left_out: "list[tuple[str, str]]" = ()) -> None:
     """Write ``tests/conftest.py``, ``tests/samples.py`` and ``tests/test_generated_api.py`` into the backend
-    folder ``output_dir``."""
+    folder ``output_dir``. With ``accounts``, the ``client`` fixture is signed in as the first account, and
+    ``tests/test_accounts.py`` checks who is let in. ``left_out``: the routes that the API is generated without."""
     folder = os.path.join(output_dir, TESTS_FOLDER)
     os.makedirs(folder, exist_ok=True)
     env = _env()
     with open(os.path.join(folder, "conftest.py"), mode="w", encoding="utf-8", newline="\n") as f:
-        f.write(env.get_template("tests_conftest.py.j2").render())
+        f.write(env.get_template("tests_conftest.py.j2").render(accounts=accounts))
     samples, unavailable = class_samples(model, http_methods)
     with open(os.path.join(folder, "samples.py"), mode="w", encoding="utf-8", newline="\n") as f:
         f.write(env.get_template("tests_samples.py.j2").render(model=model, samples=samples,
-                                                               unavailable=unavailable))
+                                                               unavailable=unavailable, accounts=accounts))
+    if accounts:
+        with open(os.path.join(folder, "test_accounts.py"), mode="w", encoding="utf-8", newline="\n") as f:
+            f.write(env.get_template("tests_accounts.py.j2").render(sign_in_providers=sign_in_providers))
     with open(os.path.join(folder, "test_generated_api.py"), mode="w", encoding="utf-8", newline="\n") as f:
-        f.write(env.get_template("tests_api.py.j2").render(model=model, tests=class_tests(model, http_methods)))
+        f.write(env.get_template("tests_api.py.j2").render(model=model, tests=class_tests(model, http_methods),
+                                                            left_out=left_out))

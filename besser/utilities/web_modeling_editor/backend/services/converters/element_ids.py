@@ -4,7 +4,7 @@ import logging
 import re
 from contextlib import contextmanager
 
-from besser.BUML.metamodel.structural import DomainModel, Enumeration
+from besser.BUML.metamodel.structural import DomainModel, Enumeration, ValidationIssue
 from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 
@@ -36,6 +36,34 @@ def errors_about(*element_ids):
         if not getattr(error, "element_ids", ()):
             error.element_ids = tuple(i for i in element_ids if is_valid_element_id(i))
         raise
+
+
+def error_issues(error: Exception) -> list[ValidationIssue]:
+    """The lines of a conversion error, each pointing at the elements it is about."""
+    issues = getattr(error, "issues", ()) or (
+        ValidationIssue(str(error) or type(error).__name__, *getattr(error, "element_ids", ())),)
+    return [ValidationIssue(line, *issue.element_ids) for issue in issues for line in issue.splitlines()]
+
+
+class ConversionProblems:
+    """Collects the errors of the elements of a diagram, so that one answer names every one of them."""
+
+    def __init__(self):
+        self.issues: list[ValidationIssue] = []
+
+    @contextmanager
+    def about(self, *element_ids, where: str = ""):
+        """Keep a conversion error raised inside the block instead of raising it.
+
+        It is about these elements (most specific first), unless an inner block gave it some already;
+        ``where`` names them in front of its text.
+        """
+        try:
+            with errors_about(*element_ids):
+                yield
+        except (ConversionError, ValueError) as error:
+            for issue in error_issues(error):
+                self.issues.append(ValidationIssue(f"{where}: {issue}" if where else issue, *issue.element_ids))
 
 
 class EditorIds:

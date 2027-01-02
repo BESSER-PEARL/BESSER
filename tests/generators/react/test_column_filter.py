@@ -73,11 +73,11 @@ def test_an_enumeration_column_is_filtered_by_choosing_a_literal(tmp_path, run_t
     # A filter opened without a value starts on the operator its select shows.
     assert as_number["parsed"]["operator"] == as_number["operators"][0] == "eq"
 
-    # Its value is chosen from a select of the literals, without a type label.
+    # Its value is chosen from a select of the literals, and no column names its type.
     flat = re.sub(r"\s+", " ", column_filter)
     value_select = flat.split(') : dataType === "enum" ? (')[1].split(") : (")[0]
     assert "<select" in value_select and "column.options!.map((option) =>" in value_select
-    assert '{dataType !== "enum" && (' in flat
+    assert "({dataType})" not in flat and "${dataType}" not in flat
 
 
 def test_reopening_an_empty_check_shows_that_check(tmp_path, run_ts):

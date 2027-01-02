@@ -161,6 +161,22 @@ def test_rollback_keeps_installed_dependencies(orch, tmp_path):
     assert not (tmp_path / _ROLLBACK_DISCARD_DIR).exists()
 
 
+def test_rollback_keeps_dependencies_installed_at_the_top(orch, tmp_path):
+    """A single-folder app has its packages beside its source. Those were copied into the snapshot, without
+    their own nested ``node_modules``, and a rollback put that copy in place of the real folder."""
+    root = str(tmp_path)
+    _write(root, "package.json", '{"name": "app"}')
+    _write(root, "node_modules/a/node_modules/b/index.js", "nested")
+    _write(root, "src/App.tsx", "phase1")
+    orch._create_snapshot()
+    assert not os.path.exists(os.path.join(root, _SNAPSHOT_DIR, "node_modules"))
+    _write(root, "src/App.tsx", "phase3-broken")
+
+    assert orch._restore_snapshot() is True
+    assert (tmp_path / "src/App.tsx").read_text() == "phase1"
+    assert (tmp_path / "node_modules/a/node_modules/b/index.js").read_text() == "nested"
+
+
 def test_rollback_does_not_revive_dependencies_of_a_removed_directory(orch, tmp_path):
     # node_modules under a directory Phase 3 created (absent from the snapshot)
     # has nowhere to go back to and is discarded with the rest of that tree.

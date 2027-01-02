@@ -10,7 +10,12 @@ output under its base path the way the delivered app's server does
 (``scaffold_repair.delivered_api_routes``: the paths it forwards to the backend,
 index.html for any other path the build does not hold) and opens each screen in
 a fresh tab of a headless Chromium (``ui_probe_driver.mjs``, the DevTools
-protocol over Node's own WebSocket). Nothing is clicked or typed.
+protocol over Node's own WebSocket). Then, in a browser context of its own, it
+fills in and submits the create forms of those screens (``ui_probe_forms.mjs``).
+
+In an app with BESSER's accounts it does so signed in, as the account the create
+probe made, after one look at the first screen signed out. When it cannot sign in,
+a ``not checked:`` warning says that it saw only the page to sign in on.
 
 Screens are the router's paths read from the source (nested routes resolved),
 ``/`` first, plus same-origin links found on the opened pages that match a
@@ -25,6 +30,11 @@ fields contain. One starting ``not checked:`` says what the check could not look
 at. A screen that throws
 and shows nothing, for a reason of the app's own (not a backend or a script the
 check could not reach), is also returned as a blocker candidate for the trace.
+
+A create form whose save is refused for a reason the check's own values cannot be,
+and a page that shows a record it just saved only once it is loaded again, are
+warnings too. A refusal in doubt (a duplicate, a rule, a login, a picker the check
+does not use) is a ``not checked:`` note.
 
 Two findings block. ``screen api route:``, when none of the screens' data
 requests reached the backend because the delivered server answered them with
@@ -61,6 +71,7 @@ from besser.spec_driven_agent.settings import AgentSettings
 from besser.spec_driven_agent.validation.acceptance import _blank_literals
 from besser.spec_driven_agent.validation.frontend_forms import _DYNAMIC, _attr, _jsx_tags, _path_text
 from besser.spec_driven_agent.validation.frontend_resolution import _read, _walk
+from besser.spec_driven_agent.validation.sign_in import has_accounts
 
 logger = logging.getLogger(__name__)
 
@@ -73,12 +84,18 @@ CRASH_PREFIX = "screen crash:"
 NOT_RUN_PREFIX = "screens: not run"
 # Opens a warning that says what the check could not look at, not what the app does.
 COVERAGE = "not checked:"
+# Opens a warning about controls a phone's user does not see.
+OFF_PHONE = "these controls are outside the screen of a phone"
 # The trace key of screens that threw and showed nothing (see the module docstring).
 BLOCKER_CANDIDATES = "screen_blocker_candidates"
 
 MAX_SCREENS = 25
 SCREEN_SECONDS = 15
 TOTAL_SECONDS = 150
+# Of those, the most the create forms get once the screens were opened, all frontends together.
+FORMS_SECONDS = 60
+# The least one frontend gets while that lasts: ui_probe_forms.mjs starts no form with under 12 seconds left.
+_FORMS_MIN_SECONDS = 15
 _BACKEND_BOOT_SECONDS = 30
 # Beyond the driver's own deadline: its watchdog prints the report and exits first.
 _PROCESS_SLACK_SECONDS = 15
@@ -109,6 +126,11 @@ _BASENAME = re.compile(r"""\bbasename\s*[=:]\s*\{?\s*(['"`])(/[^'"`]*)\1""")
 _COMPONENT = re.compile(r"<\s*([A-Z][\w$]*)")
 _IDENTIFIER = re.compile(r"\s*([A-Z][\w$]*)\s*$")
 _LOCAL_ORIGIN = re.compile(r"https?://(?:(?:[\w-]+\.)*localhost|127\.0\.0\.1)(?::(\d{2,5}))?(?![\w.])")
+# The same port on the host the page was opened on, as the generated client names it:
+# `http://${location.hostname||"localhost"}:8000`, or the parts joined with "+".
+_PAGE_HOST_ORIGIN = re.compile(
+    r"(?:https?:|\bprotocol(?:\}|\s*\+\s*[\"']))//(?:\$\{|[\"']\s*\+)[^`;\n]{0,120}?\bhostname\b"
+    r"[^`;\n]{0,40}?[\"'}]:(\d{2,5})(?!\d)")
 _DATA_REQUESTS = ("Fetch", "XHR", "EventSource")
 _ASSET_REF = re.compile(r"""(?:src|href)\s*=\s*["'](/[^"'?#]+)""")
 _BUILD_ENV_FILES = (".env", ".env.local", ".env.production", ".env.production.local")  # read by ``vite build``
@@ -120,6 +142,8 @@ _NETWORK_ERROR = re.compile(
 # The create probe's own text samples (``constructibility._sample``): distinctive, so a screen
 # showing one shows that record.
 _SAMPLE_TEXT = re.compile(r"^(?:p\d+-|probe-\d+-)")
+# Its links and phone numbers carry its number too, but a screen may show only a link's label, or group the digits.
+_SAMPLE_LINK = re.compile(r"^(?:https://example\.com/probe/\d+|\+1\d{10})$")
 
 # Boots the generated FastAPI app as the runbook's ``.besser_probe.py up`` does.
 _SERVE = (
@@ -359,15 +383,17 @@ def _build_base(site: str) -> str:
 def _bundle_backend_ports(site: str) -> list[int]:
     """The local ports the built bundle names, most named first; ``[8000]`` when it names none.
 
-    A build-time API address and the code's fallback (``VITE_API_URL || "http://localhost:8000"``)
-    both stay in the bundle, so the backend answers on each of them.
+    A build-time API address and the code's fallback (``VITE_API_URL || "http://localhost:8000"``, or
+    port 8000 of the page's host) both stay in the bundle, so the backend answers on each of them.
     """
     counts: Counter = Counter()
     for folder, _, files in os.walk(site):
         for name in files:
             path = os.path.join(folder, name)
             if name.endswith((".js", ".mjs", ".html")) and os.path.getsize(path) < 10_000_000:
-                counts.update(int(port) for port in _LOCAL_ORIGIN.findall(_read(path)) if port)
+                text = _read(path)
+                counts.update(int(port) for origin in (_LOCAL_ORIGIN, _PAGE_HOST_ORIGIN)
+                              for port in origin.findall(text) if port)
     ports = [port for port, _ in counts.most_common() if 0 < port < 65536]
     return ports[:_MAX_BACKEND_PORTS] or [_DEFAULT_BACKEND_PORT]
 
@@ -375,31 +401,45 @@ def _bundle_backend_ports(site: str) -> list[int]:
 # --------------------------------------------------------------- the data pass
 
 
-def _payload_texts(payload) -> list[str]:
-    """The create probe's own text samples in a payload it sent, lower-cased."""
-    if not isinstance(payload, dict):
-        return []
-    return [value.lower() for value in payload.values()
-            if isinstance(value, str) and len(value) >= 6 and _SAMPLE_TEXT.match(value)]
+def _payload_texts(attempt: dict) -> tuple[set[str], set[str]]:
+    """The create probe's own samples in the payload of a create, lower-cased: all of them, and those a
+    screen for the record should show (a text the API requires)."""
+    payload = attempt.get("payload")
+    texts, expected = set(), set()
+    for field, value in payload.items() if isinstance(payload, dict) else ():
+        if not isinstance(value, str) or len(value) < 6:
+            continue
+        if _SAMPLE_TEXT.match(value) and field not in (attempt.get("optional") or ()):
+            expected.add(value.lower())
+        elif _SAMPLE_TEXT.match(value) or _SAMPLE_LINK.match(value):
+            texts.add(value.lower())
+    return texts | expected, expected
 
 
-def _seed(backend: str, database: str, output_dir: str, domain_model, timeout: float) -> tuple[dict, dict]:
-    """Create records through the app's API with the create probe, into ``database``.
+def _seed(backend: str, database: str, output_dir: str, domain_model, timeout: float,
+          env: dict | None = None) -> tuple[dict, dict]:
+    """Create records through the app's API with the create probe, into ``database``. ``env`` gets
+    the placeholders the app needed to start.
 
-    ``({entity: {"path": create path, "texts": [...]}}, {entity: why not checked})``.
+    ``({entity: {"path": create path, "texts": [...], "expected": [...]}}, {entity: why not checked})``;
+    see ``_payload_texts``.
     """
     from besser.spec_driven_agent.execution.process import _safe_subprocess_env
     from besser.spec_driven_agent.validation.constructibility import _model_actions, _run_probe, abstract_entities
+    from besser.spec_driven_agent.validation.invariant_rules import valid_values
 
-    report = _run_probe(backend, _safe_subprocess_env(), _model_actions(domain_model),
+    env = _safe_subprocess_env() if env is None else env
+    report = _run_probe(backend, dict(env), _model_actions(domain_model),
                         abstract_entities(domain_model), workspace=output_dir, database=database,
-                        timeout=timeout)
+                        timeout=timeout, values=valid_values(domain_model), screen_data=True)
+    env.update(report.get("placeholder_environment") or {})
     if report.get("boot") != "ok":
         return {}, {"*": f"the create probe could not run the app ({_first_line(report.get('error') or report.get('boot'))})"}
     created, skipped = {}, {}
     for entity, entry in sorted((report.get("entities") or {}).items()):
         attempts = [a for a in entry.get("attempts") or [] if a.get("outcome") == "created"]
-        texts = sorted({text for attempt in attempts for text in _payload_texts(attempt.get("payload"))})
+        found = [_payload_texts(attempt) for attempt in attempts]
+        texts, expected = sorted({t for all_, _ in found for t in all_}), sorted({t for _, own in found for t in own})
         if not attempts:
             skipped[entity] = _refusal(entry)
         elif "{" in str(entry.get("path")):
@@ -407,7 +447,7 @@ def _seed(backend: str, database: str, output_dir: str, domain_model, timeout: f
         elif not texts:
             skipped[entity] = "it has no text field to look for"
         else:
-            created[entity] = {"path": entry["path"], "texts": texts}
+            created[entity] = {"path": entry["path"], "texts": texts, "expected": expected}
     return created, skipped
 
 
@@ -442,13 +482,16 @@ def _data_findings(label: str, created: dict, skipped: dict, listed: dict, scree
             continue
         if any(set(record["texts"]) & set(screen.get("found") or []) for screen in screens):
             continue
+        if not record["expected"]:
+            unchecked[entity] = "its only text is optional or a link, and no opened screen shows it"
+            continue
         loading = [screen["route"] for screen in screens
                    if any(call.get("method") == "GET" and _route_serves(path, call.get("path", ""))
                           for call in screen.get("calls") or [])]
         where = (f"screens that load GET {path}: {_listed(loading, 5)}" if loading
                  else f"no opened screen loads GET {path}")
         issues.append(f"{WARNING_PREFIX} {label} created {_article(entity)} {entity} through the API (POST {path}) "
-                      f"and the API lists it, but its text ({_listed(record['texts'], 2)}) was not found in the "
+                      f"and the API lists it, but its text ({_listed(record['expected'], 2)}) was not found in the "
                       f"page text or form fields of any of the {len(screens)} opened screen(s); {where}")
     if unchecked:
         issues.append(f"{WARNING_PREFIX} {label} {COVERAGE} records on the screens: "
@@ -503,7 +546,8 @@ def _address_findings(label: str, project: str, port: int, routes: list[str], sc
         f"{API_ROUTE_PREFIX} {label} no data request of the {len(screens)} opened screen(s) reached the backend: they "
         f"asked {address} for {_listed([' '.join(call) for call in calls], 5)}, routes of the app's own backend. That "
         f"address exists only on some networks, so in any other browser no screen gets data. Make every request use "
-        f"import.meta.env.VITE_API_URL || 'http://localhost:{port}' unless the user has set another address in the app. "
+        f"import.meta.env.VITE_API_URL || `http://${{window.location.hostname}}:{port}` (the host the page was opened "
+        "on: on a phone, localhost is the phone) unless the user has set another address in the app. "
         f"If the request asks for {address} by default, keep it, but as VITE_API_URL of the build (.env.production), "
         "not in the code."
         for address, calls in called.items()
@@ -552,8 +596,10 @@ def _screen_findings(screen: dict, sample_records: bool, server: str = "") -> tu
     """One opened screen's warning parts, the parts that say what was not checked, and why it is a
     blocker candidate ("" when not). ``sample_records``: the check created records before opening it;
     ``server``: what serves the delivered build."""
-    # The browser asks for /favicon.ico on its own; the app never requested it.
-    requests = [r for r in screen.get("requests") or [] if not _shown_url(r.get("url")).startswith("/favicon.ico")]
+    # The browser asks for /favicon.ico on its own; the app never requested it. An image at a sample text is no
+    # broken one: the check wrote that text into the record's image field.
+    requests = [r for r in screen.get("requests") or [] if not _shown_url(r.get("url")).startswith("/favicon.ico")
+                and not (r.get("type") == "Image" and _SAMPLE_TEXT.match(str(r.get("url")).rsplit("/", 1)[-1]))]
     exceptions = screen.get("exceptions") or []
     parts, coverage = [], []
     seconds = round((screen.get("ms") or 0) / 1000, 1)
@@ -574,7 +620,8 @@ def _screen_findings(screen: dict, sample_records: bool, server: str = "") -> tu
             candidate = "" if cause else first
     elif not shown:
         data = "the check's sample records" if sample_records else "an empty database"
-        parts.append(f"the page showed nothing with no signed-in user and {data} "
+        user = "the administrator signed in" if screen.get("signed_in") else "no signed-in user"
+        parts.append(f"the page showed nothing with {user} and {data} "
                      f"(no text and no control after {seconds}s){cause}" if screen.get("idle")
                      else f"nothing shown yet after {seconds}s with requests still pending")
     elif not screen.get("idle") and not screen.get("error"):
@@ -622,7 +669,65 @@ def _screen_findings(screen: dict, sample_records: bool, server: str = "") -> tu
         parts.append(f"{len(console)} console error(s), first: {_first_line(console[0])}")
     if screen.get("error"):
         coverage.append(f"the check could not finish this screen: {_first_line(screen['error'])}")
+    if screen.get("phone_unanswered"):
+        coverage.append("the page did not answer after its window became as narrow as a phone's (a script that hangs or "
+                        "opens a dialog on resize), so its controls were not looked at there")
     return parts, coverage, candidate
+
+
+def _form_findings(label: str, routes: _Routes, rel: str, forms: list[dict]) -> list[str]:
+    """Create forms the backend refused, and pages that do not show the record they saved."""
+    issues, told = [], set()
+    for form in forms:
+        route, path = form["route"], form["path"]
+        file = _matching_file(route, routes, rel)
+        key = (file or route, path, form.get("form_id"))
+        if key in told:  # one page serving two routes ("/x" and "/x/new")
+            continue
+        where = f"{label} route {route}" + (f" ({file})" if file else "")
+        if form["status"] >= 400:
+            fields = _listed([f"'{name}'" for name in form["missing"]], 5)
+            told.add(key)
+            issues.append(
+                f"{WARNING_PREFIX} {where}: the create form may be unable to save: with the fields the check could fill "
+                f"in, POST {path} answered {form['status']}"
+                + (f" because the request has no {fields}, which the backend requires. If the page has no way to "
+                   "enter it, add one" if fields else ""))
+        elif form.get("shown_after_reload"):
+            told.add(key)
+            issues.append(
+                f"{WARNING_PREFIX} {where}: the create form saved a record (POST {path} answered {form['status']}) but "
+                "the page did not show it until it was loaded again; load the list again after a save")
+    return issues
+
+
+def _phone_findings(label: str, routes: _Routes, rel: str, screens: list[dict]) -> list[str]:
+    """The controls that lie outside a phone's window, in one finding: a menu every page has is one defect."""
+    pages: dict[str, list[str]] = {}
+    for screen in screens:
+        for control in (screen.get("phone") or {}).get("controls") or []:
+            pages.setdefault(control, []).append(screen.get("route") or "/")
+    groups: dict[tuple, list[str]] = {}
+    for control, where in pages.items():
+        groups.setdefault(tuple(where), []).append(f"'{control}'")
+    if not groups:
+        return []
+    opened = sum(1 for screen in screens if screen.get("phone"))
+
+    def named(where: tuple) -> str:
+        if len(where) == opened > 1:
+            return f"every page ({opened})"
+        shown = [f"{route} ({file})" if (file := _matching_file(route, routes, rel)) else route for route in where]
+        return _listed(shown)
+
+    parts = [f"{_listed(controls, 6)} on {named(where)}"
+             for where, controls in sorted(groups.items(), key=lambda group: -len(group[0]))]
+    wider = max((screen.get("phone") or {}).get("wider") or 0 for screen in screens)
+    return [f"{WARNING_PREFIX} {label} {OFF_PHONE} (390 px wide"
+            + (f"; the pages are up to {wider} px wider" if wider else "") + "): "
+            + "; ".join(parts[:4]) + (f"; and {len(parts) - 4} more groups" if len(parts) > 4 else "")
+            + ". Let rows of links, buttons and fields wrap, and put a wide table in a box of its own that scrolls "
+              "sideways (overflow-x: auto)"]
 
 
 def _matching_file(route: str, routes: _Routes, rel: str) -> str:
@@ -690,13 +795,17 @@ def _run_driver(config: dict, *, workspace: str, work: str, env: dict, timeout: 
 
 
 def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None, domain_model,
-                   deadline: float) -> dict:
+                   deadline: float, forms_seconds: float = FORMS_SECONDS) -> dict:
     from besser.spec_driven_agent.execution.process import _safe_subprocess_env
+    from besser.spec_driven_agent.validation.app_environment import set_databases
+    from besser.spec_driven_agent.validation.constructibility import (
+        _PROBE_PASSWORD, _PROBE_USERNAME, _SETUP_CODE,
+    )
     from besser.utilities.workspace_fs import copytree_plain
 
     project = os.path.join(output_dir, rel)
     label = f"[{rel}]"
-    result = {"issues": [], "screens": [], "candidates": []}
+    result = {"issues": [], "screens": [], "candidates": [], "forms": [], "forms_seconds": 0.0}
     site = _build_output(project)
     if site is None:
         if os.path.isdir(os.path.join(project, ".next")):
@@ -721,13 +830,16 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
             copytree_plain(backend, app_dir, _BACKEND_SKIP)
             database = os.path.join(work, "screens.db")
             created, skipped = _seed(backend, database, output_dir, domain_model,
-                                     max(5.0, (deadline - time.monotonic()) / 2))
-            env["DATABASE_URL"] = "sqlite:///" + database.replace("\\", "/")
+                                     max(5.0, (deadline - time.monotonic()) / 2), env)
+            set_databases(env, "sqlite:///" + database.replace("\\", "/"))
+            env["SETUP_CODE"] = _SETUP_CODE
             backend_config = {"argv": [sys.executable, "-u", "-c", _SERVE, str(ports[0])], "cwd": app_dir,
                               "env": {}, "port": ports[0], "ready_path": "/openapi.json",
                               "boot_ms": _BACKEND_BOOT_SECONDS * 1000,
                               "seed": [{"entity": entity, "path": record["path"], "texts": record["texts"]}
-                                       for entity, record in created.items()]}
+                                       for entity, record in created.items()],
+                              "sign_in": ({"username": _PROBE_USERNAME, "password": _PROBE_PASSWORD, "setup_code": _SETUP_CODE}
+                                          if has_accounts(backend) else None)}
         os.makedirs(os.path.join(work, "profile"))
         delivered = delivered_api_routes(output_dir, project)
         timeout = deadline - time.monotonic()
@@ -743,7 +855,7 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
             # Links are followed only to declared routes, unless some route is computed.
             "route_patterns": [] if routes.computed else [pattern for pattern, _ in routes.declared],
             "markers": sorted({text for record in created.values() for text in record["texts"]}),
-            "max_screens": MAX_SCREENS, "screen_ms": SCREEN_SECONDS * 1000,
+            "max_screens": MAX_SCREENS, "screen_ms": SCREEN_SECONDS * 1000, "forms_ms": int(forms_seconds * 1000),
             # The driver's time ends at a time of day set here, at its launch, not ``total_ms`` after
             # its process starts: on a loaded server that start has come 13 to 63 s late, and the driver
             # was then stopped from outside before it could report. ``total_ms`` is the most it takes.
@@ -772,10 +884,14 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
     if backend and backend_state.get("status") != "up":
         issues.append(f"{WARNING_PREFIX} {label} {COVERAGE} the backend did not start for the screen check "
                       f"({backend_state.get('status')}): {_first_line(backend_state.get('log'))}")
+    if backend_state.get("signed_in") is False:
+        issues.append(f"{WARNING_PREFIX} {label} {COVERAGE} the screens behind the sign-in: the check could not sign in "
+                      "to the app, so it saw only the page to sign in on")
     for screen in screens:
         route = screen.get("route") or "/"
         file = _matching_file(route, routes, rel)
-        where = f"{label} route {route}" + (f" ({file})" if file else "")
+        where = f"{label} route {route}" + (f" ({file})" if file else "") + (
+            " signed out" if screen.get("signed_out") else "")
         parts, coverage, candidate = _screen_findings(screen, bool(created), delivered.source)
         if parts:
             issues.append(f"{WARNING_PREFIX} {where}: " + "; ".join(parts))
@@ -786,6 +902,17 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
         result["screens"].append({"project": rel, "route": route, "file": file,
                                   "rendered": screen.get("rendered") is True,
                                   "seconds": round((screen.get("ms") or 0) / 1000, 1)})
+    issues.extend(_phone_findings(label, routes, rel, screens))
+    issues.extend(_form_findings(label, routes, rel, report.get("forms") or []))
+    result["forms"] = report.get("forms") or []
+    result["forms_seconds"] = (report.get("forms_ms") or 0) / 1000
+    if report.get("forms_cut") == "screens":
+        issues.append(f"{WARNING_PREFIX} {label} {COVERAGE} some screens for create forms (the time for the forms ran out)")
+    elif report.get("forms_cut"):
+        issues.append(f"{WARNING_PREFIX} {label} {COVERAGE} some create forms (their time ran out, the page never went "
+                      "quiet, a label was unclear, a button was disabled or not one the check presses, a field could "
+                      "not be filled in, no save reached the app's backend, the refusal can come from the values the "
+                      "check used, or the page can show the record later)")
     left = report.get("unvisited") or []
     stop = report.get("stopped") or ("the time limit" if report.get("timed_out") else report.get("error"))
     if screens and not (left or stop) and len(result["candidates"]) == len(screens):
@@ -814,11 +941,12 @@ def collect_screen_report(output_dir: str, projects: list[str], *, timeout: floa
     """Open the screens of each built frontend in ``projects`` (workspace-relative folders).
 
     One deadline, ``min(timeout, TOTAL_SECONDS)``, covers every project.
-    ``{"issues": [...], "screens": [...], "candidates": [...], "seconds": float}``. Never raises.
+    ``{"issues": [...], "screens": [...], "candidates": [...], "forms": [...],
+    "seconds": float}``. Never raises.
     """
     started = time.monotonic()
     deadline = started + min(timeout, TOTAL_SECONDS)
-    report = {"issues": [], "screens": [], "candidates": []}
+    report = {"issues": [], "screens": [], "candidates": [], "forms": []}
     if not AgentSettings().llm_screen_check:
         report["issues"].append(not_run("turned off on this server"))
     elif not (browser := find_browser()):
@@ -827,20 +955,23 @@ def collect_screen_report(output_dir: str, projects: list[str], *, timeout: floa
         from besser.spec_driven_agent.validation.constructibility import _fastapi_backends
 
         backends = _fastapi_backends(output_dir)
-        for rel in projects:
+        forms_left = FORMS_SECONDS
+        for index, rel in enumerate(projects):
             if deadline - time.monotonic() < _MIN_SECONDS:
                 report["issues"].append(not_run(f"[{rel}] no time left in the run"))
                 continue
+            forms_seconds = min(forms_left, max(forms_left / (len(projects) - index), _FORMS_MIN_SECONDS))
             try:
                 found = _probe_project(output_dir, rel, browser, backends[0] if backends else None,
-                                       domain_model, deadline)
+                                       domain_model, deadline, forms_seconds)
             except Exception as exc:  # a crash of this check must not stop Phase 3
                 logger.warning("Screen check crashed on %s", rel, exc_info=True)
                 found = {"issues": [not_run(f"[{rel}] it crashed: {type(exc).__name__}")], "screens": [],
-                         "candidates": []}
+                         "candidates": [], "forms": []}
+            forms_left = max(0, forms_left - found.get("forms_seconds", 0))
             for key in report:
                 report[key].extend(found[key])
     report["seconds"] = round(time.monotonic() - started, 1)
-    logger.info("Screen check: %d screen(s) opened in %.1fs, %d blocker candidate(s)",
-                len(report["screens"]), report["seconds"], len(report["candidates"]))
+    logger.info("Screen check: %d screen(s) opened and %d create form(s) submitted in %.1fs, %d blocker candidate(s)",
+                len(report["screens"]), len(report["forms"]), report["seconds"], len(report["candidates"]))
     return report

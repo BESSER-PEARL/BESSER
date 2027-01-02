@@ -7,7 +7,8 @@ Emits the v4 wire shape (``{nodes, edges}``) directly.
 from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 import ast
 import logging
-from typing import Dict, Any, List
+from datetime import timedelta
+from typing import Dict, Any, List, Tuple
 
 from besser.utilities.buml_code_builder.common import safe_class_name
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._node_builders import (
@@ -30,8 +31,9 @@ def _attribute_value(node: ast.AST):
 
     Mirrors what ``object_model_to_code`` writes: literals (including negative
     numbers), enumeration literals as ``Enum.LITERAL`` (read back as the literal
-    name) and datetimes as ``datetime.datetime.fromisoformat("...")`` (read
-    back as the ISO string).
+    name), datetimes as ``datetime.datetime.fromisoformat("...")`` (read back
+    as the ISO string) and durations as ``datetime.timedelta(days=1, ...)``
+    (read back as ``1 day, 2:30:00``).
     """
     try:
         return ast.literal_eval(node)
@@ -48,6 +50,15 @@ def _attribute_value(node: ast.AST):
         and isinstance(node.args[0].value, str)
     ):
         return node.args[0].value
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "timedelta"
+    ):
+        try:
+            return str(timedelta(**{kw.arg: ast.literal_eval(kw.value) for kw in node.keywords}))
+        except (TypeError, ValueError, OverflowError):
+            return None
     return None
 
 
@@ -102,6 +113,30 @@ def _resolve_association_index(domain_json: Dict[str, Any]) -> list:
     return out
 
 
+def link_statements(node: ast.AST) -> List[Tuple[str, str, List[str], str]]:
+    """``(object, end, linked objects, link name)``, objects as variables, for each end the statement ``node`` sets
+    or adds to.
+
+    ``object_model_to_code`` writes ``x.end = y``, ``x.end = {y, z}`` and ``x.add_link(y, "end")``, the last also
+    with ``name="..."``: without it the link is named after the end. Any other value links no object.
+    """
+    if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+        call = node.value
+        if (isinstance(call.func, ast.Attribute) and call.func.attr == "add_link"
+                and isinstance(call.func.value, ast.Name) and len(call.args) == 2
+                and isinstance(call.args[0], ast.Name) and isinstance(call.args[1], ast.Constant)):
+            end_name = call.args[1].value
+            names = [keyword.value.value for keyword in call.keywords
+                     if keyword.arg == "name" and isinstance(keyword.value, ast.Constant)]
+            return [(call.func.value.id, end_name, [call.args[0].id], next(iter(names), None) or end_name)]
+    if not isinstance(node, ast.Assign):
+        return []
+    values = node.value.elts if isinstance(node.value, (ast.Set, ast.List, ast.Tuple)) else [node.value]
+    linked = [value.id for value in values if isinstance(value, ast.Name)]
+    return [(target.value.id, target.attr, linked, target.attr) for target in node.targets
+            if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name)]
+
+
 def object_buml_to_json(
     content: str,
     domain_json: Dict[str, Any],
@@ -125,6 +160,8 @@ def object_buml_to_json(
     try:
         reference_diagram_json = domain_json or {}
         class_name_to_id, class_id_to_attributes = _resolve_class_index(reference_diagram_json)
+        class_names = {node.get("id"): (node.get("data") or {}).get("name", "")
+                       for node in reference_diagram_json.get("nodes") or []}
 
         # Superclasses per class (ClassInheritance: source = specific, target = general).
         parents_of: Dict[str, List[str]] = {}
@@ -167,8 +204,9 @@ def object_buml_to_json(
         om_comment = None
 
         for node in ast.walk(tree):
-            if isinstance(node, ast.Assign):
-                for target in node.targets:
+            if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
                     if isinstance(target, ast.Name):
                         var_name = target.id
                         if isinstance(node.value, ast.Call):
@@ -229,7 +267,12 @@ def object_buml_to_json(
                                                             "Could not evaluate ObjectModel metadata description: %s", e
                                                         )
 
-                target = node.targets[0]
+                target = targets[0]
+                if (isinstance(target, ast.Attribute) and target.attr == "object_notes"
+                        and isinstance(node.value, ast.Dict)):
+                    object_comments.update({
+                        key.id: text.value for key, text in zip(node.value.keys, node.value.values)
+                        if isinstance(key, ast.Name) and isinstance(text, ast.Constant)})
                 if isinstance(target, ast.Attribute) and target.attr == "metadata":
                     if isinstance(target.value, ast.Attribute) and target.value.attr == "classifier":
                         obj_var = target.value.value.id if isinstance(target.value.value, ast.Name) else None
@@ -285,15 +328,14 @@ def object_buml_to_json(
             node_payload: dict = {
                 "name": obj_info["instance_name"],
                 "classId": class_id,
+                # The key that also fits the class diagram already in the editor, whose ids differ.
+                "className": class_names[class_id],
                 "attributes": attribute_rows,
                 "methods": [],
             }
             if is_user_diagram:
-                # The editor resolves user-model classes from its own copy of
-                # the user metamodel, whose class ids differ from the ones
-                # generated here; the class name is the stable key.
+                # The editor resolves user-model classes from its own copy of the user metamodel.
                 node_payload["classId"] = None
-                node_payload["className"] = obj_info["class_name"]
             object_nodes.append(make_node(
                 node_id=object_id,
                 type_=object_node_type,
@@ -324,24 +366,10 @@ def object_buml_to_json(
             return fallback
 
         for node in ast.walk(tree):
-            if not isinstance(node, ast.Assign):
-                continue
-            # obj1.end = obj2, or {obj2, obj3} for a to-many end (as
-            # object_model_to_code writes them).
-            if isinstance(node.value, ast.Name):
-                target_vars = [node.value.id]
-            elif isinstance(node.value, (ast.Set, ast.List, ast.Tuple)):
-                target_vars = [elt.id for elt in node.value.elts if isinstance(elt, ast.Name)]
-            else:
-                continue
-            for target in node.targets:
-                if not isinstance(target, ast.Attribute):
-                    continue
-                obj_name = target.value.id if isinstance(target.value, ast.Name) else None
+            for obj_name, relationship_name, target_vars, link_name in link_statements(node):
                 source_id = object_var_to_node_id.get(obj_name)
                 if not source_id:
                     continue
-                relationship_name = target.attr
                 assoc_id = find_association(objects_by_name[obj_name]["class_id"], relationship_name)
                 for target_obj in target_vars:
                     target_id = object_var_to_node_id.get(target_obj)
@@ -353,13 +381,23 @@ def object_buml_to_json(
                         target=target_id,
                         type_=link_edge_type,
                         data={
-                            "name": relationship_name,
+                            "name": link_name,
                             "associationId": assoc_id,
+                            # What the link is when the id matches nothing, as in a project with its own class diagram.
+                            **({"associationEnd": relationship_name} if link_name != relationship_name else {}),
                             "points": [],
                         },
                         source_handle="right",
                         target_handle="top-left",
                     ))
+
+        if is_user_diagram:
+            # Imported here: that module imports the converters.
+            from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import (
+                fold_hidden_containers,
+            )
+            nodes, edges = fold_hidden_containers(nodes, edges)
+            grid_layout(nodes, origin=(-460, -300), columns=4, gap_x=50, gap_y=80)
 
         # Comments (``comment`` nodes + ``CommentLink`` edges — the types
         # the React Flow frontend registers).
@@ -376,8 +414,9 @@ def object_buml_to_json(
             ))
             comment_y += 130
 
+        drawn_ids = {node["id"] for node in nodes}
         for obj_var, comment_text in object_comments.items():
-            if obj_var in object_var_to_node_id:
+            if object_var_to_node_id.get(obj_var) in drawn_ids:
                 comment_id = new_id()
                 nodes.append(make_node(
                     node_id=comment_id,

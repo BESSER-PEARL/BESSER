@@ -13,7 +13,7 @@ import json
 import os
 
 from besser.BUML.metamodel.gui import DataBinding, GUIModel, Module, Screen
-from besser.BUML.metamodel.gui.dashboard import Table
+from besser.BUML.metamodel.gui.dashboard import FieldColumn, LookupColumn, Table
 from besser.BUML.metamodel.structural import (
     AssociationClass,
     BinaryAssociation,
@@ -45,9 +45,10 @@ def _hotel():
     return DomainModel(name="Hotel", types={booking, bill, guest}, associations={billing, contact})
 
 
-def _form_columns(domain, class_name, tmp_path):
+def _table_options(domain, class_name, tmp_path, columns=None):
     cls = domain.get_class_by_name(class_name)
-    table = Table(name=f"{class_name}_table", data_binding=DataBinding(domain_concept=cls), component_id="t")
+    table = Table(name=f"{class_name}_table", data_binding=DataBinding(domain_concept=cls), component_id="t",
+                  columns=columns)
     screen = Screen(name=class_name, description=class_name, view_elements={table}, is_main_page=True)
     gui = GUIModel(name="G", package="", versionCode="1", versionName="1", description="",
                    modules={Module(name="M", screens={screen})})
@@ -55,8 +56,12 @@ def _form_columns(domain, class_name, tmp_path):
     with open(os.path.join(str(tmp_path / class_name), "src", "pages", f"{class_name}.tsx"), encoding="utf-8") as f:
         page = f.read()
     options = page[page.index("options={") + len("options={"):]
+    return json.JSONDecoder().raw_decode(options)[0]
+
+
+def _form_columns(domain, class_name, tmp_path):
     return {column.get("path") or column["field"]: column
-            for column in json.JSONDecoder().raw_decode(options)[0]["formColumns"]}
+            for column in _table_options(domain, class_name, tmp_path)["formColumns"]}
 
 
 def test_the_non_owning_side_of_a_one_to_one_has_no_form_field(tmp_path):
@@ -69,6 +74,24 @@ def test_the_non_owning_side_of_a_one_to_one_has_no_form_field(tmp_path):
     bill = _form_columns(domain, "Bill", tmp_path)
     assert bill["booking"]["column_type"] == "lookup"  # the FK owner keeps it, editable
     assert not bill["booking"].get("readOnly")
+
+
+def test_a_relation_with_the_name_of_an_attribute_is_the_only_field_of_that_name(tmp_path):
+    """The backend keeps the relation: the attribute was a second box of one name, and its column showed an object."""
+    booking = Class(name="Booking", attributes={
+        Property(name="code", type=StringType), Property(name="guest", type=StringType)})
+    guest = Class(name="Guest", attributes={Property(name="email", type=StringType)})
+    stay = BinaryAssociation(name="stay", ends={_end("guest", guest, 1, 1), _end("bookings", booking, 0, "*")})
+    domain = DomainModel(name="Hotel", types={booking, guest}, associations={stay})
+
+    fields = {attribute.name: attribute for attribute in booking.attributes}
+    columns = [FieldColumn(label="Code", field=fields["code"]), FieldColumn(label="Guest", field=fields["guest"]),
+               LookupColumn(label="Guest email", path=next(iter(booking.all_association_ends())),
+                            field=next(iter(guest.attributes)))]
+    chart = _table_options(domain, "Booking", tmp_path, columns=columns)
+    assert [(column["field"], column["column_type"]) for column in chart["formColumns"]] == [
+        ("code", "field"), ("guest", "lookup")]
+    assert [column["label"] for column in chart["columns"]] == ["Code", "Guest email"]
 
 
 def _create_fields(domain, tmp_path):

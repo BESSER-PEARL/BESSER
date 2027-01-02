@@ -208,6 +208,11 @@ def _limitation(conf, body):
     ("self.scheduleSlot.opens < self.scheduleSlot.opens", "comparing time values"),
     ("self.scheduleSlot.startTime < self.scheduleSlot.endTime", "comparing datetime values"),
     ("self.scheduleSlot.day >= Date::today()", "comparing date values"),
+    # Written as its arguments alone, this one was "violated" for every session: ``2 == 0``.
+    ("self.capacity.mod(2) = 0", "the operation in 'self.capacity.mod(2)'"),
+    ("self.title <> null", "'null' ('self.title <> null')"),
+    ("Set{1, 2}->includes(self.capacity)", "a collection written out ('Set{1, 2}')"),
+    ("Session.allInstances()->one(s | s.capacity > 0)", "the 'one' iterator"),
 ])
 def test_unsupported_constructs_are_detected(conf, body, expected):
     reason = _limitation(conf, body)
@@ -218,6 +223,7 @@ def test_unsupported_constructs_are_detected(conf, body, expected):
 @pytest.mark.parametrize("body", [
     "self.capacity > 0",
     "self.title <> ''",
+    "not (-self.capacity > 0)",
     "Session.allInstances()->forAll(s | s.capacity > 0)",
     "Session.allInstances()->exists(s | s.title = 'x')",
 ])

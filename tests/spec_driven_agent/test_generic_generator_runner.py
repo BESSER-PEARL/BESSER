@@ -73,7 +73,7 @@ _HANDLER_CALLS = {
         model=m["domain_model"], output_dir=out)),
     "generate_fastapi_backend": ("backend", lambda m, a, out: _run(
         "besser.generators.backend:BackendGenerator", model=m["domain_model"], output_dir=out,
-        http_methods=a.get("http_methods", _DEFAULT_METHODS))),
+        http_methods=a.get("http_methods", _DEFAULT_METHODS), readme=False)),
     "generate_django": ("django", lambda m, a, out: _run(
         "besser.generators.django:DjangoGenerator", model=m["domain_model"],
         project_name=a.get("project_name", "myproject"), app_name=a.get("app_name", "myapp"),

@@ -1,18 +1,58 @@
 BESSER Agentic Framework (BAF) Generator
 ========================================
 
-The BAF generator produces a BAF Agent based on a given B-UML agent model.
-Let's generate the agent for Greetings Agent defined in :doc:`../buml_language/model_types/agent`. You should create a ``BAFGenerator`` object, provide the agent model, and use the ``generate`` method as follows:
+A chatbot or agent for an :doc:`agent model <../buml_language/model_types/agent>`, written in Python for the
+`BESSER Agentic Framework <https://besser-agentic-framework.readthedocs.io/latest/>`_ (BAF).
+
+What you get
+------------
+
+A script with the states, intents and answers of the agent, its settings in ``config.yaml``, and a ``readme.txt`` that says how to
+install and start it. People talk to the agent on a chat page in the browser.
 
 .. code-block:: python
-    
+    :caption: output/Greeter.py
+
+    hello = agent.new_intent('hello', [
+        'Hi',
+        'Hello',
+        ])
+
+`The files`_ lists everything it can write.
+
+Smallest example
+----------------
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.state_machine import Body
+    from besser.BUML.metamodel.state_machine.agent import Agent
     from besser.generators.agents.baf_generator import BAFGenerator
 
-    generator: BAFGenerator = BAFGenerator(model=agent)
-    generator.generate()
+    agent = Agent("Greeter")
+    hello = agent.new_intent("hello", ["Hi", "Hello"])
+    waiting = agent.new_state("waiting", initial=True)
+    greeting = agent.new_state("greeting")
+    waiting.when_intent_matched(hello).go_to(greeting)
 
-Optional constructor parameters:
+    def greet(session):
+        session.reply("Hello! How are you?")
 
+    greeting.set_body(Body("greet", greet))
+    greeting.go_to(waiting)
+
+    BAFGenerator(agent).generate()
+
+Save it as a file and run that, because the generator reads the source of ``greet``. The agent recognises the greeting with a
+small classifier that needs PyTorch, unless the model names an LLM. ``readme.txt`` has the commands.
+
+:doc:`../examples/agent` is a larger example. In the editor, open an agent diagram and choose **Generate > BESSER
+Agent**. In a terminal: ``besser generate agent model.py -o out``.
+
+Options
+-------
+
+- ``model``: the agent.
 - ``output_dir``: Output directory (default: ``output/`` in the current directory).
 - ``config_path``: Path to a **JSON** configuration file for the agent. It is read with
   ``json.load``, so a YAML file will fail to parse.
@@ -39,6 +79,8 @@ Optional constructor parameters:
   (the default) ``db1`` holds ``YOUR-DB-*`` placeholders to fill in. A supplied
   ``config_yaml`` gets it only when its ``db1`` is missing or still holds ``YOUR-...``
   placeholders. The :doc:`full_web_app` passes the web app's SQLite database here.
+- ``web_app_port`` and ``web_app_chat``: The port at which a web app looks for the agent, and whether that web app shows
+  its chat. ``readme.txt`` then starts the agent on that port. The :doc:`full_web_app` passes both.
 - ``test_mode``: When ``True``, the agent is generated to be driven headlessly
   in an isolated test environment such as the Agent Simulator:
 
@@ -53,11 +95,27 @@ Optional constructor parameters:
     ``..`` segments, or with no relative part at all (e.g. ``/``), raises
     ``ValueError`` because it would point outside the output folder.
 
+What it does not do
+-------------------
+
+- **Start the agent.** Install BAF and run the script, as ``readme.txt`` says.
+- **Bring an API key.** An agent that uses an LLM of a provider needs your key in ``config.yaml``.
+- **Connect to your data by itself.** ``db1`` in ``config.yaml`` has placeholders to fill in. In a web application, the
+  :doc:`full_web_app` generator connects the agent to the database of the app.
+
+The files
+---------
+
 The generated files land in the ``<<current_directory>>/output`` folder:
 
 - ``<AgentName>.py``: the agent script, named after the agent model — not ``agent.py``.
 - ``config.yaml``: the agent's configuration file.
-- ``readme.txt``: how to run the generated agent.
+- ``readme.txt``: how to install and start the generated agent. The install command names only the parts of BAF the
+  agent needs, and the PyArrow release that its chat page works with. For an agent without a chat page (platform
+  ``websocket`` without the Streamlit UI) it gives the WebSocket address, a command to write to the agent from a
+  terminal, and the change that opens a chat page. In a web app it gives the command that starts the agent at the
+  address where the web app looks for it, and says when the web app shows its chat. It also says when the agent only
+  talks to other agents.
 - ``tools.py``: the agent's tool function definitions — only when the model declares tools.
 - ``skills/``: one Markdown file per skill, named after it — only when the model declares skills.
   A skill name that is not a valid identifier (``/``, ``..``) has those characters replaced by
@@ -66,7 +124,55 @@ The generated files land in the ``<<current_directory>>/output`` folder:
   personalized agent model, written alongside the others only when a
   personalization config is supplied and the mode is not ``CODE_ONLY``.
 
-Check out the BAF documentation for more details on how to use the generated agent: `BESSER Agentic Framework Documentation <https://besser-agentic-framework.readthedocs.io/latest/>`_.
+Checks before the agent is returned
+-----------------------------------
+
+When it writes the agent code (every mode but ``PERSONALIZED_ONLY``), ``generate()`` raises a ``ValueError`` with the
+element concerned when:
+
+- the name of a state, intent or entity is not a valid Python identifier, because the agent uses it as a variable;
+- a custom condition has another signature than ``(session)`` or ``(session, params)``, the two BAF accepts
+  (``params`` is an empty dictionary in a generated agent);
+- an action refers to an LLM that is not registered on the agent;
+- the generated ``<AgentName>.py`` does not parse, for example because of a syntax error in a custom code action. The
+  message gives the line.
+
+The first start
+---------------
+
+The chat page opens without a question in the terminal. Streamlit, which shows it, asks for an email address the first
+time it runs on a computer; the agent sets ``STREAMLIT_SERVER_SHOW_EMAIL_PROMPT`` to ``false`` unless the variable is
+already set.
+
+An agent that calls an LLM needs the API key of its provider in ``config.yaml``, for example ``api_key`` under ``nlp``,
+``openai``. When a message needs the LLM and the key is missing or refused, the agent says so in the chat, once per
+message:
+
+    The OpenAI API key is missing: set api_key under openai in config.yaml and restart the agent.
+
+When the key is missing, the fallback of the state is left out for that message: no LLM read it, so "I did not
+understand" would be wrong. A fallback that asks another LLM of the agent, one that has its key, a server of its own
+or runs on this computer, still answers, unless it asks the one without a key first. All other replies stay, and so does
+the fallback when a key is refused.
+
+When ``config.yaml`` has no value for the key, ``ANTHROPIC_API_KEY`` is used for Anthropic, and ``OPENAI_API_KEY`` for
+OpenAI and the other providers that BAF reaches with OpenAI's client: DeepSeek, Google, Groq, Meta, Mistral, OpenRouter,
+Qwen, Together and xAI. ``REPLICATE_API_TOKEN`` is always used first. When a key from a variable or from the parameters
+of the LLM is refused, the sentence says so.
+
+An Anthropic agent whose ``api_key`` is empty, and not ``YOUR-API-KEY``, also uses the other logins that Anthropic's
+client finds, such as ``ANTHROPIC_AUTH_TOKEN`` or a login profile on disk (``ANTHROPIC_CONFIG_DIR``). Everybody who can
+open the chat then uses the login of the person who starts the agent. The chat says that the login does not work when
+Anthropic refuses it in words the agent knows, or refuses to renew it, and when the client cannot read it. A refusal in
+other words, or a renewal that fails for another reason (no connection, too many requests, an error of the server), is
+only in the log, and in a reasoning state also in the chat, in the provider's words. A profile whose configuration file
+is missing or broken counts as no login: the chat says that the key is missing, and the log has a warning when
+``ANTHROPIC_PROFILE`` or ``ANTHROPIC_CONFIG_DIR`` selects the profile.
+
+When the agent names a problem with a key or a login, the provider's own error, which can repeat a part of the key, is
+left out of the chat and the log. This covers replies, intents, reasoning states, database questions and RAGs. It does
+not cover speech, and it cannot tell that Hugging Face refused a key, because BAF does not pass that answer on. An agent
+on a model of this computer (Ollama, Hugging Face without the API) needs no key.
 
 Intent classifier
 -----------------
@@ -79,6 +185,18 @@ classical classifier, ``SimpleIntentClassifierConfiguration()``, which needs PyT
 (``pip install besser-agentic-framework[torch]``). The generator then logs a warning and says so
 in the generated script and ``readme.txt``; the Docker Compose and Render deployments install
 PyTorch for it.
+
+A state with its own ``ic_config`` uses that classifier instead of the default one.
+
+The classical classifier learns from training phrases. It recognizes an intent that has none only by the name of the
+intent and by the words that underscores separate in it: ``Say_goodbye`` by "Say_goodbye" and "say goodbye", but not by
+"please say goodbye". The words do not count when they could be a phrase of another intent that the state waits for:
+one with other endings or signs, or with other words in the place of a parameter. Next to an intent with the phrase
+"Show books?", ``Show_book`` is recognized only by "Show_book"; next to the phrase "order pizza" with the parameter
+"pizza", ``Order_status`` only by "Order_status". A phrase that is nothing but a parameter counts only as it is
+written. The name itself always counts, also when it is one word and a phrase of another intent: the intent that the
+state waits for first gets that message. The generator logs a warning with the intents that have no phrase and lists
+them in ``readme.txt``.
 
 
 A2A and authored behavior
@@ -193,7 +311,13 @@ the generator produces the vector store setup (Chroma), text splitter configurat
 and ``session.run_rag()`` calls. A data folder is created for each RAG element
 where you should place your PDF documents before running the agent. The folder
 name is the lower-cased RAG element name (e.g. ``Knowledge_Base`` becomes
-``knowledge_base/``).
+``knowledge_base/``). Without a PDF there the agent starts with an empty store; with one, each start
+empties the store and indexes the folder again.
+
+With OpenAI embeddings, an agent that cannot index the folder at its start, because there is no connection to OpenAI or
+the API key is missing or refused, starts all the same and indexes it at the first question for which that works; until
+then a question to the documents gets the problem in the chat instead of an answer. Any other error, such as a rate
+limit, stops the start.
 
 
 Reasoning States and Multi-LLM

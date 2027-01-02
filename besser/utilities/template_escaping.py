@@ -3,6 +3,7 @@
 Each filter returns the *inside* of a string literal: the template keeps its own
 quotes, so ``'{{ text | py_str }}'`` renders the same bytes as ``'{{ text }}'``
 for text with no quote, backslash, line break or interpolation character.
+``shell_word`` is not one of them: it returns a whole word, quotes included.
 """
 
 from jinja2 import Environment
@@ -46,6 +47,15 @@ def dart_str(text) -> str:
 def yaml_str(text) -> str:
     """Escape for a double-quoted YAML scalar."""
     return _escape(text, {"\\": "\\\\", '"': '\\"', **_CONTROL_ESCAPES})
+
+
+def shell_word(text) -> str:
+    """``text`` as one word of a shell command: in double quotes, which Windows takes too, unless it holds a
+    character that a shell reads inside them."""
+    text = str(text)
+    if any(char in text for char in '"$`\\!'):
+        return "'" + text.replace("'", "'\\''") + "'"
+    return f'"{text}"'
 
 
 ESCAPING_FILTERS = {

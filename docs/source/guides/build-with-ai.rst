@@ -1,16 +1,16 @@
 Build an application with AI
 ============================
 
-**Goal:** turn a reviewed model and a written description into an application
-using the experimental Spec-Driven Agent.
+**Goal:** add to an application what its model cannot say, or build it in a framework that has no generator, with the
+experimental Spec-Driven Agent. When a generator covers what you need, it is faster and free:
+:doc:`choose-generator` says when to use which.
 
 Before you start
 ----------------
 
 Open the `editor <https://editor.besser-pearl.org>`_ and create a project.
-AI availability depends on the deployment: a configured free tier, a sponsored
-tier, or your own provider key can power a run. A deterministic generator
-remains available when you do not need AI customisation.
+A run needs a language model: the free one of the hosted editor, or yours with your
+own key. An editor you host yourself has a free one only if you configure it.
 
 Describe, review, generate
 --------------------------

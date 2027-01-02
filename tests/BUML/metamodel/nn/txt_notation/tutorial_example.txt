@@ -52,22 +52,24 @@ tutorial_example:
         - l7
         - l8
 
-
-    params:
+    config:
         batch_size=32
         epochs=10
         learning_rate=0.001
         optimiser="adam"
         metrics=["f1-score"]
         loss_function=crossentropy
+        weight_decay=0.0
+        momentum=0.0
 
-Dataset:
+TrainingDataset:
     name=train_data
     path_data="dataset/cifar10/train"
-    task_type=multi-class
+    task_type=multi_class
     input_format=images
     image=[32, 32, 3]
+    labels={(col="label", label="airplane"), (col="label", label="automobile"), (col="label", label="bird")}
 
-Dataset:
+TestDataset:
     name=test_data
     path_data="dataset/cifar10/test"

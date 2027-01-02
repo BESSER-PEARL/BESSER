@@ -1,0 +1,54 @@
+/* On a phone the menu of a page is folded behind a button. "!important": the menus of many projects are laid out by
+   element id. The editor's canvas has the same rules (canvas-base.css): keep the two alike. */
+.bsr-menu-button {
+  display: none;
+}
+@media (max-width: 640px) {
+  .bsr-menu-button {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    margin: 4px 0 4px auto;
+    padding: 0;
+    border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+    border-radius: var(--ds-radius, 4px);
+    background: transparent;
+    cursor: pointer;
+  }
+  .bsr-menu-button:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+  }
+  :has(> .bsr-menu-button) {
+    display: flex !important;
+    flex-flow: row wrap !important;
+    align-items: center !important;
+  }
+  :has(+ .bsr-menu-button) {
+    flex: 1 1 0 !important;
+    min-width: 0;
+    margin-block: 0 !important;
+  }
+  .bsr-menu-button[aria-expanded="false"] ~ * {
+    display: none !important;
+  }
+  .bsr-menu-button[aria-expanded="true"] ~ * {
+    box-sizing: border-box;
+    flex: 1 0 100% !important;
+    margin-inline: 0 !important;
+  }
+  .bsr-menu-button[aria-expanded="true"] ~ :is(div, nav, ul, ol) {
+    display: flex !important;
+    max-height: 75vh !important;
+    margin-block: 8px !important;
+    overflow-y: auto !important;
+  }
+  .bsr-menu-button[aria-expanded="true"] ~ :is(div, nav, ul, ol),
+  .bsr-menu-button[aria-expanded="true"] ~ * :is(div, nav, ul, ol) {
+    flex-flow: column nowrap !important;
+    align-items: stretch !important;
+  }
+}

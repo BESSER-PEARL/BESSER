@@ -18,6 +18,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Optional
 
+from besser.generators.backend.sign_in import INSTALLED
+
 PYTHON_VERSION = "3.12.3"
 # Render's one-click Blueprint deploy; takes ``?repo=<GitHub URL>``.
 RENDER_DEPLOY_URL = "https://render.com/deploy"
@@ -30,6 +32,15 @@ MANAGED_MARKER = "# Managed by BESSER: regenerated on every push from the editor
 # Render caps service hostnames at this many characters and truncates longer
 # ones at dash boundaries, which drops the suffix that keeps them unique.
 RENDER_HOSTNAME_MAX = 40
+
+# Why an app whose people sign in (the ``accounts`` option, or a login component) is refused. render.com/docs/free:
+# a free service has no disk and loses its files "every time the service redeploys, restarts, or spins down".
+ACCOUNTS_NOT_KEPT = (
+    "An app where people sign in cannot go online here: Render's free plan deletes its database, accounts included, "
+    "each time the app sleeps, restarts or is published again, so everybody would lose their account each time. "
+    "Run it on a server of your own, or generate the web app with \"People sign in\" off and without a "
+    "login component on its pages (anyone who has the address can then use it) and publish that."
+)
 
 # Saves that only touch these paths change the model, not the app; Render
 # skips the rebuild for them.
@@ -51,6 +62,7 @@ class AppLayout:
     frontend_dir: Optional[str] = None
     frontend_out: str = "build"
     warnings: tuple = field(default_factory=tuple)
+    has_accounts: bool = False  # the backend was generated with the ``accounts`` option
 
 
 class LayoutRefused(ValueError):
@@ -133,12 +145,19 @@ def detect_layout(root: str) -> AppLayout:
         if markers:
             kind = "Django" if "manage.py" in markers else "Flutter"
             raise LayoutRefused(
-                f"Go live supports apps with a FastAPI backend for now; this repository holds a {kind} app.",
+                f"Go live supports apps with a FastAPI backend for now; this repository holds a {kind} app. "
+                "Its code stays in the repository, to run or host another way.",
                 "not_fastapi", kind,
             )
+        if not _holds_app_code(root):
+            raise LayoutRefused(
+                "This repository holds the saved project and no app code yet, so there is nothing to put live. "
+                "Build the app first.",
+                "no_app",
+            )
         raise LayoutRefused(
-            "No FastAPI backend found (a main_api.py next to a requirements.txt). "
-            "Build the app with the Spec-Driven Agent first, then save it to GitHub.",
+            "Go live supports apps with a FastAPI backend for now (a main_api.py next to a requirements.txt), "
+            "and this repository has none. What you saved stays in the repository, to run or host another way.",
             "no_backend",
         )
     if len(backends) > 1:
@@ -192,15 +211,29 @@ def detect_layout(root: str) -> AppLayout:
         frontend_dir=frontend_dir,
         frontend_out=frontend_out,
         warnings=tuple(warnings),
+        # accounts.py alone closes nothing: generating over an app without the option leaves the file there.
+        has_accounts=("besser_account" in _read(os.path.join(backend, "accounts.py"))
+                      and _any_source(backend, (".py",), INSTALLED.search)),
     )
 
 
+def _holds_app_code(root: str) -> bool:
+    from besser.utilities.web_modeling_editor.backend.services.deployment import repo_model  # imports this package
+
+    saved = repo_model.find_saved_project(root)
+    return repo_model.has_app_code(root, saved[0] if saved else None)
+
+
 def _frontend_reads_api_url(frontend: str) -> bool:
-    for current, dirs, files in os.walk(os.path.join(frontend, "src")):
+    return _any_source(os.path.join(frontend, "src"), (".ts", ".tsx", ".js", ".jsx"), lambda text: "VITE_API_URL" in text)
+
+
+def _any_source(folder: str, suffixes: tuple, says) -> bool:
+    """Whether ``says`` holds for the text of a file under ``folder`` with one of the ``suffixes``."""
+    for current, dirs, files in os.walk(folder):
         dirs[:] = [d for d in dirs if d not in _SKIPPED_DIRS]
-        for name in files:
-            if name.endswith((".ts", ".tsx", ".js", ".jsx")) and "VITE_API_URL" in _read(os.path.join(current, name)):
-                return True
+        if any(name.endswith(suffixes) and says(_read(os.path.join(current, name))) for name in files):
+            return True
     return False
 
 
@@ -272,7 +305,12 @@ def web_services(
 
 
 def deploy_files(layout: AppLayout, app_name: str, suffix: Optional[str] = None) -> tuple[dict[str, str], ServiceNames]:
-    """The Render files for ``layout`` (repo path -> content) and the service names they use."""
+    """The Render files for ``layout`` (repo path -> content) and the service names they use.
+
+    Raises :class:`LayoutRefused` for an app with accounts, which these services cannot keep.
+    """
+    if layout.has_accounts:
+        raise LayoutRefused(ACCOUNTS_NOT_KEPT, "accounts")
     names = ServiceNames.for_app(app_name, suffix or uuid.uuid4().hex[:6])
     render_yaml = MANAGED_MARKER + "\n" + web_services(
         names, layout.backend_dir, layout.backend_app, layout.frontend_dir, layout.frontend_out, build_filter=True,

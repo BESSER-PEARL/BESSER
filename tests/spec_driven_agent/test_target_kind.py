@@ -216,14 +216,6 @@ def test_a_native_target_keeps_its_ui_requirements_in_scope(tmp_path):
     assert not orch._ui_in_scope()
 
 
-def test_phase0_5_writes_no_server_template_for_a_kotlin_android_app(tmp_path):
-    orch = _orch(tmp_path, "Build a Kotlin Android app for workouts")
-    orch.target = Target("other", "Kotlin Android app", True)
-    orch._run_phase0_5_metadata(orch._instructions)
-    assert not os.path.exists(tmp_path / "build.gradle.kts")
-    assert orch._phase0_5_stack is None
-
-
 # -- Phase 3 reports what it could not compile ------------------------------
 
 def test_uncompiled_languages_are_reported_as_skipped(tmp_path):
@@ -375,6 +367,72 @@ def test_a_modify_run_that_changes_the_target_takes_the_new_stack(tmp_path):
     orch = _modify_a_vue_app(tmp_path, "No, make it a native mobile app instead.",
                              {**NATIVE, **SWITCH, "generator": "NONE", "unsupported_stack": "Flutter"})
     assert orch.target.kind == "other" and orch._unsupported_stack == "Flutter"
+
+
+def _modify_a_generated_app(tmp_path, generator, instructions, stack, answer=SWITCH):
+    """A modify run on the web app ``generator`` wrote; the routing answers ``stack``."""
+    (tmp_path / ".besser_recipe.json").write_text(json.dumps({
+        "generator_used": generator, "target": Target("web_app", "workouts web app", True).to_dict(),
+        "routed_stack": ""}), encoding="utf-8")
+    orch = _orch(tmp_path, instructions, {**WEB, **answer, "generator": "NONE", "unsupported_stack": stack})
+    orch._modify_mode = True
+    orch._seed_generator_files_from_recipe()
+    orch._route_modify_request()
+    orch._generator_used = orch._seed_generator_used
+    orch._inventory = f"main.py ({generator})"
+    return orch
+
+
+@pytest.mark.parametrize("generator, instructions, stack", [
+    ("generate_web_app", "Rewrite the app in Django", "Django"),
+    ("generate_fastapi_backend", "Rewrite the app in Django", "Django templates"),
+    ("generate_django", "Move the app to React and FastAPI", "React + FastAPI"),
+    ("generate_web_app", "Rewrite it with Spring Boot and Angular", "Spring Boot + Angular"),
+])
+def test_a_rewrite_in_another_framework_is_followed(tmp_path, generator, instructions, stack):
+    """BESSER generates Django and FastAPI, so the answer named no stack and the request counted as
+    "the same app": the prompt then told the agent to keep the framework the user wanted gone."""
+    orch = _modify_a_generated_app(tmp_path, generator, instructions, stack)
+    assert "name the new one, also when BESSER generates it" in orch.client.calls[0]["prompt"]
+    assert orch._unsupported_stack == stack and orch._previous_target is not None
+    prompt = orch._build_system_prompt(instructions)
+    assert STACK_LOCK not in prompt and stack in prompt
+    # The old scaffold's own checks and its regeneration no longer apply to the app.
+    assert orch._seed_generator_used is None
+
+    # The next edit keeps the new stack.
+    orch._save_recipe(instructions, 1.0)
+    after = _orch(tmp_path, "add a search box", {**WEB, **KEEP, "generator": "NONE"})
+    after._modify_mode = True
+    after._seed_generator_files_from_recipe()
+    after._route_modify_request()
+    assert after._unsupported_stack == stack and after._previous_target is None
+    assert f"Its stack: {stack}." in after.client.calls[0]["prompt"]
+
+
+def test_a_vue_app_can_go_back_to_the_generated_stack(tmp_path):
+    orch = _modify_a_vue_app(tmp_path, "Move the app to React and FastAPI", {
+        **WEB, **SWITCH, "generator": "NONE", "unsupported_stack": "React + FastAPI"})
+    assert orch._unsupported_stack == "React + FastAPI" and orch._previous_target is not None
+
+
+def test_a_new_frontend_keeps_the_generated_backend(tmp_path):
+    orch = _modify_a_generated_app(tmp_path, "generate_web_app", "Replace the React frontend with Vue", "Vue")
+    assert orch._unsupported_stack == "Vue" and orch._seed_generator_used == "generate_web_app"
+
+
+@pytest.mark.parametrize("generator, stack, answer", [
+    ("generate_web_app", "", KEEP),
+    ("generate_web_app", "FastAPI + React", SWITCH),  # a feature answered as a change, with the app's own stack
+    ("generate_web_app", "React 18 frontend with a Python FastAPI backend", KEEP),
+    ("generate_django", "Django", SWITCH),
+    ("generate_django", "Django 5 with Django templates", KEEP),
+])
+def test_naming_the_stack_the_app_has_changes_nothing(tmp_path, generator, stack, answer):
+    orch = _modify_a_generated_app(tmp_path, generator, "add a search box", stack, answer)
+    assert orch._unsupported_stack == "" and orch._previous_target is None
+    assert orch._seed_generator_used == generator
+    assert STACK_LOCK in orch._build_system_prompt("add a search box")
 
 
 def test_a_recipe_without_a_routed_stack_keeps_the_react_default(tmp_path):

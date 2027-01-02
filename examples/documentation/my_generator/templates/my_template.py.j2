@@ -1,0 +1,4 @@
+{% trace cls, "class" %}
+class {{ cls.name }}:
+    attributes = {{ cls.attributes | map(attribute="name") | sort }}
+{% endtrace %}

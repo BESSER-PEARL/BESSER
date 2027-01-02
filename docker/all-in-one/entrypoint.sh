@@ -43,6 +43,8 @@ pids+=($!)
     export BESSER_ENABLE_DOCKER_DEPLOY=false
     # A local install may point models at its own Ollama or gateway.
     export BESSER_LLM_ALLOW_CUSTOM_BASE_URL="${BESSER_LLM_ALLOW_CUSTOM_BASE_URL:-true}"
+    # Nobody signs in here: a server OPENAI_API_KEY serves everyone who can open the editor.
+    export BESSER_SERVER_AI_ALLOW_ANONYMOUS="${BESSER_SERVER_AI_ALLOW_ANONYMOUS:-true}"
     exec python -m besser.utilities.web_modeling_editor.backend.backend --host 127.0.0.1 --port 9000
 ) &
 pids+=($!)

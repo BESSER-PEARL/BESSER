@@ -13,23 +13,36 @@ Mixed into ``LLMOrchestrator``; all run state is reached through ``self``.
 from __future__ import annotations
 
 import dataclasses
+import importlib.util
 import json
 import logging
 import os
 import posixpath
 import re
+import tempfile
 import time
 from collections import Counter
+from pathlib import Path
 
 from besser.llm.retry import is_quota_exhausted, is_rate_limit, status_code
 from besser.spec_driven_agent.agent.prompt_builder import build_inventory
-from besser.spec_driven_agent.agent.runbook import _find_backend
+from besser.spec_driven_agent.agent.runbook import find_backend
 from besser.spec_driven_agent.agent.tool_executor import ends_shell_session
 from besser.spec_driven_agent.errors import EmptyInstructionsError
 from besser.spec_driven_agent.execution.deadline import under_deadline
+from besser.spec_driven_agent.model_serializer import association_ends, association_lines, multiplicity_label
 from besser.spec_driven_agent.pipeline.model_names import model_name_refusal
 from besser.spec_driven_agent.pipeline.phase3_repair import _RUNTIME_TARGET_RE, _finding_text
-from besser.spec_driven_agent.pipeline.regeneration import MAX_REASON_CHARS, generate_new_screens, regenerate
+from besser.spec_driven_agent.pipeline.regeneration import (
+    MAX_REASON_CHARS,
+    SAME_SCREENS,
+    follow_screens,
+    generate_new_screens,
+    generate_web_app_frontend,
+    regenerate,
+    screen_output,
+    sign_in_differs,
+)
 from besser.spec_driven_agent.planning.architecture import recorded_plan
 from besser.spec_driven_agent.planning.gap_analyzer import task_paths
 from besser.spec_driven_agent.planning.model_change import (
@@ -56,11 +69,19 @@ from besser.spec_driven_agent.planning.requirements_ledger import (
 )
 from besser.spec_driven_agent.planning.user_request import user_request
 from besser.spec_driven_agent.planning.specification import validate_specification
+from besser.spec_driven_agent.planning.stack_metadata import (
+    is_scaffold_stack,
+    replaces_scaffold,
+    routed_frontend_framework,
+    scaffold_stack,
+)
 from besser.spec_driven_agent.planning.target import (
     MODIFY_RULES,
+    OTHER,
     STACK_RULES,
     TARGET_RULES,
     Target,
+    answer_text,
 )
 from besser.spec_driven_agent.providers.llm_client import MODIFY_MAX_TOKENS
 from besser.spec_driven_agent.repair.scaffold_repair import _find_vite_react_frontends
@@ -74,6 +95,7 @@ from besser.spec_driven_agent.run_recap import (
     next_run_notes,
     one_line,
     recorded_requests,
+    records_notes,
     repo_notes,
 )
 from besser.spec_driven_agent.state.api_workflows import load_workflows, workflow_entries
@@ -89,6 +111,8 @@ from besser.spec_driven_agent.state.tracing import (
 )
 from besser.spec_driven_agent.validation.issues import (
     OPEN_SINCE_PREVIOUS,
+    RECORDS_DO_NOT_FIT,
+    RECORDS_NEED_THE_USER,
     SEED_REGRESSION,
     ValidationIssue,
     _check_did_not_run,
@@ -101,6 +125,7 @@ from besser.spec_driven_agent.validation.issues import (
 )
 from besser.spec_driven_agent.validation.model_conformance import model_conformance_issues
 from besser.spec_driven_agent.validation.user_wording import user_sentence
+from besser.utilities.provenance import get_besser_version
 from besser.utilities.utils import sort_by_timestamp
 from besser.utilities.workspace_fs import is_plain_relpath, open_plain
 
@@ -132,6 +157,7 @@ MODEL_SYNC_NOT_COVERED = ("removals", "renames", "type_changes", "changes_to_exi
 _MODEL_SYNC_DELTAS = {"new_enumerations": "added_enumerations", "new_classes": "added_classes",
                       "new_attributes": "added_attributes", "new_literals": "added_literals",
                       "new_associations": "added_associations", "optionality_changes": "changed_optionality"}
+_MODEL_SYNC_FLAGS = ("optional", "derived", "navigable", "required_by_user")
 # What ``model_sync.left_out`` keeps of an element's name (the LLM's text, unbounded) and of its type.
 _LEFT_OUT_CHARS = 120
 _LEFT_OUT_TYPE_CHARS = 80
@@ -139,6 +165,18 @@ _METAMODEL_REFUSED = "the metamodel refused it"
 _NAME_TAKEN = "the generated id, the class, a parent or a child already holds that name"
 # An association end's multiplicity as the answer writes it: ``1``, ``0..1``, ``0..*``, ``*``, ``2..5``.
 _MULTIPLICITY = re.compile(r"(\d+)(?:\.\.(\d+|\*))?|\*")
+
+
+def _with_booleans(answer):
+    """The model-sync answer with its true-or-false fields as booleans: MiniMax sends them as text, and "true" was read
+    as not set. Any other value stays, to be refused where it is read."""
+    if isinstance(answer, list):
+        return [_with_booleans(value) for value in answer]
+    if not isinstance(answer, dict):
+        return answer
+    words = {"true": True, "false": False}
+    return {key: words.get(value.strip().lower(), value) if key in _MODEL_SYNC_FLAGS and isinstance(value, str)
+            else _with_booleans(value) for key, value in answer.items()}
 
 
 def _type_not_held(type_name) -> str:
@@ -161,27 +199,12 @@ def _multiplicity(text):
         return None
 
 
-def _multiplicity_label(multiplicity) -> str:
-    """``1``, ``0..1``, ``0..*``: how the prompt and the agent's note write an end's multiplicity."""
-    from besser.BUML.metamodel.structural.structural import UNLIMITED_MAX_MULTIPLICITY
-
-    high = "*" if multiplicity.max == UNLIMITED_MAX_MULTIPLICITY else multiplicity.max
-    return str(high) if multiplicity.min == high else f"{multiplicity.min}..{high}"
-
-
-def _association_ends(association) -> list[tuple[str, object]]:
-    """``(holder, end)`` of each end of a binary association in declaration order: ``holder`` is the
-    class name that reaches the end (the other end's class), as the answer's ``class`` names it."""
-    ends = sort_by_timestamp(association.ends)
-    return [(other.type.name, end) for end, other in zip(ends, ends[::-1])]
-
-
 def _association_spec(association, renames: dict) -> dict:
     """A binary association as a ``new_associations`` entry, its name kept."""
     return {"name": association.name, "ends": [
         {"class": renames.get(holder, holder), "name": end.name,
-         "multiplicity": _multiplicity_label(end.multiplicity), "navigable": end.is_navigable}
-        for holder, end in _association_ends(association)]}
+         "multiplicity": multiplicity_label(end.multiplicity), "navigable": end.is_navigable}
+        for holder, end in association_ends(association)]}
 
 
 def model_sync_record(status: str, reason: str | None, added: dict[str, list[str]] | None = None,
@@ -195,8 +218,10 @@ def model_sync_record(status: str, reason: str | None, added: dict[str, list[str
     ``Enumeration.LITERAL``, ``added_associations``: the association's name, ``changed_optionality``:
     ``Class.attribute: optional`` or ``Class.attribute: required``).
     Only when not empty, ``extra`` adds ``left_out`` (``{"element", "reason"}`` of each proposed
-    element the run did not add) and ``kept_from_earlier_runs`` (the names of the stored model the
-    request's model lacked and the run kept, see ``earlier_sync_elements``)."""
+    element the run did not add), ``kept_from_earlier_runs`` (the names of the stored model the
+    request's model lacked and the run kept, see ``earlier_sync_elements``), ``without_value``
+    (``Class.attribute`` or ``Class.end`` the user wants in every record, which the records that exist lack) and
+    ``made_optional`` (the additions the answer did not call optional, which the run made so for those records)."""
     return {"status": status, "reason": reason,
             **{key: list((added or {}).get(key) or []) for key in _MODEL_SYNC_DELTAS.values()},
             "not_covered": list(MODEL_SYNC_NOT_COVERED), **extra}
@@ -455,6 +480,12 @@ class ModifyRunMixin:
         # generator name for its framing line).
         self._seed_generator_files_from_recipe()
         self._seed_workflows = load_workflows(self.output_dir)
+        # The previous version is replayed with its packages, as the changed tree will be: a
+        # backend that cannot import one is no control, and every later failure reads as a regression.
+        installed = None
+        if self.enable_import_smoke_check and any(w["status"] == "passed" for w in self._seed_workflows):
+            installed = self._backend_requirements()
+            self._install_backend_requirements()
         # Before the model sync and regeneration change the tree.
         self._seed_control_failures = self._replay_on_previous_version()
         # One routing call: does the request change the target, does it report a failure.
@@ -493,18 +524,22 @@ class ModifyRunMixin:
         # Before the inventory, so Phase 2 sees the regenerated files.
         self._regenerate_generated_files()
         self._generate_new_screens()
-        self._install_backend_requirements()
+        if installed != self._backend_requirements():  # not twice for the same files
+            self._requirements_not_installed = None
+            self._install_backend_requirements()
         self._install_scaffold_frontend_dependencies(require_sandbox=True)
 
-        self._inventory = build_inventory(
+        self._inventory = self._options_note() + build_inventory(
             self.output_dir,
             self.domain_model,
-            self._seed_generator_used or "existing project",
+            self._seed_generator_used,
+            self._generator_options,
         )
         # Session memory: open the run knowing what was asked and changed
         # in every previous run on this app (recipe history), instead of
         # rediscovering it from file contents.
-        session_recap = self._render_seed_history()
+        # A repo whose recipe was lost still has the records a push keeps in .besser/.
+        session_recap = self._render_seed_history() or records_notes(self.output_dir)
         if session_recap:
             self._inventory = f"{self._inventory}\n{session_recap}"
         notes = repo_notes(self.output_dir)
@@ -766,6 +801,21 @@ class ModifyRunMixin:
             replays.append((outcome, workflow, report, why))
         return replays
 
+    def _backend_requirements(self) -> dict[str, str]:
+        """``{backend folder: its requirements.txt}`` of the backends ``_install_backend_requirements`` installs."""
+        try:
+            backends = self._probeable_backends()
+        except Exception:
+            return {}
+        found = {}
+        for folder in backends:
+            try:
+                with open(os.path.join(folder, "requirements.txt"), encoding="utf-8") as handle:
+                    found[folder] = handle.read()
+            except (OSError, UnicodeDecodeError):
+                continue
+        return found
+
     def _replay_on_previous_version(self) -> dict[str, dict]:
         """Each workflow that passed on the previous version, run on that version's tree as this run
         finds it, before its model sync and regeneration change it: the first failing request of each
@@ -777,13 +827,22 @@ class ModifyRunMixin:
         from besser.spec_driven_agent.validation.api_probe import probe_api_scenario
 
         failures = {}
+        models = self._database_models()
+        data = tempfile.TemporaryDirectory(prefix="besser_previous_data_") if models else None
         for workflow in self._seed_workflows:
             if workflow["status"] != "passed":
                 continue
             if not self._checks_allowed():
                 break
-            requests = workflow["scenario"]["requests"]
-            report = probe_api_scenario(self.output_dir, requests, backend=workflow["scenario"].get("backend"))
+            requests, backend = workflow["scenario"]["requests"], workflow["scenario"].get("backend")
+            keep = data and not self._previous_records and os.path.join(data.name, "records.db")
+            report = probe_api_scenario(self.output_dir, requests, backend=backend,
+                                        **({"keep_database": keep} if keep else {}))
+            created = {request["path"] for request in requests if str(request.get("method")).upper() == "POST"
+                       and "{" not in request["path"]}
+            if keep and report.get("status") == "passed" and created and os.path.isfile(keep):
+                self._previous_records = {"folder": data, "database": keep, "models": models, "backend": backend,
+                                          "requests": [{"method": "GET", "path": path} for path in sorted(created)]}
             first = _first_failing(requests, report)
             if report.get("boot") != "ok":
                 logger.info("Modify run: API workflow %r could not run on the previous version (%s): "
@@ -847,7 +906,60 @@ class ModifyRunMixin:
         """The Phase 3 sweep's replay of the previous version's workflows on the tree ``issues``
         describe: a regression, a blocker the fix attempts work on, for each one that fails."""
         return [self._seed_regression(workflow, report)
-                for outcome, workflow, report, _ in self._seed_workflow_replays(issues) if outcome == "failed"]
+                for outcome, workflow, report, _ in self._seed_workflow_replays(issues) if outcome == "failed"
+                ] + self._previous_records_issues(issues)
+
+    def _database_models(self) -> bytes | None:
+        """The generated backend's ``sql_alchemy.py``, which says what its database holds; None without one."""
+        backend = find_backend(self.output_dir)
+        try:
+            return backend and Path(self.output_dir, backend, "sql_alchemy.py").read_bytes()
+        except OSError:
+            return None
+
+    def _previous_records_issues(self, issues: list) -> list[str]:
+        """A regression when the app does not start on, or cannot list, the records that a workflow saved with
+        the previous version (``_replay_on_previous_version``), although this run changed the database models. A
+        warning when the app leaves a decision to the user (a rename, another type): that is no defect.
+
+        Every other check starts on an empty database: an edit that made each request on a changed class answer
+        500 on the user's data ended "completed" (25 December 2026). Not checked when the user wants a value in every
+        record (``_without_value``: the app then says so and stops), nor without the Alembic the app needs."""
+        from besser.spec_driven_agent.validation.api_probe import DID_NOT_RUN_BOOTS, probe_api_scenario
+
+        previous, backend = self._previous_records, find_backend(self.output_dir)
+        if (previous is None or backend is None or self._without_value() or self._database_models() == previous["models"]
+                or ("runtime", "") in hidden_families(issues) or importlib.util.find_spec("alembic") is None):
+            return []
+        key = (self._workspace_revision(), "records of the previous version")
+        report = self._seed_replay_reports.get(key)
+        if report is None:
+            if not self._checks_allowed():
+                return []
+            report = self._seed_replay_reports[key] = probe_api_scenario(
+                self.output_dir, previous["requests"], backend=previous["backend"], database=previous["database"])
+        if report.get("boot") in (*DID_NOT_RUN_BOOTS, "not_started"):
+            return []
+        failed = [f"GET {response.get('path')} answers {response['status']}: {json.dumps(response.get('json'))}"
+                  for response in report.get("responses") or [] if (response.get("status") or 0) >= 500]
+        error = report.get("error") or "" if report.get("boot") != "ok" else "; ".join(failed)
+        # The list of differences in the refusal of database_update.py; a missing value is one the code can solve.
+        decisions = [line[4:] for line in error.splitlines() if line.startswith("  - ")]
+        if decisions and not any(" no value for " in decision for decision in decisions):
+            return [f"{RECORDS_NEED_THE_USER}on a database of the previous version, the app changes nothing and does "
+                    f"not start until you decide: {' '.join(decisions)}"]
+        detail = " ".join(error.split())
+        if not detail:
+            return []
+        if not os.path.isfile(os.path.join(self.output_dir, backend, "database_update.py")):
+            return [f"{RECORDS_NEED_THE_USER}the app does not work with a database of its previous version: an earlier "
+                    "version of BESSER generated it, and it does not change its database. Generate it again, or add "
+                    "the new columns to the database yourself."]
+        return [f"{SEED_REGRESSION}{RECORDS_DO_NOT_FIT}: {detail[:_SEED_REGRESSION_DETAIL_CHARS]}. Records that exist "
+                "have no value for what this run added: make it optional or give it a default value in sql_alchemy.py "
+                "and pydantic_classes.py. database_update.py then changes the database when the app starts"
+                + ("." if self._updates_its_database() else
+                   ", but database.py does not use it: let init_db() call its fit_database(engine, Base).")]
 
     def _replay_seed_workflows(self) -> None:
         """After Phase 3, the previous version's workflows on the delivered tree
@@ -879,6 +991,10 @@ class ModifyRunMixin:
                 logger.warning("Modify run: %s", message[:300])
                 self._validation_issues.append(_classify_issue(message))
                 self._trace.write(EVENT_VALIDATION_ISSUE, phase="seed_workflow_replay", message=message[:1000])
+        for message in self._previous_records_issues(self._validation_issues):
+            if message not in reported:
+                self._validation_issues.append(_classify_issue(message))
+                self._trace.write(EVENT_VALIDATION_ISSUE, phase="previous_records", message=message[:1000])
         self._settle_creates_replayed()
 
     def _settle_creates_replayed(self) -> None:
@@ -1025,15 +1141,15 @@ class ModifyRunMixin:
         """Whether Phase 2's prompt carries the runtime runbook. A modify run loses it only when
         every task is known to be frontend work: it names files only under the frontend folder
         (or, naming none, that folder itself) and never the backend folder. A fix run, a model
-        change, an opening blocker or an empty checklist keeps it."""
+        change, a regenerated backend, an opening blocker or an empty checklist keeps it."""
         if not self._modify_mode or not gap_tasks:
             return True
         change = getattr(self, "_model_change", None)
         if (self._is_fix_run or (change is not None and change.changes) or self._model_sync_deltas
-                or self._seed_unresolved_issues
+                or getattr(self, "_regeneration", None) is not None or self._seed_unresolved_issues
                 or any(_classify_issue(issue).severity == "blocker" for issue in scoped_issues)):
             return True
-        backend = _find_backend(self.output_dir)
+        backend = find_backend(self.output_dir)
         frontends = [os.path.relpath(folder, self.output_dir).replace("\\", "/")
                      for folder, _ in _find_vite_react_frontends(self.output_dir)]
         frontends = [rel for rel in frontends if rel != "."]
@@ -1072,9 +1188,45 @@ class ModifyRunMixin:
         carries it): what model sync put in the class model, whose code regeneration wrote, then the
         regeneration's own note of the files, then the pages it generated for new screens."""
         notes = [self._model_sync_note(), self._regeneration.note()] if self._regeneration else []
+        followed = self._screens_followed.note() if self._screens_followed else ""
+        if followed:
+            notes.append("The screens BESSER generated, where the GUI model or the class model changes them:\n"
+                         + followed)
         if self._screens:
             notes.append(self._screens.note())
+        notes.append(self._saved_records_note())
         return "\n".join(note for note in notes if note)
+
+    def _saved_records_note(self) -> str:
+        """What becomes of the records of the app when the model changed, where the generated backend changes
+        its database itself: runs wrote a migration by hand, or told the user to delete the database."""
+        change = getattr(self, "_model_change", None)
+        if not ((change is not None and change.changes) or self._model_sync_deltas) or not self._updates_its_database():
+            return ""
+        note = ("When the app starts, its database_update.py brings an existing database to the model and keeps the "
+                "records. Write no migration, and tell the user neither to run a command nor to delete the database.")
+        if required := self._without_value():
+            note += (f" Exception: {', '.join(required)} must have a value in every record, and the records that exist "
+                     "have none. The app does not start on a database with such records until the model gives it a "
+                     "default value or makes it optional. Say this in your last message, and do not work around it.")
+        return note
+
+    def _updates_its_database(self) -> bool:
+        """Whether the backend brings an existing database to its model when it starts. An app that an earlier
+        version of BESSER generated, or whose edited ``database.py`` was kept, does not."""
+        backend = find_backend(self.output_dir)
+        try:
+            return backend is not None and "database_update" in Path(
+                self.output_dir, backend, "database.py").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+
+    def _without_value(self) -> list[str]:
+        """What the user's own model change (``newly_required``) or this request made every record need, which the
+        records that exist lack."""
+        change = getattr(self, "_model_change", None)
+        return list(dict.fromkeys([label for label, *_ in (newly_required(change, self.domain_model) if change else ())]
+                                  + (self._model_sync.get("without_value") or [])))
 
     def _model_sync_note(self) -> str:
         """Each element model sync added or changed (``model_sync``), with its flags, literals or ends,
@@ -1105,8 +1257,8 @@ class ModifyRunMixin:
         items += sync.get("added_literals") or []
         associations = {a.name: a for a in model.associations}
         for name in sync.get("added_associations") or []:
-            ends = ", ".join(f"{holder}.{end.name} [{_multiplicity_label(end.multiplicity)}]"
-                             for holder, end in _association_ends(associations[name])) if name in associations else ""
+            ends = ", ".join(f"{holder}.{end.name} [{multiplicity_label(end.multiplicity)}]"
+                             for holder, end in association_ends(associations[name])) if name in associations else ""
             items.append(f"association {name} ({ends})")
         items += ["{} made {}".format(*change.rsplit(": ", 1)) for change in sync.get("changed_optionality") or []]
         if not items:
@@ -1142,14 +1294,23 @@ class ModifyRunMixin:
                 "the app has no FastAPI backend (sql_alchemy.py / pydantic_classes.py)")]
         return issues
 
+    def _generated_files_change(self) -> bool:
+        """Whether the generator now writes the backend for another class model or, in a web app,
+        for another sign-in."""
+        change = getattr(self, "_model_change", None)
+        return bool((change is not None and change.changes) or self._model_sync_deltas) or (
+            self._seed_generator_used == "generate_web_app" and self.gui_model is not None
+            and self.domain_model is not None and sign_in_differs(self.output_dir, self.gui_model))
+
     def _regenerate_generated_files(self) -> None:
         """Bring the generated files up to the new model, merging into edited ones (#659).
 
-        Only when the model changed: with the same model it would at most bring in a
-        newer generator's output, which the modify request did not ask for.
+        Only when the class model changed, or whether and how people sign in, which the screens
+        of a web app say: with the same model it would at most bring in a newer generator's
+        output, which the modify request did not ask for.
         """
         change = getattr(self, "_model_change", None)
-        if not ((change is not None and change.changes) or self._model_sync_deltas):
+        if not self._generated_files_change():
             return
         generator = self._seed_generator_used
         if not generator:
@@ -1161,7 +1322,8 @@ class ModifyRunMixin:
         try:
             regeneration, reason = regenerate(
                 self.output_dir, generator, self.domain_model, self._seed_output_files,
-                change.class_renames if change else (), self._previous_domain_model, self.executor.app_name)
+                change.class_renames if change else (), self._previous_domain_model, self.executor.app_name,
+                self.gui_model, self.executor.agent_model, self._generator_options)
         except Exception as exc:
             # The run goes on as before: the agent applies the whole model change.
             logger.warning("Regenerating generated files failed", exc_info=True)
@@ -1172,6 +1334,7 @@ class ModifyRunMixin:
             return
         self._regeneration = regeneration
         self._left_to_agent = regeneration.left_to_agent()
+        self._sign_in_removed = regeneration.sign_in_removed
         # A moved file counts once, under its new path.
         self._regenerated_files = sorted({
             *regeneration.written, *regeneration.merged, *regeneration.removed,
@@ -1204,12 +1367,23 @@ class ModifyRunMixin:
         """Generate the pages of the screens the GUI model gained since the previous run (web app only)."""
         if self._seed_generator_used != "generate_web_app" or self.gui_model is None or self.domain_model is None:
             return
+        if routed_frontend_framework(self._unsupported_stack) not in ("", "React"):
+            logger.info("No screens generated: the user asked for them in %s", self._unsupported_stack)
+            return
         started = time.time()
+        delivered = (None if self._seed_output_files is None
+                     else self._seed_output_files | self._seed_deleted_files)
+        generated = None
         try:
-            delivered = (None if self._seed_output_files is None
-                         else self._seed_output_files | self._seed_deleted_files)
-            screens, reason = generate_new_screens(self.output_dir, self.domain_model, self.gui_model,
-                                                   delivered, self.executor.app_name)
+            if delivered is not None:
+                generated, reason = generate_web_app_frontend(self.domain_model, self.gui_model,
+                                                              self.executor.app_name, self._generator_options)
+            if generated is not None:
+                # First: an untouched App.tsx then already holds the routes of the new pages.
+                self._follow_screens(generated, delivered, started)
+            screens, reason = (None, reason) if delivered is not None and generated is None else (
+                generate_new_screens(self.output_dir, self.domain_model, self.gui_model, delivered,
+                                     self.executor.app_name, generated))
         except Exception as exc:
             logger.warning("Generating the pages of new screens failed", exc_info=True)
             screens, reason = None, f"it failed: {type(exc).__name__}: {exc}"[:MAX_REASON_CHARS]
@@ -1227,6 +1401,55 @@ class ModifyRunMixin:
                           left_to_agent=screens.left_to_agent())
         self._record_generator_output(generator_output_record(
             self.output_dir, self.output_dir, screens.written + routed, {}, "generate_web_app", started))
+
+    def _follow_screens(self, generated: dict[str, bytes], delivered: set[str], started: float) -> None:
+        """Bring the screens the generator wrote up to the GUI and class model, where its output for
+        them changed since the previous run recorded it (``follow_screens``), and record this run's.
+
+        Not after a BESSER upgrade, nor for an app whose recipe has no such record: there a newer
+        template, not the user's change, would be what differs, and the next run compares with this
+        one. Where the screens could not be brought up, the previous record is kept instead, so a
+        later run still sees the difference."""
+        recorded = self._seed_screen_output
+        now = {"besser_version": get_besser_version(), "files": screen_output(generated)}
+        followed, reason = None, ""
+        if recorded is None or recorded["besser_version"] != now["besser_version"]:
+            self._screen_output = now
+            reason = ("the previous run recorded no screens to compare with" if recorded is None
+                      else "BESSER was upgraded since the previous run recorded the screens")
+        elif self._regeneration is None and self._generated_files_change():
+            # The new pages are written for the new backend and typed client.
+            self._screen_output = recorded
+            reason = "the class model or the sign-in changed and the generated files were not regenerated"
+        else:
+            try:
+                followed, reason = follow_screens(self.output_dir, generated, recorded["files"], delivered)
+                self._screen_output = now if followed is not None or reason == SAME_SCREENS else recorded
+            except Exception as exc:
+                logger.warning("Bringing the screens up to the models failed", exc_info=True)
+                self._screen_output = recorded
+                reason = f"it failed: {type(exc).__name__}: {exc}"[:MAX_REASON_CHARS]
+        if self._regeneration is not None:
+            self._regeneration.screens_followed = followed is not None
+        if followed is None:
+            logger.info("Screens not regenerated: %s", reason)
+            self._trace.write(EVENT_REGENERATION, generator="generate_web_app", followed_screens=[], skipped=reason)
+            return
+        self._screens_followed = followed
+        changed = [*followed.written, *followed.removed]
+        self._regenerated_files = sorted({*self._regenerated_files, *changed})
+        self._left_to_agent = self._left_to_agent + followed.left_to_agent()
+        self.executor.update_generator_files(followed.written, followed.removed)
+        # A replaced file holds the generator's text again.
+        self._seed_llm_modified.difference_update(followed.written)
+        self._trace.write(
+            EVENT_REGENERATION, generator="generate_web_app", followed_screens=followed.replaced,
+            added=followed.added, removed=followed.removed, kept_in_use=followed.kept_in_use,
+            to_update=[u.path for u in followed.to_update], left_to_agent=followed.left_to_agent(),
+            not_restored=followed.not_restored, not_checked=followed.not_checked)
+        if followed.written:
+            self._record_generator_output(generator_output_record(
+                self.output_dir, self.output_dir, followed.written, {}, "generate_web_app", started))
 
     def _deleted_files(self) -> list[str]:
         """The recipe's ``deleted_files``: what this run and earlier ones deleted and the app does not
@@ -1345,6 +1568,15 @@ class ModifyRunMixin:
         if not isinstance(recipe, dict):
             return
         self._seed_generator_used = recipe.get("generator_used")
+        self._take_recorded_options(recipe.get("generator_options"), self._seed_generator_used)
+        recorded = recipe.get("screen_output")
+        if (isinstance(recorded, dict) and isinstance(recorded.get("besser_version"), str)
+                and isinstance(recorded.get("files"), dict)):
+            # This run's own record too, until it brings the screens up to the models: a run that
+            # does not must not lose it, or no later run could.
+            self._screen_output = self._seed_screen_output = {"besser_version": recorded["besser_version"], "files": {
+                rel: digest for rel, digest in recorded["files"].items()
+                if is_plain_relpath(rel) and isinstance(digest, str)}}
         run = recipe.get("run")
         app_name = run.get("app_name") if isinstance(run, dict) else None
         name = app_name.get("name") if isinstance(app_name, dict) else None
@@ -1352,7 +1584,7 @@ class ModifyRunMixin:
         self._seed_target = self.target = Target.from_payload(recipe.get("target"))
         self._seed_architecture = recorded_plan(recipe.get("architecture"))
         if isinstance(recipe.get("routed_stack"), str):
-            self._routed, self._unsupported_stack = True, recipe["routed_stack"]
+            self._routed, self._unsupported_stack = True, answer_text(recipe["routed_stack"])
         converted = (recipe.get("model") or {}).get("converted_rules")
         if isinstance(converted, list):
             self._seed_converted_rules = set(converted)
@@ -1427,12 +1659,30 @@ class ModifyRunMixin:
                 seed.description if seed else "none recorded")
             return
         self._modify_routing = routing
-        if seed is None:
-            self._record_target(routing.target)
+        # A feature is sometimes answered as a change: the same kind of app in the same stack is none.
+        # "other" holds many kinds of software, so there the answer decides.
+        stack = routing.unsupported_stack
+        family = self._SCAFFOLD_FAMILIES.get(self._seed_generator_used or "")
+        same_stack = stack.lower() in ("", self._unsupported_stack.lower()) or (
+            not self._unsupported_stack and is_scaffold_stack(family, stack))
+        changed = routing.changes_target and (
+            routing.target.kind == OTHER
+            or (seed is not None and seed.kind != routing.target.kind)
+            or not same_stack)
+        if changed and replaces_scaffold(family, stack):
+            logger.info("Modify run: the app is rebuilt in %s; it is no longer %s output", stack, self._seed_generator_used)
+            self._seed_generator_used, self._generator_options = None, {}
+        elif same_stack and not self._unsupported_stack:
+            routing = dataclasses.replace(routing, unsupported_stack="")
+        if changed:
+            # An imported project has no recorded target; the request still replaces its stack.
+            self._previous_target = seed or dataclasses.replace(routing.target, description="project")
         elif routing.changes_target:
-            self._previous_target = seed
-            # The new target's stack replaces the seed's.
+            logger.info("Modify run: a target change was answered for the same kind of app and stack; keeping both")
+        if changed or (seed is None and not self._routed):
             self._record_routing(routing)
+        elif seed is None:
+            self._record_target(routing.target)
 
     def _modify_routing_prompt(self, seed: Target | None) -> str:
         instructions = self._instructions
@@ -1440,6 +1690,9 @@ class ModifyRunMixin:
             f"The existing app was built as: {seed.description or seed.kind} ({seed.kind}).\n"
             if seed is not None else "The existing app's target was not recorded.\n"
         )
+        stack = self._unsupported_stack or scaffold_stack(self._SCAFFOLD_FAMILIES.get(self._seed_generator_used or ""))
+        if stack:
+            existing += f"Its stack: {stack}.\n"
         try:
             classes = sorted(c.name for c in self.domain_model.get_classes()) if self.domain_model else []
         except Exception:
@@ -1499,7 +1752,15 @@ class ModifyRunMixin:
         converted = getattr(self, "_seed_converted_rules", None)
         return {
             "seed_generator_used": self._seed_generator_used,
+            "seed_app_name": self._seed_app_name,
+            "screen_output": self._screen_output,
+            "seed_target": self._seed_target.to_dict() if self._seed_target else None,
+            "seed_architecture": self._seed_architecture,
             "seed_llm_modified": sorted(self._seed_llm_modified),
+            # What the seed's recipe says was deleted on request: the run's own recipe repeats it.
+            "seed_deleted_files": sorted(self._seed_deleted_files),
+            # A workflow the request made obsolete stays retired: replayed again, it would be a regression.
+            "retired_api_scenarios": self._retired_api_scenarios,
             # The agent may have moved one out before the resume looks for them.
             "inherited_folders": list(self._inherited_folders),
             # The seed recipe's findings. The run's own recipe may replace it before a resume.
@@ -1522,6 +1783,7 @@ class ModifyRunMixin:
             "seed_control_failures": self._seed_control_failures,
             "regenerated_files": self._regenerated_files,
             "left_to_agent": self._left_to_agent,
+            "sign_in_removed": self._sign_in_removed,
             "previous_verdicts": self._previous_verdicts,
             "previous_verdicts_on_seed": self._previous_verdicts_on_seed,
             "previous_instructions": self._previous_instructions,
@@ -1537,8 +1799,18 @@ class ModifyRunMixin:
         self._modify_mode = True
         self.executor.enable_modify_guard()
         self._seed_generator_used = state.get("seed_generator_used")
+        name = state.get("seed_app_name")
+        self._seed_app_name = name if isinstance(name, str) else ""
+        recorded = state.get("screen_output")
+        self._screen_output = recorded if isinstance(recorded, dict) else None
+        self._seed_target = Target.from_payload(state.get("seed_target"))
+        self._seed_architecture = recorded_plan(state.get("seed_architecture"))
         self._seed_llm_modified.update(
             p for p in state.get("seed_llm_modified") or [] if isinstance(p, str))
+        self._seed_deleted_files = {p for p in state.get("seed_deleted_files") or [] if is_plain_relpath(p)}
+        self._retired_api_scenarios = [
+            entry for entry in state.get("retired_api_scenarios") or []
+            if isinstance(entry, dict) and isinstance(entry.get("scenario_id"), str)]
         if isinstance(inherited := state.get("inherited_folders"), list):
             self._set_inherited_folders(tuple(folder for folder in inherited if is_plain_relpath(folder)))
         fix_target = state.get("fix_target")
@@ -1588,6 +1860,7 @@ class ModifyRunMixin:
         self._left_to_agent = [
             e for e in state.get("left_to_agent") or [] if isinstance(e, dict)
             and isinstance(e.get("path"), str) and isinstance(e.get("reason"), str)]
+        self._sign_in_removed = state.get("sign_in_removed") is True
         verdicts = state.get("previous_verdicts")
         self._previous_verdicts = verdicts if isinstance(verdicts, list) and verdicts else None
         self._previous_verdicts_on_seed = state.get("previous_verdicts_on_seed") is True
@@ -1920,8 +2193,14 @@ class ModifyRunMixin:
             logger.warning("modify: the model-sync answer called no tool; proceeding without model sync")
             self._model_sync = model_sync_record("failed", "no_answer")
             return
+        existing = {c.name for c in self.domain_model.get_classes()}
+        weakened = self._make_additions_optional(deltas, existing)
         added_names = self._apply_model_deltas(deltas)
         left_out = {"left_out": self._model_sync_left_out} if self._model_sync_left_out else {}
+        if made_optional := self._made_optional(added_names, weakened):
+            left_out["made_optional"] = made_optional
+        if without_value := self._required_of_existing_records(added_names, existing):
+            left_out["without_value"] = without_value
         if not any(added_names.values()):
             self._model_sync = model_sync_record(
                 "empty", "all_left_out" if left_out else "no_new_elements", **left_out)
@@ -1939,16 +2218,65 @@ class ModifyRunMixin:
         if not self._export_updated_model():
             self._model_sync = model_sync_record("failed", "serialise_failed", added_names, **left_out)
 
+    @staticmethod
+    def _make_additions_optional(deltas: dict, existing: set[str]) -> set[tuple[str, str]]:
+        """Make what the answer adds to a class the model holds optional, in place, unless it says the user
+        wants it in every record (``required_by_user``). Returns the (class, name) of each addition it changed.
+
+        The records that exist have no value for it, so an app that requires it cannot start on their
+        database. Two runs of "add a due date and a list of overdue loans" (25 December 2026) answered
+        ``Loan.dueDate`` without ``optional``, and it became required. A derived attribute is left as it is: the
+        generated column holds a zero or nothing until the server computes it."""
+        weakened = set()
+        for spec in deltas.get("new_attributes") or []:
+            if (isinstance(spec, dict) and spec.get("class") in existing and spec.get("derived") is not True
+                    and spec.get("optional", False) is False and spec.get("required_by_user") is not True):
+                spec["optional"] = True
+                weakened.add((spec["class"], str(spec.get("name"))))
+        for spec in deltas.get("new_associations") or []:
+            ends = spec.get("ends") if isinstance(spec, dict) else None
+            for end in ends if isinstance(ends, list) else []:
+                if (isinstance(end, dict) and end.get("class") in existing
+                        and end.get("required_by_user") is not True
+                        and (multiplicity := _multiplicity(end.get("multiplicity"))) and multiplicity.min >= 1):
+                    end["multiplicity"] = "0.." + multiplicity_label(multiplicity).rpartition("..")[2]
+                    weakened.add((end["class"], str(end.get("name"))))
+        return weakened
+
+    def _made_optional(self, added: dict[str, list[str]], weakened: set[tuple[str, str]]) -> list[str]:
+        """The names (``Class.attribute``, ``Class.end``) of the additions that ``_make_additions_optional`` changed and
+        model sync applied (``added``, its names)."""
+        associations = {a.name: a for a in self.domain_model.associations}
+        ends = [f"{holder}.{end.name}" for name in added["added_associations"]
+                for holder, end in association_ends(associations[name])]
+        names = {f"{owner}.{name}" for owner, name in weakened}
+        return [name for name in [*added["added_attributes"], *ends] if name in names]
+
+    def _required_of_existing_records(self, added: dict[str, list[str]], existing: set[str]) -> list[str]:
+        """What model sync (``added``, its names) made every record of the ``existing`` classes need."""
+        names = [name.removesuffix(": required") for name in added["changed_optionality"]
+                 if name.endswith(": required")]
+        for name in added["added_attributes"]:
+            owner, _, attribute = name.partition(".")
+            found = next(a for a in self.domain_model.get_class_by_name(owner).attributes if a.name == attribute)
+            if owner in existing and not found.is_optional and not found.is_derived:
+                names.append(name)
+        associations = {a.name: a for a in self.domain_model.associations}
+        return names + [f"{holder}.{end.name}" for name in added["added_associations"]
+                        for holder, end in association_ends(associations[name])
+                        if holder in existing and end.multiplicity.min >= 1]
+
     def _request_model_deltas(self, instructions: str) -> dict | None:
         """Structured LLM call returning the model elements the edit adds or changes.
 
         Uses the same forced-tool structured-prediction infra as
         ``_select_generator_structured``. Returns each list of ``_MODEL_SYNC_DELTAS`` (possibly empty):
         ``new_enumerations`` ``[{"name", "literals": [str]}]``, ``new_classes`` ``[{"name", "attributes":
-        [attribute]}]``, ``new_attributes`` ``[{"class", **attribute}]`` (an attribute: ``{"name", "type",
-        "optional"?, "derived"?}``), ``new_literals`` ``[{"enumeration", "literals": [str]}]``,
-        ``new_associations`` ``[{"ends": [{"class", "name", "multiplicity", "navigable"?}] * 2}]`` and
-        ``optionality_changes`` ``[{"class", "name", "optional"}]``; or None when the answer called no tool.
+        [attribute]}]``, ``new_attributes`` ``[{"class", **attribute, "required_by_user"?}]`` (an attribute:
+        ``{"name", "type", "optional"?, "derived"?}``), ``new_literals`` ``[{"enumeration", "literals": [str]}]``,
+        ``new_associations`` ``[{"ends": [{"class", "name", "multiplicity", "navigable"?, "required_by_user"?}]
+        * 2}]`` and ``optionality_changes`` ``[{"class", "name", "optional"}]``; or None when the answer called no
+        tool.
         """
         string, boolean = {"type": "string"}, {"type": "boolean"}
         names = {"type": "array", "items": string}
@@ -1958,7 +2286,8 @@ class ModifyRunMixin:
             "required": ["name", "type"],
         }
         end = {"type": "object",
-               "properties": {"class": string, "name": string, "multiplicity": string, "navigable": boolean},
+               "properties": {"class": string, "name": string, "multiplicity": string, "navigable": boolean,
+                              "required_by_user": boolean},
                "required": ["class", "name", "multiplicity"]}
         delta_tool = {
             "name": "derive_model_deltas",
@@ -1989,7 +2318,8 @@ class ModifyRunMixin:
                     "new_attributes": {
                         "type": "array",
                         "description": "New attributes of EXISTING classes.",
-                        "items": {**attribute, "properties": {"class": string, **attribute["properties"]},
+                        "items": {**attribute, "properties": {"class": string, **attribute["properties"],
+                                                              "required_by_user": boolean},
                                   "required": ["class", "name", "type"]},
                     },
                     "new_literals": {
@@ -2036,7 +2366,9 @@ class ModifyRunMixin:
             "float, bool, date, datetime, time, or the name of an enumeration of the model or of "
             "new_enumerations; leave out a field of any other type (a link to a class is an association). "
             "Set optional true when the conversation says a record may lack the value; set derived true "
-            "when the server computes it and clients never send it.\n"
+            "when the server computes it and clients never send it. The records that exist have no value for "
+            "a new attribute, so it becomes optional, unless required_by_user is true: set that only when "
+            "the user says every record must have it.\n"
             "- new_literals: new values of EXISTING enumerations, only values the conversation "
             "names; never invent one to reach a count.\n"
             "- new_associations: new links between two classes of the model or of new_classes, each with "
@@ -2044,7 +2376,9 @@ class ModifyRunMixin:
             "the class of the other end through name, and how many of them: 1, 0..1, 0..* or 1..*. "
             "\"a deal line belongs to exactly one deal (lineDeal); a deal has many lines\" is the ends "
             "{DealLine, lineDeal, 1} and {Deal, lines, 0..*}. Set navigable false on an end only when "
-            "the conversation says that class must not reach the other.\n"
+            "the conversation says that class must not reach the other. An end of 1 or 1..* on an EXISTING "
+            "class becomes 0..1 or 0..*, unless its required_by_user is true: set that only when the user "
+            "says every record of that class must have the link.\n"
             "- optionality_changes: EXISTING attributes that become optional (optional true) or required "
             "(optional false). Only optionality: a type change, a rename or a removal is not yours, leave "
             "it out.\n"
@@ -2058,7 +2392,7 @@ class ModifyRunMixin:
             "responsiveness, routing, copy, config, performance, a rule or a computation) or asks for "
             "what the model already holds. Empty lists are the common, expected answer."
         )
-        planning_model = getattr(self.client, "planning_model", None)
+        planning_model = getattr(self._step_client("model_deltas"), "planning_model", None)
         # The user's key may not reach the planning model: retry on the
         # primary, as the generator selection does.
         for model_override in dict.fromkeys([planning_model, None]):
@@ -2083,7 +2417,7 @@ class ModifyRunMixin:
             )
             payload = payload if isinstance(payload, dict) else {}
             if any(isinstance(payload.get(key), list) for key in _MODEL_SYNC_DELTAS):
-                return {key: payload[key] if isinstance(payload.get(key), list) else []
+                return {key: _with_booleans(payload[key]) if isinstance(payload.get(key), list) else []
                         for key in _MODEL_SYNC_DELTAS}
         return None
 
@@ -2102,10 +2436,7 @@ class ModifyRunMixin:
                  for c in classes]
         lines += [f"- enumeration {e.name}: {', '.join(sorted(lit.name for lit in e.literals))}"
                   for e in enumerations]
-        lines += [f"- association {a.name}: " + ", ".join(
-                      f"{holder}.{end.name} [{_multiplicity_label(end.multiplicity)}]"
-                      for holder, end in _association_ends(a))
-                  for a in sorted(self.domain_model.associations, key=lambda a: a.name) if len(a.ends) == 2]
+        lines += [f"- association {link}" for link in association_lines(self.domain_model)]
         return "\n".join(lines) or "(no classes)"
 
     def _model_deltas_call(self, prompt: str, tool: dict, model_override: str | None) -> dict:
@@ -2401,7 +2732,7 @@ class ModifyRunMixin:
         needs: dict[str, set[str]] = {}
         for association in self.domain_model.associations:
             if len(association.ends) == 2:
-                for holder, end in _association_ends(association):
+                for holder, end in association_ends(association):
                     if end.multiplicity.min >= 1:
                         needs.setdefault(holder, set()).add(end.type.name)
         new = [(holder.name, other.name) for (holder, _, multiplicity, _), (other, *_) in zip(parts, parts[::-1])

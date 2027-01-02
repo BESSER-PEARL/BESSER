@@ -10,22 +10,32 @@ The grammar for OCL is shown below:
    :language: antlr
    :caption: besser/BUML/notations/ocl/BOCL.g4
 
-Two lexer keywords double as ordinary feature names, so the grammar carries an
-explicit fallback for each: ``size`` (``dotSizeNavigation``, see
-`BESSER-PEARL/BESSER#198 <https://github.com/BESSER-PEARL/BESSER/issues/198>`_)
-and ``date`` (``dotDateNavigation``, plus ``DATE`` as a ``typeRef``). Without
-them ``self.size``, ``self.date`` and ``oclIsTypeOf(date)`` — the last of which
-every date-typed attribute produces, since BUML's ``DateType`` is named
-``date`` — could not be parsed.
+A keyword of the grammar can also be the name of an attribute (``self.size``, ``self.date``, see
+`BESSER-PEARL/BESSER#198 <https://github.com/BESSER-PEARL/BESSER/issues/198>`_): the rule ``keyword`` lists the
+keywords that may follow a dot (``dotKeywordNavigation``), and ``DATE`` is a ``typeRef`` as well, because BUML's
+``DateType`` is named ``date``.
+
+An operation or iterator without a keyword of its own (``->count(x)``, ``->one(x | ...)``) is read by
+``arrowNamedCall`` and ``arrowNamedIterator``. The visitor holds the list of their names
+(``NAMED_OPERATIONS`` and ``NAMED_ITERATORS`` in ``visitor.py``), so adding one needs no change of the grammar.
+
+The value of a ``let`` replaces its name in the tree, so a tool that walks the tree never sees a ``let``.
+
+The lexer and parser are generated with ANTLR 4.13.1. After a change of the grammar, run in
+``besser/BUML/notations/ocl``:
+
+.. code-block:: console
+
+   java -jar antlr-4.13.1-complete.jar -Dlanguage=Python3 -visitor -no-listener BOCL.g4
+   ruff check --fix --unsafe-fixes BOCLLexer.py BOCLParser.py
 
 The collection operations the grammar accepts after ``->`` include ``size``,
 ``isEmpty``, ``notEmpty``, ``sum``, ``includes``, ``excludes``, ``union``, ``asSet``,
 ``intersection``, ``isUnique``, ``symmetricDifference``, ``subSequence`` and
 ``subOrderedSet``, alongside the ``forAll``/``exists``/``select``/``reject``/
 ``collect`` iterators. ``allInstances()`` is accepted in both the ``Class::``
-and ``Class.`` spellings. Note that ``isUnique`` takes exactly one argument
-(``coll->isUnique(body)``) and that B-OCL has **no collection literal** —
-there is no ``Set{...}`` or ``Sequence{...}`` production.
+and ``Class.`` spellings. ``isUnique`` takes a feature of the elements (``coll->isUnique(code)``) or a
+variable and a body (``coll->isUnique(x | x.code)``). :doc:`../model_types/ocl` lists all a rule can use.
 
 To Evaluate the OCL Constraints you can create the test case using the following code.
 It uses the B-OCL interpreter, installed with ``pip install "besser[ocl]"``:

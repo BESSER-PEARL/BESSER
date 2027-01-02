@@ -383,7 +383,7 @@ def test_a_crashing_list_put_behind_a_refusal_is_not_fixed(tmp_path):
 
     def closes_the_list(orchestrator):
         edit(orchestrator.output_dir, "routers/order.py", lambda text: "from auth import nobody\n" + re.sub(
-            r"(def get_all_order\([^)]*Depends\(get_db\))\)", r"\1, user=Depends(nobody))", text))
+            r"(def get_all_order\(.*Depends\(get_db\))\)", r"\1, user=Depends(nobody))", text))
 
     orchestrator = _repair(workspace, closes_the_list)
     assert "the app now refuses /order/ with 401/403" in _why_rolled_back(orchestrator)
@@ -511,7 +511,7 @@ def test_the_account_is_found_when_the_app_lists_accounts_to_nobody(tmp_path):
     edit(workspace, "auth.py", lambda text: text.replace(
         'return {"id": customer.id, "email": customer.email}', 'return {"ok": True}'))
     edit(workspace, "routers/customer.py", lambda text: re.sub(
-        r"(def get_all_customer\([^)]*Depends\(get_db\))\)", r"\1, user=Depends(nobody))", text))
+        r"(def get_all_customer\(.*Depends\(get_db\))\)", r"\1, user=Depends(nobody))", text))
     assert entities(workspace)["Order"]["verdict"] == "created"
 
 

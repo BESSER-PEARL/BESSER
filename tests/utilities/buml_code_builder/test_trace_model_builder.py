@@ -148,7 +148,7 @@ def test_a_revision_keeps_the_version_it_revises(trace, tmp_path):
 
 
 def test_a_trace_section_as_large_as_a_project_file_loads(tmp_path):
-    # The section's caps are those of the file it is part of (MAX_BUML_SIZE), not the loader's 1 MB.
+    # The section's caps are those of the file it is part of (MAX_BUML_SIZE).
     files = [CodeArtifact(f"f{i}.py", f"src/module_{i}/f{i}.py", "a" * 64, timestamp=_at(1)) for i in range(6000)]
     code = _code(TraceModel(artifacts=files), tmp_path)
     assert 1_000_000 < len(code) <= MAX_BUML_SIZE

@@ -17,23 +17,17 @@ The following guide shows how to define the classic Library model (see following
 To define your model using B-UML, you must first import the B-UML classes you are going to use. The following classes 
 must be imported for this Library modeling example.
 
-.. code-block:: python
-
-    from besser.BUML.metamodel.structural import DomainModel, Class, Property, \
-         Multiplicity, BinaryAssociation, StringType, IntegerType, DateType
+.. literalinclude:: ../../../../tests/BUML/metamodel/structural/library/library.py
+   :language: python
+   :end-before: from besser.generators
 
 Now, we can define the attributes, classes, relationships, and other elements of the model. The following is the definition 
 of the *Book* class including its attributes.
 
-.. code-block:: python
-
-    # Book attributes definition
-    title: Property = Property(name="title", owner=None, type=StringType)
-    pages: Property = Property(name="pages", owner=None, type=IntegerType)
-    release: Property = Property(name="release", owner=None, type=DateType)
-
-    # Book class definition
-    book: Class = Class (name="Book", attributes={title, pages, release})
+.. literalinclude:: ../../../../tests/BUML/metamodel/structural/library/library.py
+   :language: python
+   :start-at: # Book attributes definition
+   :end-at: book: Class
 
 In this example, we are importing and using ``StringType``, ``IntegerType``, and ``DateType`` as primitive data types. But BESSER
 also provides additional data types including ``FloatType``, ``BooleanType``, ``TimeType``, ``DateTimeType``, ``TimeDeltaType`` and ``AnyType``.
@@ -42,30 +36,26 @@ Different types of relationships can be specified with B-UML such as association
 generalization sets, and class associations. Using the ``BinaryAssociation`` class, we can specify the relationship between *Library* 
 and *Book* as follows. 
 
-.. code-block:: python
-
-    # Library-Book association definition
-    located_in: Property = Property(name="locatedIn", owner=None, type=library, multiplicity=Multiplicity(1, 1))
-    has: Property = Property(name="has", owner=None, type=book, multiplicity=Multiplicity(0, "*"))
-    lib_book_association: BinaryAssociation = BinaryAssociation(name="lib_book_assoc", ends={located_in, has})
+.. literalinclude:: ../../../../tests/BUML/metamodel/structural/library/library.py
+   :language: python
+   :start-at: # Library-Book association definition
+   :end-at: lib_book_association:
 
 Finally, create the domain model and add the classes, relationships and other elements of the model.
 
-.. code-block:: python
-
-    # Domain model definition
-    library_model : DomainModel = DomainModel(name="Library model", types={library, book, author}, 
-                                              associations={lib_book_association, book_author_association})
+.. literalinclude:: ../../../../tests/BUML/metamodel/structural/library/library.py
+   :language: python
+   :start-at: # Domain model definition
+   :end-at: associations=
 
 
 Now, ``library_model`` is your model specified using B-UML. You can access the classes, attributes, relationships, and all the 
 elements of the model. For instance, you could print the name attributes of the ``Book`` class as follows.
 
-.. code-block:: python
-
-    # Getting the attributes of the Book class
-    for attribute in book.attributes:
-        print (attribute.name)
+.. literalinclude:: ../../../../tests/BUML/metamodel/structural/library/library.py
+   :language: python
+   :start-at: # Getting the attributes
+   :end-at: print(
 
 You should get output like this:
 

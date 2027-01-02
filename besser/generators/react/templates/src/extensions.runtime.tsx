@@ -12,8 +12,9 @@ import { Link, Route } from "react-router-dom";
 //   export const routes: Extensions["routes"] = [{ path: "/stats", element: <Stats /> }];
 //   export const menuLinks: Extensions["menuLinks"] = [{ label: "Stats", to: "/stats" }];
 //   export const columns: Extensions["columns"] = { Book: [{ label: "Long", render: (row) => (row.pages > 300 ? "yes" : "no") }] };
-//   export const tableLinks: Extensions["tableLinks"] = { Book: [{ label: "Export CSV", href: `${API_BASE_URL}/book/export/` }] };
+//   export const tableLinks: Extensions["tableLinks"] = { Book: [{ label: "Stock report", href: `${API_BASE_URL}/book/report/` }] };
 //   export const rowActions: Extensions["rowActions"] = { Book: [{ label: "Archive", onClick: (row) => archive(row.id) }] };
+//   export const pageTops: Extensions["pageTops"] = { Books: <Notice /> };
 //   export const pageSections: Extensions["pageSections"] = { Books: <Summary /> };
 export interface Extensions {
   /** Pages of your own: a route and what it shows. */
@@ -26,6 +27,8 @@ export interface Extensions {
   tableLinks?: Record<string, Array<{ label: string; href: string }>>;
   /** Buttons on every row of the tables of a class, by class name. */
   rowActions?: Record<string, Array<{ label: string; onClick: (row: any) => void }>>;
+  /** Content added above the content of a generated page, under its menu, by the page's name. */
+  pageTops?: Record<string, React.ReactNode>;
   /** Content added at the end of a generated page, by the page's name (its file in src/pages). */
   pageSections?: Record<string, React.ReactNode>;
 }
@@ -61,6 +64,7 @@ export const extensions: Extensions = {
   columns: byName("columns", "class name"),
   tableLinks: byName("tableLinks", "class name"),
   rowActions: byName("rowActions", "class name"),
+  pageTops: byName("pageTops", "page name", false),
   pageSections: byName("pageSections", "page name", false),
 };
 
@@ -102,21 +106,28 @@ export const extensionRoutes = (): React.ReactElement[] => {
 
 const isUrl = (to: string): boolean => /^[a-z][a-z0-9+.-]*:/i.test(to);
 
-/** The menu entries of src/extensions.tsx, as items of the generated menu's list. */
-export const MenuExtras: React.FC<{ itemStyle?: React.CSSProperties }> = ({ itemStyle }) => (
+/** The menu entries of src/extensions.tsx, as items of the generated menu's list
+    (as plain links in a menu that is no list), with the look of its own links. */
+export const MenuExtras: React.FC<{
+  itemStyle?: React.CSSProperties;
+  linkClassName?: string;
+  inList?: boolean;
+}> = ({ itemStyle, linkClassName, inList = true }) => (
   <>
-    {(extensions.menuLinks ?? []).map((link, index) => (
-      <li key={`${index}:${link.to}`} style={itemStyle}>
-        {isUrl(link.to) ? <a href={link.to}>{link.label}</a> : <Link to={link.to}>{link.label}</Link>}
-      </li>
-    ))}
+    {(extensions.menuLinks ?? []).map((link, index) => {
+      const key = `${index}:${link.to}`;
+      const entry = isUrl(link.to)
+        ? <a key={key} className={linkClassName} href={link.to}>{link.label}</a>
+        : <Link key={key} className={linkClassName} to={link.to}>{link.label}</Link>;
+      return inList ? <li key={key} style={itemStyle}>{entry}</li> : entry;
+    })}
   </>
 );
 
-/** What src/extensions.tsx adds at the end of the page ``page``. */
-export const PageExtras: React.FC<{ page: string }> = ({ page }) => {
-  const section = extensions.pageSections?.[page];
-  return section ? <ExtensionBoundary what={`the section of ${page}`}>{section}</ExtensionBoundary> : null;
+/** What src/extensions.tsx adds at the end of the page ``page``, or with ``top`` above its content. */
+export const PageExtras: React.FC<{ page: string; top?: boolean }> = ({ page, top }) => {
+  const section = (top ? extensions.pageTops : extensions.pageSections)?.[page];
+  return section ? <ExtensionBoundary what={`the ${top ? "top" : "section"} of ${page}`}>{section}</ExtensionBoundary> : null;
 };
 
 /** The links src/extensions.tsx shows above the tables of ``entity``. */

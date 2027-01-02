@@ -124,3 +124,23 @@ def test_json_object_generator_output_not_empty(object_model, tmpdir):
 
     json_path = os.path.join(str(output_dir), json_files[0])
     assert os.path.getsize(json_path) > 0, "Generated JSON file should not be empty"
+
+
+def test_links_are_written_in_the_same_order_every_time(object_model, tmp_path):
+    """The links are a set: each run wrote the related objects in another order, so ``regenerate`` found conflicts."""
+    alice = next(obj for obj in object_model.objects if obj.name_ == "alice")
+    owned = next(iter(object_model.links))
+    owner_end, books_end = (next(end for end in owned.association.ends if end.name == name) for name in ("owner", "books"))
+    names = [f"book{number}" for number in range(10, 40)]
+    for name in names[::2] + names[1::2]:
+        book = Object(name=name, classifier=books_end.type, slots=[])
+        object_model.add_object(book)
+        Link(name=f"link_{name}", association=owned.association, connections=[
+            LinkEnd(name="owner", association_end=owner_end, object=alice),
+            LinkEnd(name="books", association_end=books_end, object=book)])
+
+    JSONObjectGenerator(model=object_model, output_dir=str(tmp_path)).generate()
+
+    document = json.loads(next(tmp_path.glob("*.json")).read_text(encoding="utf-8"))
+    related = next(entry for entry in document["objects"] if entry["id"] == "alice")["relationships"]
+    assert list(related.values()) == [["book1", *names]]

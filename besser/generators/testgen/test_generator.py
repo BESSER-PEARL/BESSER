@@ -3,8 +3,10 @@
 import os
 import re
 
-from besser.BUML.metamodel.structural import DomainModel
+from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel
 from besser.generators import GeneratorInterface
+from besser.generators.association_classes import class_links, with_association_class_links
+from besser.generators.generator_interface import require_valid_identifiers
 from besser.utilities import sort_by_timestamp
 from besser.utilities.buml_code_builder.common import _escape_python_string
 from besser.utilities.generation_trace import traced_environment
@@ -16,6 +18,11 @@ def _regex_findall(value, pattern):
 
 def _regex_replace(value, find, replace):
     return re.sub(find, replace, value)
+
+
+def _concrete_subclasses(cls: Class) -> list[Class]:
+    """The classes below ``cls`` that have objects of their own, by name."""
+    return sorted((sub for sub in cls.all_specializations() if not sub.is_abstract), key=lambda sub: sub.name)
 
 
 class TestCaseGenerator(GeneratorInterface):
@@ -57,6 +64,7 @@ class TestCaseGenerator(GeneratorInterface):
 
         ``traced_files["test_hypothesis.py"]`` then holds the lines rendered from each element with an ``id``.
         """
+        require_valid_identifiers(self.model)
         templates_path = os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "templates"
         )
@@ -73,9 +81,15 @@ class TestCaseGenerator(GeneratorInterface):
         generated_code = template.render(
             domain=self.model,
             module_name=self.module_name,
+            # Their links are made through the association class: the ends are read-only.
+            link_associations={cls.association for cls in self.model.get_classes() if isinstance(cls, AssociationClass)},
+            # Named by the same function as the constructors in classes.py.
+            linked_objects={cls.name: [link.role for link in class_links(cls, inherited=True)]
+                            for cls in with_association_class_links(self.model).get_classes()},
+            concrete_subclasses=_concrete_subclasses,
             sort_by_timestamp=sort_by_timestamp,
         )
-        self._write_traced("test_hypothesis.py", generated_code)
+        self._write_python("test_hypothesis.py", generated_code)
 
 
 def buml_type_to_hypothesis_strategy(type_name: str) -> str:

@@ -6,7 +6,6 @@ import tempfile
 import shutil
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators import GeneratorInterface
-from besser.generators.settings import subprocess_timeout
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
 from besser.utilities.generation_trace import FileTrace, TraceRegion, element_ref
@@ -67,6 +66,10 @@ class SQLGenerator(GeneratorInterface):
 
     regenerable = True
 
+    @classmethod
+    def _placing_options(cls, paths, read):
+        return [{"sql_dialect": dialect} for dialect in DDL_DIALECT_URLS if f"tables_{dialect}.sql" in paths]
+
     def __init__(self, model: DomainModel, output_dir: str = None, sql_dialect: str = "sqlite",
                  ocl_check_constraints: bool = True):
         super().__init__(model, output_dir)
@@ -80,6 +83,7 @@ class SQLGenerator(GeneratorInterface):
 
         Raises:
             ValueError: If the dialect is not supported.
+            UnusableModelError: If the table of a class cannot extend that of its parents.
             RuntimeError: If the DDL could not be produced.
         """
         require_valid_identifiers(self.model)
@@ -120,12 +124,23 @@ class SQLGenerator(GeneratorInterface):
             # Append DDL dump logic
             ddl_dump_code = '''
 
-from sqlalchemy import create_mock_engine as _create_mock_engine
-from sqlalchemy.schema import CreateTable
+from sqlalchemy import (
+    CheckConstraint as _CheckConstraint, Index as _Index, String as _String, UniqueConstraint as _UniqueConstraint,
+    and_ as _and, column as _column, create_mock_engine as _create_mock_engine, literal as _literal,
+)
+from sqlalchemy.schema import AddConstraint, CreateIndex, CreateTable, sort_tables_and_constraints
 import os
+import re
 
 # Dialect only: building it does not import the DBAPI driver.
 _ddl_dialect = _create_mock_engine("DIALECT_URL_PLACEHOLDER", lambda *args, **kwargs: None).dialect
+# The DDL goes into a .sql file, not through a driver: a "%" in a default or a constraint stays one.
+# _double_percents is private SQLAlchemy API: test_a_quote_and_a_percent_sign_in_a_default_are_escaped says whether
+# it still works after an upgrade.
+_ddl_dialect.identifier_preparer._double_percents = False
+if 'DIALECT_PLACEHOLDER' == 'postgresql':
+    # Without a connection, SQLAlchemy 2.0.29 doubles a backslash, which PostgreSQL then stores twice.
+    _ddl_dialect._backslash_escapes = False
 if 'DIALECT_PLACEHOLDER' == 'mssql':
     # Without a connection the server version is unknown and SQL Server is assumed to
     # predate 2008 (DATE/TIME rendered as DATETIME). Target a current SQL Server.
@@ -140,74 +155,72 @@ if 'DIALECT_PLACEHOLDER' == 'sqlite':
     _requires_quotes = _preparer._requires_quotes
     _preparer._requires_quotes = lambda value: _requires_quotes(value.lower())
 
+if '_Several' in globals():
+    from sqlalchemy.ext.compiler import compiles as _compiles
+
+    @_compiles(_Several)
+    def _several_type(type_, compiler, **options):
+        """A text, with what its JSON list holds in a comment: besser.BUML.notations.sql reads it."""
+        literals = ", ".join(getattr(type_.of, "__members__", ()))
+        return (f"{compiler.process(type_.impl, **options)} "
+                f"/* several values of {type_.of.__name__}{': ' if literals else ''}{literals} */")
+
 current_directory = os.path.dirname(os.path.realpath(__file__))
 sql_file_path = os.path.join(current_directory, "tables_DIALECT_PLACEHOLDER.sql")
 
 ddl_statements = []
 
-# --- Emit ENUM types: PostgreSQL only; other dialects render enums inline (Oracle via CHECK) ---
+# --- Emit ENUM types: PostgreSQL only; MySQL and MariaDB render enums inline, the others get a CHECK ---
 if 'DIALECT_PLACEHOLDER'.lower() == 'postgresql':
     for table in Base.metadata.tables.values():
         for col in table.columns:
             if isinstance(col.type, Enum):
-                enum_name = getattr(col.type, 'name', None) or (getattr(col, 'name', 'unknown_enum') + '_enum')
+                enum_name = _ddl_dialect.identifier_preparer.quote(  # as the column names it: an enumeration Order
+                    getattr(col.type, 'name', None) or (getattr(col, 'name', 'unknown_enum') + '_enum'))
                 enum_class = getattr(col.type, 'enum_class', None)
                 if enum_class:
                     enum_values = [repr(e.value) for e in enum_class]
-                    ddl_statements.append(f"CREATE TYPE {enum_name} AS ENUM ({', '.join(enum_values)})")
+                    statement = f"CREATE TYPE {enum_name} AS ENUM ({', '.join(enum_values)})"
+                    if statement not in ddl_statements:  # one type, however many columns have it
+                        ddl_statements.append(statement)
+
+# The keys of tables that refer to each other: neither table can come first.
+for table, keys in sort_tables_and_constraints(sorted(Base.metadata.tables.values(), key=lambda table: table.name)):
+    for key in keys if table is None else ():
+        key.use_alter = True
 
 for table in Base.metadata.sorted_tables:
-    ddl = str(CreateTable(table).compile(dialect=_ddl_dialect))
-    # For Oracle, add CHECK constraint for enum columns
-    if 'DIALECT_PLACEHOLDER'.lower() == 'oracle':
+    if 'DIALECT_PLACEHOLDER' in ('sqlite', 'mssql', 'oracle'):  # they have no type for an enumeration
         for col in table.columns:
             enum_class = getattr(col.type, 'enum_class', None)
             if enum_class:
-                enum_values = [repr(e.value) for e in enum_class]
-                col_name = col.name
-                # Try both quoted and unquoted column names
-                quoted_col = f'"{col_name}"'
-                unquoted_col = col_name
+                table.append_constraint(_CheckConstraint(
+                    _column(col.name).in_([_literal(e.value, _String) for e in enum_class])))
+    if 'DIALECT_PLACEHOLDER' == 'mssql':  # UNIQUE takes one row without a value there: an index can leave these out
+        for key in [key for key in table.constraints if isinstance(key, _UniqueConstraint)]:
+            optional = [col for col in key.columns if col.nullable]
+            if optional:
+                table.constraints.remove(key)
+                _Index("_".join(["uq", table.name, *(col.name for col in key.columns)])[:128], *key.columns, unique=True,
+                       mssql_where=_and(*(col.isnot(None) for col in optional)))
+                # An index with a condition needs it, and sqlcmd starts with it off.
+                if "SET QUOTED_IDENTIFIER ON" not in ddl_statements:
+                    ddl_statements.insert(0, "SET QUOTED_IDENTIFIER ON")
+    ddl_statements.append(str(CreateTable(table).compile(dialect=_ddl_dialect)))
+    for index in sorted(table.indexes, key=lambda index: index.name):
+        ddl_statements.append(str(CreateIndex(index).compile(dialect=_ddl_dialect)))
+# CREATE TABLE leaves out a key that closes a circle of tables (use_alter): it is added once all of them exist.
+# SQLite cannot add one, and has it in CREATE TABLE. The database names it, like the other keys: a name can be too long.
+if _ddl_dialect.supports_alter:
+    for table in Base.metadata.sorted_tables:
+        for key in sorted((key for key in table.foreign_key_constraints if key.use_alter), key=lambda key: key.column_keys):
+            key.name = None
+            ddl_statements.append(str(AddConstraint(key).compile(dialect=_ddl_dialect)))
 
-                # Search for column definition (quoted or unquoted)
-                search_patterns = [
-                    (f'{quoted_col} VARCHAR', quoted_col),  # Column is quoted in DDL
-                    (f'{unquoted_col} VARCHAR', unquoted_col)  # Column is unquoted in DDL
-                ]
-
-                constraint_applied = False
-                for search_str, check_col_ref in search_patterns:
-                    if search_str in ddl:
-                        # Work line-by-line so we only modify the correct column definition
-                        ddl_lines = ddl.splitlines()
-                        for i, line in enumerate(ddl_lines):
-                            if search_str in line:
-                                # Use the same column reference style (quoted/unquoted) in CHECK
-                                check_constraint = f' CHECK ({check_col_ref} IN ({", ".join(enum_values)}))'
-                                if 'NOT NULL' in line:
-                                    # Insert the CHECK constraint immediately after NOT NULL on this line
-                                    nn_idx = line.index('NOT NULL') + len('NOT NULL')
-                                    new_line = line[:nn_idx] + check_constraint + line[nn_idx:]
-                                else:
-                                    # Nullable column: insert before trailing comma if present, otherwise at end
-                                    comma_idx = line.rfind(',')
-                                    if comma_idx != -1:
-                                        new_line = line[:comma_idx] + check_constraint + line[comma_idx:]
-                                    else:
-                                        new_line = line + check_constraint
-                                ddl_lines[i] = new_line
-                                ddl = "\\n".join(ddl_lines)
-                                constraint_applied = True
-                                break
-                        # Once we've applied the constraint using this pattern, stop trying others
-                        break
-                if not constraint_applied:
-                    import sys as _sys
-                    print(f"WARNING: Could not inject CHECK constraint for enum column '{col_name}' in table '{table.name}'", file=_sys.stderr)
-    ddl_statements.append(ddl)
-
-# CreateTable pads a statement with blank lines and leaves a space after each comma.
-tidy_statements = ["\\n".join(line.rstrip() for line in stmt.strip().splitlines()) + ";" for stmt in ddl_statements]
+# CreateTable pads a statement with blank lines and leaves a space after each comma. A quoted text (a default)
+# keeps its own spaces and line breaks.
+tidy_statements = [re.sub(r"('(?:[^']|'')*')|[ \\t]+$", lambda match: match[1] or "", stmt.strip(), flags=re.M) + ";"
+                   for stmt in ddl_statements]
 with open(sql_file_path, "w", encoding="utf-8", newline="\\n") as f:
     f.write("\\n\\n".join(tidy_statements) + "\\n")
 '''
@@ -218,6 +231,8 @@ with open(sql_file_path, "w", encoding="utf-8", newline="\\n") as f:
             # Write back modified file
             with open(temp_py_path, "w", encoding="utf-8") as f:
                 f.write(content)
+
+            from besser.generators.settings import subprocess_timeout  # pydantic-settings is slow to load
 
             # Run the temporary Python file (in the temp dir, so it leaves nothing behind). It is
             # generated from the model, so it gets no server secret (the agent's worker holds keys).

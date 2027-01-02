@@ -482,6 +482,7 @@ def test_form_column_without_association_class_unchanged(plain_nm_models):
         "path": "rooms",
         "field": "rooms",
         "lookup_field": "number",
+        "lookup_type": "str",
         "target_field": "number",
         "target_type": "str",
         "entity": "Room",
@@ -698,7 +699,7 @@ def test_data_binding_row_key_fields(assoc_class_models, tmp_path):
     generator.generate()
     component = (tmp_path / "src/components/table/TableComponent.tsx").read_text(encoding="utf-8")
     assert "selectedRowIndex" not in component
-    assert "getRowKey(row, rowKeyFields)" in component
+    assert "getRowKey(row, rowIdentity)" in component
     assert "JSON.stringify(parts)" in component  # composite keys cannot alias on '/'
     assert "rowKey === selectedRowKey" in component
     assert "setSelectedRow(id, currentRow ?? null)" in component
@@ -786,8 +787,9 @@ def test_a_method_that_declines_is_not_reported_as_a_success():
         code = f.read()
 
     assert "const wasDeclined = /^false$/i.test(String(formattedResult).trim());" in code
-    assert "if (!wasDeclined) {" in code
-    assert 'declined ? "Not applied" : "Method Result"' in code
+    # A result, a refusal included, is told by its dialog; the confirmation is for a method without one
+    assert "if (!formattedResult) {" in code
+    assert 'declined ? "Not applied" : [label || methodName, recordName]' in code
 
 
 def test_generated_files_use_lf_line_endings(domain_model, gui_model, tmp_path):
@@ -880,7 +882,7 @@ def test_read_aloud_cap_is_shared_by_the_versions_of_one_request(domain_model, g
 
 
 def test_read_aloud_summary_keeps_its_heading_on_its_own_line(domain_model, gui_model, tmp_path):
-    # A summary's content is "heading\ntext", shown with white-space: pre-line.
+    # A summary's content is "heading\ntext".
     text = _read_aloud_text(gui_model, 'Summary\nKeep your details ready.')
     text.custom_attributes = {'data-besser-read-aloud': 'true', 'data-besser-gui-summary': 'true'}
     with patch('besser.generators.gui.tts.create_text2speech', return_value=_wav_provider()):
@@ -888,4 +890,4 @@ def test_read_aloud_summary_keeps_its_heading_on_its_own_line(domain_model, gui_
                        read_aloud_audio=True).generate()
     page = next((tmp_path / 'app' / 'src' / 'pages').glob('*.tsx')).read_text(encoding='utf-8')
     assert '<ReadAloud' in page
-    assert json.dumps('Summary\nKeep your details ready.') in page
+    assert '{"Summary"}<br />{"Keep your details ready."}' in page

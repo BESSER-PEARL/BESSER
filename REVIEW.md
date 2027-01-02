@@ -68,6 +68,7 @@ style are Nit at most.
   `shared/api/` of BESSER-Web-Modeling-Editor.
 - **Tests**: reuse the `tests/conftest.py` fixtures instead of rebuilding the same model; generator tests
   assert both structure (names, endpoints) and content (the logic is in the output).
+- **Screens and defaults**: a change to either follows `docs/source/contributing/design_rules.rst`.
 - **Docs**: public-surface changes update `docs/source/` as listed under "Documentation Sync" in `CLAUDE.md`.
 - **Python version**: `python_requires >= 3.11`; CI runs 3.11 and 3.12. Do not flag 3.11 syntax.
 

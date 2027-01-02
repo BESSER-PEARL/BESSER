@@ -112,6 +112,20 @@ def test_a_project_that_starts_and_migrates_passes_and_the_workspace_is_untouche
     assert _tree(tmp_path) == before  # no db.sqlite3, no migration, no bytecode written here
 
 
+@pytest.mark.parametrize("exception", ["RuntimeError", "ValueError", "OSError"])
+def test_a_fault_after_reading_a_required_secret_stays_a_blocker(tmp_path, exception):
+    _project(tmp_path, files={"shopsite/shopsite/settings.py":
+        "import os\nSECRET_KEY = os.environ['JWT_SECRET']\n"
+        f"raise {exception}('adapter is broken')\n"})
+
+    report = django_check.collect_django_report(str(tmp_path))
+
+    assert report["projects"] == [{"project": "shopsite", "boot": "failed"}]
+    assert len(report["issues"]) == 1
+    assert _classify_issue(report["issues"][0]).severity == "blocker"
+    assert f"{exception}: adapter is broken" in report["issues"][0]
+
+
 # A relation to a class the model renamed: Django refuses it at start (fields.E300).
 BROKEN_FIELD = GOOD_MODELS.replace("models.ForeignKey(Shelf,", 'models.ForeignKey("Shelve",')
 
@@ -192,6 +206,45 @@ def test_a_manage_py_naming_a_settings_module_that_is_not_there_is_a_startup_blo
     # The check's own settings wrapper, where the import fails, is never named: the project has no such file.
     assert finding.startswith("application startup: shopsite: manage.py check failed")
     assert "No module named 'shopsite.setting'" in finding
+
+
+@pytest.mark.parametrize("folder", ["data", "build", "dist"])
+def test_a_package_named_like_an_output_folder_is_copied(tmp_path, folder):
+    _project(tmp_path / "web", GOOD_MODELS + f"\nfrom shop.{folder} import units\n")
+    _write(tmp_path / "web", {f"shopsite/shop/{folder}/__init__.py": "units = ['kg']\n"})
+
+    assert django_check.collect_django_report(str(tmp_path)) == {
+        "issues": [], "projects": [{"project": "web/shopsite", "boot": "ok"}]}
+
+
+def test_settings_that_need_a_secret_are_checked_with_one(tmp_path):
+    settings = tmp_path / "web/shopsite/shopsite/settings.py"
+    _project(tmp_path / "web")
+    needs = settings.read_text() + "\nimport os\nSECRET_KEY = os.environ['DJANGO_SECRET_KEY']\n"
+    settings.write_text(needs)
+    assert django_check.collect_django_report(str(tmp_path))["issues"] == []
+
+    settings.write_text(needs + "DEBUG = undefined_name\n")
+    [issue] = django_check.collect_django_report(str(tmp_path))["issues"]
+    assert _classify_issue(issue).severity == "blocker" and "NameError" in issue
+
+    # Pydantic's message has several lines, and the last one is only a web address.
+    for rejects in ("PORT = int(os.environ['MAIL_PORT'])\n",
+                    "raise ValueError(f\"1 error\\n  input={os.environ['MAIL_PORT']}\\n    For more visit x\")\n"):
+        settings.write_text(needs + rejects)
+        [issue] = django_check.collect_django_report(str(tmp_path))["issues"]
+        assert _classify_issue(issue).severity == "warning" and "did not run" in issue
+
+
+@pytest.mark.parametrize("stop", ["raise RuntimeError('no database, see the README')", "sys.exit(1)"])
+def test_settings_may_say_in_their_own_words_that_the_database_cannot_be_opened(tmp_path, stop):
+    """Also without a word: a silent end was taken for a start that worked."""
+    settings = tmp_path / "web/shopsite/shopsite/settings.py"
+    _project(tmp_path / "web")
+    settings.write_text(settings.read_text() + "\nimport os\nimport sys\n"
+                        f"if '://' not in os.environ['POSTGRES_URL']:\n    {stop}\n")
+
+    assert django_check.collect_django_report(str(tmp_path))["issues"] == []
 
 
 def test_the_check_has_a_wall_time_cap(tmp_path, monkeypatch):

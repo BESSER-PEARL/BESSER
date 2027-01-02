@@ -2,7 +2,8 @@
 
 ``dist``, ``build`` and ``target`` hold throwaway output, so nothing delivers them. A file
 the app's own code serves or opens there (an installer behind a download route) is
-delivered all the same, or the delivered route points at nothing. What counts as opening
+delivered all the same, or the delivered route points at nothing. So is the project's own
+source there (``state/project_files.py``), as in any other folder. What counts as opening
 is a string literal of an app source file that ends in the file's name: not a comment, a
 URL, a package import, a build script or a web page's own assets, which its build writes.
 
@@ -40,6 +41,7 @@ from besser.spec_driven_agent.pipeline.constants import (
     is_excluded_output_file,
 )
 from besser.spec_driven_agent.planning.code_text import _lexer_for
+from besser.spec_driven_agent.state.project_files import kept_files, msbuild_files
 from besser.spec_driven_agent.validation.issues import NOT_DELIVERED
 from besser.utilities.secret_redaction import redact_text
 from besser.utilities.workspace_fs import copy_plain_file, open_plain, remove_plain, walk_plain
@@ -91,11 +93,8 @@ class BuiltResults:
     left_out: tuple[str, ...] = ()
     # All that is delivered of both kinds: ``delivered`` and what ``deliverables/`` holds.
     finished: tuple[str, ...] = ()
-
-    @property
-    def withheld(self) -> tuple[str, ...]:
-        """What is refused in ``deliverables/``, where nothing else leaves it out."""
-        return tuple(item.path for item in self.missing if item.path.startswith(f"{DELIVERABLES_DIR}/"))
+    # What is taken out although no name leaves it out: refused in ``deliverables/``, or MSBuild's output.
+    withheld: tuple[str, ...] = ()
 
 
 def find_built_results(workspace: str) -> BuiltResults:
@@ -106,6 +105,7 @@ def find_built_results(workspace: str) -> BuiltResults:
     others: list[str] = []
     finished: dict[str, list[str]] = {}
     skipped = _RECIPE_EXCLUDED_DIRS - BUILD_OUTPUT_DIRS
+    own = set(kept_files(workspace))
     for folder, dirs, names in walk_plain(workspace):
         dirs[:] = [d for d in dirs if d not in skipped and not d.startswith(".besser_")]
         rel_folder = os.path.relpath(folder, workspace).replace(os.sep, "/")
@@ -113,7 +113,7 @@ def find_built_results(workspace: str) -> BuiltResults:
         for name in names:
             if prefix.startswith(f"{DELIVERABLES_DIR}/"):
                 finished[prefix + name] = []
-            elif BUILD_OUTPUT_DIRS.intersection(rel_folder.split("/")):
+            elif prefix + name not in own and BUILD_OUTPUT_DIRS.intersection(rel_folder.split("/")):
                 built.setdefault(name, []).append(prefix + name)
             else:
                 (archives if name.lower().endswith(".zip") else others).append(prefix + name)
@@ -141,9 +141,11 @@ def find_built_results(workspace: str) -> BuiltResults:
                       if (name := posixpath.basename(path)) not in elsewhere and "." in name
                       and {name, name + "."} & readme_words and not _is_bundle_part(name))
     if left_out:
-        shipped = [*passed, *(rel for rel in others if not _left_out_by_name(rel))]
+        shipped = [*passed, *own, *(rel for rel in others if not _left_out_by_name(rel))]
         left_out = [path for path in left_out if not _has_copy(workspace, path, shipped)]
-    return BuiltResults(tuple(filter(_left_out_by_name, passed)), tuple(missing), tuple(left_out), tuple(passed))
+    withheld = [item.path for item in missing if item.path.startswith(f"{DELIVERABLES_DIR}/")]
+    return BuiltResults(tuple(sorted({*filter(_left_out_by_name, passed), *filter(_left_out_by_name, own)})),
+                        tuple(missing), tuple(left_out), tuple(passed), (*withheld, *msbuild_files(workspace)))
 
 
 def _has_copy(workspace: str, rel: str, shipped: list[str]) -> bool:

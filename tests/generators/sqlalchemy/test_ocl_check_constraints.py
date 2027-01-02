@@ -52,9 +52,11 @@ def _translate(*invariants, **kwargs):
     ("0 < self.pages", "_sa_column('pages', Integer_) > 0"),
     ("self.price > 1.5", "_sa_column('price', Float_) > 1.5"),
     ("self.price <> 2", "_sa_column('price', Float_) != 2"),
+    ("self.pages > -1", "_sa_column('pages', Integer_) > -1"),
     ("self.title <> ''", f"_sa_column('title', {STR}) != ''"),
     ("self.title = 'a\"b'", f"_sa_column('title', {STR}) == 'a\"b'"),
     ("self.inPrint = true", "_sa_column('inPrint', Boolean_) == True"),
+    ("self.pages > self.price", "_sa_column('pages', Integer_) > _sa_column('price', Float_)"),
 ])
 def test_simple_invariants_are_translated(body, expected):
     assert _translate(body) == [expected]
@@ -64,12 +66,12 @@ def test_simple_invariants_are_translated(body, expected):
     "self.pages > 0 or self.pages < 10",          # or
     "not (self.pages > 0)",                         # not
     "self.title.size() > 0",                        # operation call
-    "self.pages > self.price",                      # attribute vs attribute
+    "self.title = self.inPrint",                    # attributes of types that do not compare
+    "self.title < self.title",                      # string ordering, also between attributes
     "self.title < 'm'",                             # string ordering is collation-dependent
     "self.pages > 'x'",                             # type mismatch
     "self.inPrint > true",                          # ordering on booleans
     "self.total > 0",                               # derived attribute
-    "self.pages > -1",                              # not parseable by the OCL parser today
     "self.pages > 0 and self.title.size() > 0",     # partially translatable -> skipped whole
     "this is not OCL",                              # syntax error
 ])

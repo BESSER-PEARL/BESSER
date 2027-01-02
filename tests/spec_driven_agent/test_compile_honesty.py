@@ -130,6 +130,7 @@ def test_a_switched_off_build_and_an_uncompiled_language_are_two_build_gaps(orch
     (``test_checks_off_names_each_class_once.py``)."""
     _flutter(tmp_path)
     (tmp_path / "package.json").write_text('{"name": "app", "scripts": {"build": "vite build"}}', encoding="utf-8")
+    (tmp_path / "index.html").write_text('<div id="root"></div>', encoding="utf-8")
     orch.enable_toolchain_validation = False
     orch._validation_issues = [_classify_issue(m) for m in _collect_uncompiled_source_issues(
         str(tmp_path), frozenset())]
@@ -237,7 +238,7 @@ def test_java_whose_dependencies_javac_cannot_see_is_not_compiled_and_no_blocker
         "2 errors\n"))
     note, = toolchain._collect_javac_issues(str(tmp_path))
     issue = _classify_issue(note)
-    assert note.startswith("validation unverified: the Java compiler did not run")
+    assert note.startswith("validation unverified: the Java compiler [.] did not run")
     assert "org.springframework.boot" in note
     assert is_not_confirmed(issue) and not is_completion_issue(issue)
 
@@ -269,7 +270,7 @@ def test_a_javac_that_cannot_start_is_not_a_blocker(tmp_path, monkeypatch):
     _java(tmp_path)
     _fake_javac(monkeypatch, stderr="The operation couldn't be completed. Unable to locate a Java Runtime.\n")
     note, = toolchain._collect_javac_issues(str(tmp_path))
-    assert note.startswith("validation unverified: the Java compiler did not run")
+    assert note.startswith("validation unverified: the Java compiler [.] did not run")
     assert not is_completion_issue(_classify_issue(note))
 
 
@@ -282,7 +283,7 @@ def test_a_javac_that_times_out_is_not_a_blocker(tmp_path, monkeypatch):
 
     monkeypatch.setattr(toolchain, "run_bounded", slow)
     note, = toolchain._collect_javac_issues(str(tmp_path))
-    assert note.startswith("validation unverified: the Java compiler did not run") and "timed out" in note
+    assert note.startswith("validation unverified: the Java compiler [.] did not run") and "timed out" in note
 
 
 def test_no_javac_on_path_is_the_uncompiled_note(tmp_path, monkeypatch):

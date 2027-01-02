@@ -12,7 +12,7 @@ from besser.BUML.metamodel.uml_deployment import (
     Artifact, DeploymentModel, DeploymentRelation, Locality, Node, NodeKind,
 )
 from besser.generators.docker_compose import DockerComposeGenerator
-from besser.generators.docker_compose.agent_dependencies import baf_dependency_extras
+from besser.generators.agents.agent_dependencies import baf_dependency_extras
 from besser.generators.docker_compose.docker_compose_generator import BAF_VERSION
 
 

@@ -15,9 +15,11 @@ liability, not a feature.
 import json
 import logging
 import os
+import re
 import urllib.request
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator
+from besser.llm.pricing import is_hosted_model_id
 from besser.utilities.workspace_fs import walk_plain
 from besser.spec_driven_agent.errors import ContextBudgetExceeded
 from besser.spec_driven_agent.pipeline.constants import _RECIPE_EXCLUDED_DIRS
@@ -257,6 +259,23 @@ def _advertised_window(model: str) -> int | None:
     return (_CATALOG or {}).get(model)
 
 
+# Mistral's dated API ids ("devstral-small-2507"). Not in ``is_hosted_model_id``: pricing asks that
+# about a self-hosted route, where a dated name without a tag may be a local checkout.
+_MISTRAL_DATED_ID_RE = re.compile(r"(?:labs-)?(?:mistral|devstral)[a-z0-9.-]*-\d{4}")
+
+
+def _measured_window(model_lower: str) -> int | None:
+    """The ``_SMALL_CONTEXT_WINDOWS`` row of a self-hosted model, or None.
+
+    Every row was measured on a self-hosted server. A vendor's own id of the same family
+    ("Qwen/Qwen3-30B-A3B-Instruct-2507", "devstral-latest", "devstral-small-2507") is served with the
+    vendor's window, and clamping it would compact constantly for no reason.
+    """
+    if is_hosted_model_id(model_lower) or _MISTRAL_DATED_ID_RE.fullmatch(model_lower):
+        return None
+    return next((window for marker, window in _SMALL_CONTEXT_WINDOWS if marker in model_lower), None)
+
+
 def effective_threshold(
     model: str | None,
     threshold: int = COMPACT_TOKEN_THRESHOLD,
@@ -287,17 +306,9 @@ def effective_threshold(
     if not model:
         return threshold
     low = model.lower()
-    # Every measured row is for a SELF-HOSTED deployment, which serves bare
-    # ``name:tag`` ids. A cloud provider
-    # namespaces its ids by vendor ("Qwen/Qwen3-30B-A3B-Instruct-2507" on
-    # Nebius, 262k native), and clamping one of those to a self-hosted server's
-    # measured window compacts constantly for no reason. The "/" is what
-    # tells them apart, so a namespaced id skips the measured table and falls
-    # through to the advertised/known windows below.
-    if "/" not in low:
-        for marker, window in _SMALL_CONTEXT_WINDOWS:
-            if marker in low:
-                return _guard_floor(model, min(threshold, window - reserve), window, reserve, prefix_tokens)
+    measured = _measured_window(low)
+    if measured:
+        return _guard_floor(model, min(threshold, measured - reserve), measured, reserve, prefix_tokens)
     known = next((window for marker, window in _KNOWN_CONTEXT_WINDOWS if marker in low), None)
     advertised = _advertised_window(model)
     if not (known or advertised):
@@ -317,10 +328,9 @@ def served_window(model: str | None) -> int | None:
     if not model:
         return None
     low = model.lower()
-    if "/" not in low:
-        measured = next((window for marker, window in _SMALL_CONTEXT_WINDOWS if marker in low), None)
-        if measured:
-            return measured
+    measured = _measured_window(low)
+    if measured:
+        return measured
     windows = [w for w in (next((window for marker, window in _KNOWN_CONTEXT_WINDOWS if marker in low), None),
                            _advertised_window(model)) if w]
     return min(windows) if windows else None

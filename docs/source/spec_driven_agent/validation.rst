@@ -36,8 +36,8 @@ that was already broken is never refused, so it can be repaired.
   ``validate_app``, which writes no source file (a build still writes its
   output folder), does not report a file that step would restore.
   Several other common mistakes are repaired outright without spending
-  an LLM turn (``npm ci`` with no lockfile anywhere in the project becomes
-  ``npm install``; a ``COPY`` of a non-existent ``package-lock.json`` is
+  an LLM turn (``npm ci`` with no lockfile anywhere in the project, or with
+  one that does not match its ``package.json``, becomes ``npm install``; a ``COPY`` of a non-existent ``package-lock.json`` is
   dropped).
 - Known-incompatible dependencies — a table of pairs that pip resolves
   without complaint but that break at runtime (``passlib`` needs
@@ -71,7 +71,9 @@ that was already broken is never refused, so it can be repaired.
   An extra counts as declared too: ``celery[redis]`` declares ``redis``.
 - Frontend contract — high-precision correctness defects that leave the UI
   visibly broken: a router with no home route (blank on load), or a form whose
-  submit handler is a no-op (cannot save).
+  submit handler is a no-op (cannot save). A form that saves without a REST
+  call (browser storage, a hosted database's client, a GraphQL mutation) and an app
+  with no server of its own are not reported.
 - Data contract — generated code that disagrees with the domain model's
   declared identifier types or server-owned fields, or that fakes success for
   an unimplemented method.
@@ -90,7 +92,8 @@ that was already broken is never refused, so it can be repaired.
 - Frontend/backend endpoint coherence — literal ``fetch`` and Axios URLs, and
   the generated client's ``apiRequest(<METHOD>, <path>)`` calls, that match no
   generated backend route, and calls of a typed client function
-  (``bookApi.create``) the generated client does not have. The typed functions
+  (``bookApi.create``, imported from the generated client, also
+  through modules that re-export it) it does not have. The typed functions
   are resolved to their routes through the app's ``api_contract.json``. In an
   app that has the generated client, a literal ``fetch`` or Axios call to a
   route the client covers is reported too, naming the client function to call
@@ -172,15 +175,18 @@ that was already broken is never refused, so it can be repaired.
   not UTF-8) is not a lint finding: it is reported as ``validation: ruff did not
   run (it could not read N file(s), first: …)``, so the result does not claim the
   file was linted.
-- Optionally ``tsc --noEmit``, ``cargo check``, ``kotlinc`` and ``javac``, per project.
+- Optionally ``tsc --noEmit``, ``cargo check``, ``kotlinc``, ``javac`` and ``go vet``, per
+  project (one table, ``COMPILERS`` in ``validation/issues.py``).
   ``javac`` type-checks each Java module (the folder of a ``pom.xml`` or Gradle build
-  file, else the workspace) when it is on ``PATH``, with no annotation processing,
+  file, else the workspace) when the server or the run has one, with no annotation processing,
   an empty class path and a 120 s cap; it writes no class file into the workspace.
   A ``javac [<module>]:`` error is a blocker. A module that uses a package it does
   not declare (a Maven or Gradle dependency, which the build server does not have),
   or whose ``module-info.java`` requires a module the JDK does not ship (JavaFX, for
   example), is not compiled, never a blocker: it is reported like a language with no compiler
-  (below), and so is a ``javac`` that times out or cannot start.
+  (below), and so is any of these compilers but ``tsc`` that times out, cannot start or
+  cannot fetch the project's dependencies. ``kotlinc`` compiles ``src/main/kotlin`` of a
+  Gradle or Maven module; Kotlin in another layout is reported the same way.
 
 Every import a generated frontend makes is resolved against the files it
 actually ships, with no install, no bundler and no shell, so this runs in every
@@ -188,7 +194,10 @@ configuration. A relative import that resolves to no file, and a ``.jsx`` /
 ``.tsx`` file containing JSX in a project that imports no React and configures
 no automatic JSX runtime, are blockers: both leave a blank page in the browser.
 The JSX rule reports one finding per project, naming the files, since one
-config line fixes them all. Import specifiers are read from code tokens, so
+config line fixes them all. Another framework's JSX plugin (Solid, Preact, Qwik,
+Vue), registered in the Vite config, counts as such a runtime. A project that does not
+use React is judged only when it has a Vite config and sets no ``jsxFactory``: other build
+tools (Nuxt, Stencil) compile JSX themselves. Import specifiers are read from code tokens, so
 the word ``import`` or ``from`` inside a string literal or JSX text is not
 an import.
 An undeclared package is reported as a warning, because a bundler can still
@@ -217,7 +226,8 @@ finding names the file, the line and the change to make:
   ``<Route>`` declares. The rule is skipped when a route path is held in a
   variable.
 - ``form json textarea:`` (blocker) — the form is a single textarea whose text
-  is passed to ``JSON.parse`` as the record.
+  is passed to ``JSON.parse`` as the record. A textarea outside the form, or one
+  whose parsed text is one field of the record, is not reported.
 - ``form field type:`` (warning) — a text input for a field the create schema
   types as a number, date, datetime or boolean. It is reported only when the
   field-to-schema mapping is unambiguous. It is a warning because a user who
@@ -239,6 +249,11 @@ fetched* means ``cargo check`` needed a crate the run had not already
 downloaded through ``run_command``. Both are reported as checks that did not
 run, not as defects in the generated code.
 
+A compiler the server lacks (``go``, ``cargo``, ``kotlinc``, ``javac``) is also taken from
+the run's own ``$HOME``, where the agent may have installed one: from a ``bin`` folder at
+most four folders deep, and only if it starts. It is code the model fetched, so it runs in
+the sandbox or not at all.
+
 The runtime checks (the import smoke check, the boot-and-create probe and the
 replay of a retained ``test_api`` workflow) report a run that did not happen
 (no sandbox, a timeout, a dependency missing from the validation harness, such
@@ -254,6 +269,23 @@ after which the probe can no longer measure a backend it measured before is
 not accepted as "all blockers fixed": that attempt is not kept, because its
 tree ranks behind the measured one.
 
+A generated app may need environment variables that its operator sets, such as a secret key or a
+database address. When an app does not start without one, the startup checks, a ``test_api`` workflow and the
+check that an edit leaves ``sql_alchemy.py`` and ``pydantic_classes.py`` importable run it again with a
+placeholder for each variable that its code or its error names. A fault that is still there is the
+app's own and is reported; one whose error shows the placeholder or names its variable (it is no number,
+no host, not one of the allowed values) is noted as not checked, and the edit is saved. So is an edit
+whose import needs a package only the server lacks, such as a database driver.
+
+A variable the app has a default for keeps it, also one written ``os.getenv("X") or "y"``, and one that only
+switches a feature on (``if os.getenv("X"):``) stays unset. Any other variable the app reads without failing gets a
+placeholder last, when the app still fails with those it needs. If it fails even then, all of them get one, and that
+counts only when the app then works. An app that still fails may have got no database address and say so in its own
+words, so at the end these variables get one, the address of an empty SQLite database. That counts only when the app
+then works, or stops at the placeholder of another variable. An app that starts and has a create or an action that
+crashes is run again in the same way. Each entity then has the result of the run where it did best, so a crash that
+only a placeholder causes is not reported, and one that is there in every run is.
+
 The same applies when these checks are turned off for the run
 (``enable_import_smoke_check=False``): the finding is a warning, not a
 blocker. One cause of a probe timeout is found without running anything: a
@@ -266,7 +298,7 @@ settings module) is started by the Django startup check (``django_check.py``),
 which runs with the other runtime checks: on a scratch copy, in the sandbox with
 no network, ``manage.py check``, ``makemigrations`` and ``migrate`` run against a
 scratch SQLite database, whatever database the settings name, within 60 seconds
-for the three. A command that fails is an ``application startup:`` blocker that
+for the three. A Django app may be called ``data``, ``build`` or ``dist``: such a folder is copied too. A command that fails is an ``application startup:`` blocker that
 names the command and Django's system check errors (a relation to a model that
 does not exist is ``fields.E300``) or the file and line of the exception, so the
 run is not completed. So is a module missing from one of the project's own
@@ -284,11 +316,20 @@ instead actionable. The agent may use its existing authorized dependency tool,
 then request fresh validation. Before the final check (``validate_app``, the
 end-of-turn check, the findings Phase 2 opens with) it is a not-run note that
 names the ``npm install`` to run, never a blocker, and does not hold Phase 2
-open; the final check blocks on it. This is a verification-only obligation: Phase 3
+open. The final check first installs the packages itself where a frontend it builds or
+type-checks has none (an agent often deletes ``node_modules`` when it finishes): the
+same install as for a generated frontend, under the sandbox rules of ``run_command``,
+without package scripts and without writing a lockfile. It blocks only when that install fails. This is a verification-only obligation: Phase 3
 does not force application edits to satisfy it. Missing system tools or disabled
-permissions remain unverified; validation itself never installs anything.
+permissions remain unverified; ``validate_app`` never installs anything.
 Authorized TypeScript checks prefer the project's installed compiler over a
 potentially incompatible global version.
+Where ``tsconfig.json`` only refers to other projects (``npm create vite`` and Nx write it so), those are
+checked too. A project that refers to others itself, such as one for the tests, reads what ``tsc -b`` builds of
+them, and the check builds nothing: only its syntax errors, undefined names and missing files are blockers, its
+other errors are advisory. That is not done for a frontend with ``.vue``, ``.svelte`` or ``.astro`` files of its own:
+``tsc`` cannot read them, so the app's own build judges its types. While packages are missing, a relative import
+is a blocker only when its file is missing too.
 
 Frontend production builds are distinct from typechecking. A discovered app's
 configured ``npm run build`` is checked only when both toolchain validation and
@@ -297,7 +338,9 @@ Before the final check, a build script its repair would rewrite (``"build":
 "vite"`` starts a dev server) is listed as not run instead of run.
 Validation never installs packages or enables shell access. Configured checks
 execute generated build scripts under that explicit permission, inside a fresh
-bubblewrap sandbox with no network. Source is checked before and after execution. Results,
+bubblewrap sandbox with no network. A build that needs the network (fonts, or a page that
+reads its data while it is built) and has no error of its own is listed as not checked, not as broken. ``CI`` is
+not set, so a lint warning does not fail a build that passes for the user. Source is checked before and after execution. Results,
 failures included, are reused only for unchanged source and dependency-install
 markers during the same run; source changes during a build invalidate its
 result. For the build and ``tsc`` the source is every file but Python sources and
@@ -365,7 +408,131 @@ screens open on such a server: 0 of 72 before and after. The total is not a
 hard limit there: the stop from outside had still not come 7 seconds after its
 time when the process ended by itself, and ending the processes and deleting
 the scratch folder follow the report.
-Nothing is clicked or typed, so forms and buttons are not exercised.
+
+Nothing is clicked or typed on those visits. Once they are over, the check fills
+in and submits the create forms of the screens that showed something
+(``validation/ui_probe_forms.mjs``), for at most 60 seconds of the total, shared
+between the frontends: each gets an equal part of what the ones before it left, and
+at least 15 seconds while that lasts, because no form is started with less than 12.
+What happens there does not change what was said about the screens.
+
+A form is tried when the text, ``title`` or ``aria-label`` of its submit button,
+or the form's ``aria-label``, starts with ``Create``, ``Add``, ``New`` or
+``Save new`` (a sign may come first, ``+ Add book``, or the name of an icon font's
+icon, ``person_addNew guest``). It is not when one of these, or its ``id``,
+``name`` or ``role``, says search, log in, sign in, filter, edit, update, delete,
+remove, destroy, cancel or reset, also in the plural, or when it has a password
+or search field. The submit button may be disabled at first: the form is sent
+once filling in its fields has enabled it. Text a form already holds is kept, and
+so is a choice already made.
+
+On a screen that shows no such form, the check presses a button (``button`` or
+``role="button"``), or a link that only changes the page's query, whose labels say
+the same and which is outside a form, a table, a list item and a ``nav``. It tries
+the first form that opens. Beside a create form it presses none, because it could
+take the one for the other. After a refusal it also presses such a button inside
+the form that does not submit it (``Add line``) and sends the same form again; that
+form may save the added part first. A form such a button opens is left alone. No
+other control is touched. At most three forms or four of these buttons are tried
+per screen, each in a fresh tab and found again by its labels and the types and
+names of its fields, because a saved record can add others before it. The same form on
+every row or card is tried once.
+
+The forms are tried in a browser context of their own, whose every request goes
+through a proxy of the check. It passes what is addressed to the web app or to
+the backend started for this check, on the ports the check itself bound, a
+WebSocket included, and drops everything else, whichever tab, new window or
+worker sends it: another program on this machine receives nothing. Service
+workers cannot be installed there, and downloads are refused. When the browser
+does not use that proxy, nothing is filled in or clicked.
+
+A form is judged by the ``POST`` requests its submit button caused: those whose
+call stack leads back to that click, and the page load of a form without a
+script. Requests the screen sends by itself, while loading, on a timer or while
+a field is typed in, do not count. Of several date or time fields each gets a later
+value than the one before. A form that is refused is submitted once more in a fresh
+tab with digits in its fields, the last choice of each list and the latest date
+first, because the first values can be what was wrong (a number an existing record
+has, letters where digits belong, a pair of records that exists, an end field that
+stands before the start).
+
+A refusal is a warning only when it cannot come from the values the check used:
+
+- a 500 whose traceback names an error of the backend's own code: a name, an
+  attribute, an argument or a key of the request that does not exist, a database
+  column that does not exist, or a required column the form does not have. Not when
+  the error quotes a value of the form, is about a record that was not found
+  (``None``) or is SQLite refusing a text as a date, which another database takes.
+  A key counts when the failing line reads it from a variable (``body["title"]``) or
+  from ``request.json()``, not from ``os.environ``, another attribute, a variable
+  whose name ends in ``config``, ``settings`` or ``env``, or what a call returned. Without a
+  traceback only an answer that names such a column counts;
+- a 404 that says there is no such route when the backend declares none for that
+  path, a 405 and a 415;
+- FastAPI's own list of errors (400 or 422) when it says a field is missing or has
+  another type. Not when the request has ``null`` or nothing where the page could not
+  read a number or a date, or when the page can still supply the missing field:
+  through a control of the form that the check does not use (a picker, stars), whatever
+  its label says, through a suggestion, something the form names without a field for
+  it, or a field or a record to choose outside the form, in a part of the form that is
+  not on the screen yet, or from the signed-in user.
+
+A saved record that shows only after a reload is a warning only when everything the
+page showed outside its forms and buttons before the save is still there, no
+request is still running, no new button came with the save (``Saved. [Done]``), the
+dialog the form is in is closed (an element marked as a dialog, or one with a fixed
+position that a pressed button opened), and the page set no timer above 2.5 seconds
+before it that can be what refreshes it. A
+timer of up to 30 seconds that the save itself set is waited for, as long as the
+12 seconds of the tab allow.
+
+One ``not checked:`` note per frontend says that create forms were left out. It
+is given for:
+
+- a form whose labels do not tell what it does (``OK``, ``Save``, another
+  language), or that says both, such as ``Create account`` with a password;
+- a button that says it creates something and is not pressed, because it is
+  disabled, in a table, a list item, a ``nav`` or a form that is not tried, on a
+  screen that already shows a create form, or has another label that says
+  something else (``New entry`` with the tooltip ``Search first``);
+- a button that opened no create form;
+- a form whose submit button stays disabled, or that the browser finds invalid,
+  once its fields are filled in;
+- a form that sent no ``POST`` that was answered, which includes a save that a
+  script starts only after its framework re-rendered (an effect), because it
+  cannot be traced back to the click;
+- a form with some requests accepted and others refused, or a refused one with a
+  field the check cannot fill (a file, a read-only date, a select with no option,
+  a custom picker, a canvas or a frame, a text that asks for a date, a time
+  or a format such as ``DD/MM/YYYY``);
+- a refusal that can come from the values, or that the backend gives in its own words
+  (``At least one item is required``): a duplicate (409), a rule only the backend
+  checks, a login (401, 403), any other 5xx, and any form tried after the backend
+  stopped;
+- a form that was refused on the first try and whose second try could not be judged;
+- a saved record that shows only after a reload while the page is on another view, can
+  refresh itself later, waits for a message or the form's dialog to be closed, or has a WebSocket that is
+  not connected: one the web app's server would have to forward, or one of another
+  service, is not reached here;
+- the same form on a further row or card;
+- a page with such a form or button that did not go quiet, forms beyond the limits
+  above, and forms whose turn did not come.
+
+When the time ran out before every screen was looked at and no form was left out until
+then, the note says ``some screens for create forms`` instead.
+
+Left alone without a note are:
+
+- a form that only says it searches, logs in, filters, edits or deletes;
+- a form or a button that appears later than the check looks at the screen, 0.4
+  seconds after the page last loaded something, such as one behind a timer;
+- a second form that one button opens, and a link to another address;
+- a button that does not say it creates something, such as a lone ``+``, any
+  other element that reacts to a click (a ``div``, an ``<input type="button">``),
+  and a form that appears only after using one of those, such as a tab;
+- fields outside a ``<form>``, and a form without a field or a submit button,
+  unless a button there says it creates something;
+- pages behind a login, and an app without a backend.
 
 The delivered server is read from the output
 (``scaffold_repair.delivered_api_routes``), not from the Vite dev server, whose
@@ -399,9 +566,10 @@ The delivered server is read from the output
   named location, a variable, a block such as ``if`` inside the location), a
   ``rewrite``, an environment-variable template (``${...}``), or a source that
   is a folder or not in the build context. It is unknown too when the app
-  reads ``VITE_API_URL`` and the image build gets a value for it (BESSER's
-  compose file passes ``http://localhost:8000``): the check's own build had
-  none, so its calls are not the delivered app's.
+  reads ``VITE_API_URL`` and the image build gets a value for it: the check's
+  own build had none, so its calls are not the delivered app's. The compose file
+  the Spec-Driven Agent writes passes ``http://localhost:8000``; the web app
+  generator's passes none.
 - Any other path the build does not hold gets ``index.html`` (``GET``) or 405
   (another method), as nginx's ``try_files $uri /index.html`` does. When the
   delivery is unknown (no image and none the scaffold repair writes, or one of
@@ -412,8 +580,9 @@ The delivered server is read from the output
   it) only while the compose file is BESSER's too: nginx needs its ``backend``
   service to start.
 
-Absolute API addresses (``http://localhost:8000``, as ``VITE_API_URL`` and its
-fallback give them) reach the backend directly, as the compose file publishes it.
+Absolute API addresses (``http://localhost:8000``, or port 8000 of the host the
+page was opened on, as ``VITE_API_URL`` and its fallback give them) reach the
+backend directly, as the compose file publishes it.
 
 Every finding but two is a ``screen warning:``: it does not block, count as a
 blocker or go to repair, on a fix run too. The first exception is ``screen
@@ -442,8 +611,8 @@ not retire this finding either. A finding names the route
 and, when the router names it, the page's source file:
 
 - a page that showed nothing (no text and no visible control anywhere in the
-  body, portals included), with what it was opened with: no signed-in user, and
-  the check's sample records or an empty database;
+  body, portals included), with what it was opened with: no signed-in user (or the
+  administrator, see below), and the check's sample records or an empty database;
 - an uncaught exception, said apart for a page that still rendered;
 - React Router's default error page, which hides a render error from the
   exception log, and console errors;
@@ -456,7 +625,32 @@ and, when the router names it, the page's source file:
   text or form fields (input and textarea values, select options) of any opened
   screen, naming the screens that load its list route, or saying that none
   does. The create probe's own text samples (``p3-order-title``) are the markers
-  looked for; a value drawn on a canvas or shown only as an image is not seen.
+  looked for; a value drawn on a canvas or shown only as an image is not seen;
+- controls outside the screen of a phone. Once a page was read, its tab is made 390 px
+  wide, without loading the page again, and the links, buttons and fields whose larger
+  part lies beyond the right edge are named with their pages, in one finding for the
+  whole app. Not counted: a control in a box of its own that scrolls sideways (a wide
+  table's; the area that holds the page's ``h1`` or is its ``main`` is not such a box),
+  one placed outside on purpose (a closed drawer, a submenu not opened, a carousel's next
+  slide), and a wide page whose controls can all be reached. Only the right edge is
+  looked at: controls beyond the left one, as on a wide right-to-left page or in a menu
+  aligned to the right, are not reported. A page that does not answer within two seconds
+  at that width gets a ``not checked:`` warning;
+- a create form whose save was refused for a reason the values the check used cannot
+  be (see above), with the status and, for a FastAPI 422, the required fields the
+  request does not have. It does not block and starts no repair. A form that works
+  can still get the warning when its page gives no sign of what else it needs, such
+  as a value chosen on another screen;
+- a create form that saved a record the page did not show within 2.5 seconds but
+  did once it was loaded again. A page that does not show the record after that
+  either is not judged, nor is one whose form had no empty text field, because the
+  check looks for the text it typed.
+
+In an app with BESSER's accounts (an ``accounts.py`` with the table ``besser_account``)
+the check signs in as the administrator, whom the create probe made, and opens the screens
+and submits the forms as that person. Before that it opens the first screen once signed out,
+where people sign in. When it cannot sign in, a ``not checked:`` warning says that it
+saw only the page to sign in on. An app with a login of another make is opened signed out.
 
 A warning that starts with ``not checked:`` says what the check could not look
 at, not what the app does: a 5xx "in the sandbox (no network there)" when the
@@ -464,8 +658,8 @@ backend's log for that screen shows a connection or name-resolution error, a
 screen the check could not finish, a backend that did not start for the check,
 the time limit stopping it, and records it could not check (its sample was
 refused or needs a record it could not create first, the record has no text
-field, its list route needs a parent record, or the API lists it only to a
-signed-in user).
+field, its only text is optional or a link and no opened screen shows it, its list
+route needs a parent record, or the API lists it only to a signed-in user).
 
 A screen that threw and showed nothing, for a reason of the app's own, is also
 written to the trace, under the ``screen_blocker_candidates`` key of the
@@ -517,6 +711,10 @@ answered 2xx with the record's id in it. A read refused 401 or 403 is retried
 signed in through the app's register/login
 routes, as a refused create is. A collection route that refuses without a server
 error (a required query parameter, a 404) is no finding.
+As its last step the probe creates one more record per class, sends its own create body
+to the ``PUT`` of the item route and then deletes it. A 5xx on either is a
+``read contract:`` blocker that names the method; a refusal (4xx) is not reported,
+since it may be a rule of the app.
 Last, the probe tests the model's OCL invariants (``invariant_rules.py``). An
 invariant the FastAPI scaffold enforces in its ``<Name>Create`` schema (one
 attribute against a literal, such as ``self.capacity > 0``, a compound of those,
@@ -773,18 +971,18 @@ they survive every Phase 3 pass.
   mandatory creation cycles, and class names or attribute names that differ only
   in case.
 - **Warnings** about what one family of BESSER generators emits are promoted once
-  Phase 1 has run and only when the scaffold came from that family: Python keyword
-  names, empty enumerations, foreign key column clashes and subclasses declaring
-  ``id`` (FastAPI and Django scaffolds), join table name clashes and class-typed
-  attributes (FastAPI), and a root ``id`` attribute that is not the identifier
-  (Django). A modify run knows its scaffold from the seed run and checks
-  everything at Phase 0. Each predicts that the scaffold does not load, so at
+  Phase 1 has run and only when the scaffold came from that family: subclasses
+  declaring ``id`` (FastAPI and Django scaffolds), class-typed attributes (FastAPI),
+  and Python keyword names, empty enumerations, foreign key column clashes and a root
+  ``id`` attribute that is not the identifier (Django). A modify run
+  knows its scaffold from the seed run and checks everything at Phase 0. Each predicts that the scaffold does not load, so at
   Phase 3 exit it is read again: it stays a blocker while the files the generator
   wrote are unchanged, is dropped once the delivered app started, and is otherwise
   not confirmed (the code was changed and nothing started it).
-- Other warnings (an attribute and an association end sharing a name, isolated
-  classes, abstract classes without a concrete subclass, parts with several
-  mandatory owners, duplicate associations) describe an app that is generated but
+- Other warnings (inherited members sharing a name, an attribute and an
+  association end sharing a name, isolated classes, abstract classes without a
+  concrete subclass, parts with several mandatory owners, duplicate
+  associations) describe an app that is generated but
   degraded, and stay warnings.
 
 Severities
@@ -901,7 +1099,10 @@ Findings are classified into three severities:
        in``, ``Dependency conflict in``, ``... but it doesn't exist``,
        ``frontend contract:``, ``api url:``, ``form create target:``,
        ``form route:``, ``form json textarea:``, ``api call:``, ``data contract:``,
-       ``model conformance:``, ``model contract:``, ``missing module:``,
+       ``model conformance:``, ``sign-in:`` (the backend and the pages do not agree on
+       BESSER's accounts: no backend file calls ``accounts.install(app)``, so the API is open,
+       no page uses ``AccountGate``, so nobody can sign in, or the pages use it and the backend
+       has no accounts, so nobody gets in), ``model contract:``, ``missing module:``,
        ``mapper config:``, ``application startup:``, ``python contract:``
        (which also reports undefined names, those behind ``from x import *``
        included), ``api scenario:``, ``regression:`` (a modify run's workflow that
@@ -910,11 +1111,11 @@ Findings are classified into three severities:
        ``requirement partial:``, ``requirement unsupported:``,
        ``action contract:``, ``task incomplete:``, ``verification setup:``
        (dependencies a permitted install would provide), ``tsc [``,
-       ``cargo [``, ``kotlinc [``, ``javac [`` and ``frontend build [``. These drive the
+       ``cargo [``, ``kotlinc [``, ``javac [``, ``go [`` and ``frontend build [``. These drive the
        auto-fix loop.
    * - ``style``
      - The ``(+N more ... truncated)`` notes of ``ruff``, ``tsc``, ``cargo``,
-       ``kotlinc`` and ``javac``, which are counts, not defects. The lint selects no
+       ``kotlinc``, ``javac`` and ``go``, which are counts, not defects. The lint selects no
        cosmetic rule, so no ``ruff`` finding is ``style``.
    * - ``warning``
      - Every other prefix the classifier knows (``KNOWN_FINDING_PREFIXES`` in
@@ -940,12 +1141,20 @@ Findings are classified into three severities:
        missing behavior behind it is still caught by the build, startup and
        create checks and by the requirements judge when the request states
        it),
-       ``form field type:``, ``agent left out:`` (the project has an
+       ``form field type:``, ``sign-in notice:`` (this run took the sign-in out of the app,
+       as its login component went, so its data is open; or the app offers Google or
+       Microsoft, and the backend's service in the Compose file does not pass on the
+       variables that needs, or no README names them), ``agent left out:`` (the project has an
        agent diagram, and the web app generator's output has no ``agents``
        folder because it was generated when no screen held an agent
        component; read from the files, so a modify run that changes the GUI
        without regenerating keeps it; the run report lists it as not
-       checked), ``not delivered:`` (a file in ``deliverables/``, or one the app's code
+       checked), ``diagram link:`` (the app's ``sql_alchemy.py`` holds one record
+       at an association end the class diagram draws with several, or several at
+       one drawn with one. Left out when a requirement carries the user's own
+       words for that change: the requirement extraction and the planner are
+       shown the associations with their multiplicities, and the drawn ones
+       stand. A SQLAlchemy backend only), ``not delivered:`` (a file in ``deliverables/``, or one the app's code
        opens in a build folder, that the delivery lacks: the run did not build
        it, it is too large, or it is or may hold private data. The run
        report lists it as not met and it stays an open item. Not a blocker:
@@ -957,8 +1166,9 @@ Findings are classified into three severities:
        a GUI model whose screens bind at least one class, a class no screen
        offers to create, through a table with action buttons, a form or a
        create button, is not asked for a create path; it reads script source
-       only, so an app with no script source whose page templates hold a form that
-       posts to its server gets one "did not run" note instead of per-class findings, and a class
+       only, so an app whose pages are in other files (templates with a form that posts to its
+       server, naming the class when the app also has scripts, Vue or Svelte components, ERB, Blade, Razor or JSP) gets one
+       "did not run" note instead of per-class findings, and a class
        whose page renders a shared component, handing it a value, that posts to a
        path held in a variable it cannot trace is listed as not resolved, not as
        missing; a page named for a class creates that class only), ``entity coverage:`` (for an ``other`` target used through screens, the
@@ -1003,7 +1213,7 @@ severity a finding was built or stored with:
   error (a 401, 403 or 404) and its list did not show it, and no ``test_api`` scenario settled it; ``runtime unverified:`` is the same
   finding once no scenario did;
 - ``rule unverified:`` — a model invariant no request tested: the generator does
-  not enforce it in the Create schema, or the probe could not build or send a
+  not enforce it in the Create schema and the probe cannot evaluate it, or the probe could not build or send a
   create that breaks it (see the runtime probe above);
 - ``validation unverified:`` — a required check did not run (a runtime check
   without a sandbox, a judge that returned no verdicts, a build that timed out),
@@ -1282,11 +1492,27 @@ that edited the tree is kept only if all of these hold:
    stopped hides its verdicts, and so does a requirement extraction that failed
    (it is retried once, on a later round), missing
    dependencies or a check that did not run hide ``tsc`` and the frontend build
-   of that project, ``tsc`` errors hide its build, and a syntax error hides the
-   lint of its file. The families are one table in ``validation/issues.py``; a
-   finding of no family always counts.
-3. The blocker count, leaving out the added findings of those hidden families,
-   is no higher than before; a requirement whose status fell counts as one more.
+   of that project, and each other compiler the same way (one that read the code and
+   lacked only the project's packages hides nothing: a new syntax error is new), ``tsc`` errors hide its build, and a syntax error hides the
+   lint of its file. A compiler that showed only part of a project's errors
+   before the attempt hides the rest in the same way: a list cut at the
+   collector's limit ("+N more errors truncated"), or, for ``tsc``, a list of
+   syntax errors only (it reports type errors once every file parses). This is
+   read from the tree before the attempt only, so an attempt that repairs some
+   of twenty errors is kept although other errors come into view; while a list
+   is cut, a file the attempt broke in that project cannot be told from them and
+   is left to the next attempt. The families are one table in ``validation/issues.py``; a
+   finding of no family always counts. A failing ``test_api`` workflow that the
+   attempt itself wrote is in the same position: it tested nothing on the tree
+   before, so it is not an added failure. It is compared by its exact name; a
+   workflow that existed before the attempt and fails now does count. So does
+   a new one when the attempt faced no blocker (it repaired authorization
+   warnings only): such a repair must not end with a blocker.
+3. The blocker count, leaving out the added findings of those hidden families
+   and those new workflows, is no higher than before; a requirement whose status
+   fell counts as one more. A kept attempt can therefore leave more blockers
+   than it faced, when the extra ones are workflows it wrote: they are the next
+   attempt's blockers, and the repair they came with is not thrown away.
 4. An app that started still starts.
 5. Where runtime checks ran on the tree before, no more entities fail to be
    created, and no more actions fail, leaving out those of entities the probe
@@ -1364,7 +1590,10 @@ the files its blockers name, in repair order, as ``read_file`` returns it (with
 a ``read_id`` for ``replace_file_lines``), up to 24,000 characters in all; a
 file that does not fit gets the excerpt around its line instead, and an
 identical ``read_file`` of a shown file in that attempt returns a short
-"unchanged" note. An attempt whose blockers are all unverified evidence gets no
+"unchanged" note. A requirement blocker names no file in its text: the files
+its verdict cites or asked to read are shown in the same way, and they do not
+limit what the attempt may edit, because a missing behaviour is often repaired
+in a file the judge did not look at. An attempt whose blockers are all unverified evidence gets no
 file text. The parts that are fixed for the
 run (the original specification, the inspection handoff, the domain model and the
 requirements ledger) form the system prompt, identical in every repair round so
@@ -1407,13 +1636,22 @@ byte-identical to the version it was verified against (a verdict with no
 recorded file hashes is judged again). A cited file rests on its direct local
 imports (a stylesheet is not one) and on the files that import it and are
 imported by no judged file, such as the ``main.py`` that includes a cited
-router; one level only. An edit to any of these re-judges it, even when the
+router, with what those load by name (the generated backend's ``extensions.py``,
+through ``import_module``); one level only. An edit to any of these re-judges it, even when the
 cited line survives. An edit further away does not: when the cited router is
 included by a module that ``main.py`` imports, neither that module nor
 ``main.py`` is among them, so a change there that stops the cited code from
 running keeps the verdict. A single bounded citation-repair
 judgment per revision, right after the judgment or on a later pass, may revisit
-only unverified entries without a code change. Evidence must name a real application source file and quote an
+only unverified entries without a code change.
+
+A gap that two rounds of one judgment showed stays a blocker on that source, also
+after a round that says less (unverified, no counterexample, an "implemented"
+whose citation does not verify): only a verified "implemented" takes it back.
+After any edit the next judgment decides alone, so a gap repaired in a file the
+judge did not name does not come back.
+
+Evidence must name a real application source file and quote an
 executable line; traces, recipes and unrelated files cannot validate a claim.
 Failure to extract requirements remains unknown and blocks verified completion.
 
@@ -1570,7 +1808,16 @@ Each verdict keeps the requirement's trace id as ``ref``, and the recipe's
 ``requirements_source`` says where the ledger came from (``editor`` or
 ``extracted``, or ``extraction returned nothing`` when a request that says
 something came back with no requirement twice: the extraction is asked once more
-after an empty answer). A reply with no usable requirement list is asked once more
+after an empty answer). A request that only names the app ("an app for my library")
+states none: the extraction says so itself (``names_only_the_app``), its first answer
+is final and the source is ``the request states none``. In both cases the recipe's
+``class_operations`` says, for each class that is not abstract, whether create, list,
+change and delete ``ran`` against the delivered app (the startup check, a ``test_api``
+workflow), have a route in its Python code (``in_code``) or have none (``absent``), and
+the end-of-run report shows it as checked against the class diagram. It takes no model
+call, is never judged, planned or repaired, and is left out for a request with a
+requirement of its own ("only a list of books") and for an app with no route it can read.
+A reply with no usable requirement list is asked once more
 too, before Phase 2 plans; a list sent as a JSON string is read as the list. An
 extracted item whose text has no word character (``...``, ``…``) is not a
 requirement: it is dropped with a warning, and since it stands for items the reply
@@ -1587,7 +1834,24 @@ earlier work, so the previous run's open requirements are judged and repaired.
 Without that field, such a message is extracted like any other
 later message: one call, and verdicts without trace ids.
 
-The judge reads a digest of the app of at most 200,000 characters. On a model whose
+The judge reads a digest of the app of at most 200,000 characters. The schema files and every
+file somebody wrote or changed are shown whole. A generated file nobody touched is shown as its
+*contract*. Of a Python file that is the code without imports and docstrings, in which a decorated
+function (a route, a hook) is cut to its header, the functions inside it, and where it raises or returns
+early, with the conditions around that. Code from the model's own methods stays whole. Of a script it is the
+lines with links and routes, and only its name when it has none; a generated page is shown whole. The lines
+of a contract can be cited, and a verdict that names such a file is judged once more with the file
+shown whole; what the judge then finds missing or partial counts as in a first judgment. A file counts
+as untouched when it equals the stored generator output, or when the line attribution
+(``.besser_attribution.json``) records that nothing was added or removed since the generator wrote it. An
+app without those records, or one that came with them from outside, is shown whole.
+
+After a repair, the next check of the same run leaves out the untouched generated files that no open
+verdict names, except those that declare routes, and lists them by folder. When a requirement to judge has
+no verdict yet, it gets the whole digest again. A focused re-judge (below) that would ask the same question
+about the same code as an earlier one in the run is not sent: that answer stands.
+
+On a model whose
 served context window is known (the self-hosted qwen3 at 60,000 tokens and qwen4 at
 100,000, for example; the smaller of the primary and planning models' windows), the digest is
 also sized to what the window leaves once the judge's instructions, the original
@@ -1604,7 +1868,7 @@ components. The shares are read against the stored generator output, which a
 FastAPI backend and a web app's backend and typed client have; without one,
 routers come first. The files that fit are shown in an order no edit changes
 (cited files, schemas, routers, other Python, pages and components, the rest,
-each by path), after the original request and before the previous round's
+each by path; contracts stand in the same order), after the original request and before the previous round's
 feedback and the requirements, so on a provider that caches any repeated prefix
 (OpenAI-compatible endpoints, vLLM, Ollama) a repeated judge call can reuse the
 prompt up to the first file that changed. Anthropic caches only up to a marked
@@ -1634,10 +1898,11 @@ from it proves no absence, so the checked verdict keeps its status (but an
 ``partial`` into ``unverified``, and a ``partial`` whose counterexample shows the gap
 settles one whose first answer showed none), and it takes
 the focused judge's citation (when it gave one), note and inspection paths, which
-name the files that judge saw. The exception is a refuted citation (``requirement
-unsupported:``), whose file that round shows whole: a missing or partial answer about
-it becomes the requirement's status, a ``requirement:`` or ``requirement partial:``
-blocker. An answer naming a file that round left out gets
+name the files that judge saw. There are two exceptions: a refuted citation (``requirement
+unsupported:``), whose file that round shows whole, and an ``unverified`` verdict that asked for
+a generated file shown only as a contract, or left out of a later check, and now got it whole. A
+missing or partial answer then becomes the requirement's status, a ``requirement:`` or
+``requirement partial:`` blocker. An answer naming a file that round left out gets
 one more round with that file shown, together with every other file the answer
 names (its citations, inspection paths and the files its note names), including
 those the round showed for another requirement. An inspection path may be a glob
@@ -1763,7 +2028,8 @@ report counts a ``verified`` or ``api_verified`` requirement as confirmed and an
 ``business_rules_stated``: ``false`` only when the ledger ran and extracted no
 requirement at all and the model has no rule, ``null`` when the ledger did not
 run or extracted nothing from a request that says something (the end-of-run
-report then says the request's requirements could not be extracted). When it is ``false``, the repository recap and the end-of-run report say
+report then says that the result was checked against the class diagram, or, without
+``class_operations``, that the request's requirements could not be extracted). When it is ``false``, the repository recap and the end-of-run report say
 "Your request stated no business rules, so none were enforced or checked", and
 the ``AGENTS.md`` block carries it as a note outside its "Still open" list; the
 next run's prompt does not get that line, from the recap or from ``AGENTS.md``.
@@ -1844,23 +2110,24 @@ broken artifact as a green success is worse than spending a few more turns.
    Every compiled language that nothing here compiles is a finding that is not
    confirmed, for example ``validation unverified: the Dart compiler did not run
    completely (the build server has no Dart toolchain; 12 file(s) were not
-   compiled)``: Dart, C#, Swift, Go, C/C++, Objective-C, GDScript and Scala
-   always, and Rust, Kotlin and Java when toolchain validation is off (Java too
-   when ``javac`` could not compile it, above). It counts in ``notConfirmedCount``,
+   compiled)``: Dart, C#, Swift, C/C++, Objective-C, GDScript and Scala
+   always, and Rust, Kotlin, Java and Go when toolchain validation is off or their
+   compiler could not compile them (above; the note then names the projects:
+   ``the Rust compiler [api] did not run``). It counts in ``notConfirmedCount``,
    and the run gets one ``build`` gap the server sets (``nothing on this server
    compiled its Dart code``, in ``checksOff``), so a run with nothing else open
    still ends ``completed``. It keeps no checkpoint: a resume cannot install a
    compiler. An Android Kotlin module is never compiled with bare ``kotlinc``,
-   which has no Android SDK; it reports as ``validation: kotlinc [...] did not
-   run``.
+   which has no Android SDK; every Kotlin module left out is in one such note.
 
    For the same reason the acceptance matrix's ``route`` cell is *unmeasured*,
    not *missing*, on stacks its route parser does not read. That parser
    understands FastAPI decorators in ``.py`` files, so an Express, Django,
    Spring or axum backend reports no route finding at all rather than one per
-   entity. The ``page`` and ``create`` cells are stack-independent and still
-   apply. The ``create`` cell of an abstract class is *not expected*: its
-   records are created through its subclasses.
+   entity. The ``page`` and ``create`` cells do not depend on the backend; they are
+   *not read* when the pages are in files other than scripts (above). The ``create`` cell of an abstract class is *not expected*: its
+   records are created through its subclasses. So is that of an association class,
+   which is created with the objects it links.
    A create whose path is read off a metadata entry the page hands down
    through components (``<EntityPage entity={ENTITIES.order} />`` passing its
    ``entity`` prop on to a form that calls ``api.post(entity.path, ...)``) is

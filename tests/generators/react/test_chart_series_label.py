@@ -25,7 +25,9 @@ def test_the_series_label_is_shown_and_its_name_stays_the_data_key(build_app, ki
     chart = app.file("components", "charts", f"{component}.tsx")
 
     assert '"name": "Orders_by_status"' in page and '"label": "Orders by status"' in page
-    assert "label?: string;" in chart.split("interface Props")[0]
+    # Its own series type, or the one all charts can share.
+    types = chart.split("interface Props")[0] + app.file("components", "runtime", "chartData.ts")
+    assert "label?: string;" in types
     shown = chart[chart.index("name={s.label || s.name"):]
     assert "dataKey={s.name" in chart and "name={s.name" not in chart
     assert shown.startswith("name={s.label || s.name}") or shown.startswith("name={s.label || s.name || ")

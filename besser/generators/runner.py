@@ -16,47 +16,14 @@ from __future__ import annotations
 import os
 from typing import Any, Callable, Mapping
 
-from besser.generators import regeneration
+from besser.generators import plan, regeneration
 from besser.generators.generator_interface import GeneratorInterface
 from besser.generators.registry import GeneratorSpec, all_generators, get_generator
+from besser.generators.settings import listed, option_problem, type_name
 
 
 class GeneratorInputError(ValueError):
     """The caller's input cannot be run: an unknown generator, a missing model or a bad option."""
-
-
-def _type_name(value: Any) -> str:
-    return type(value).__name__
-
-
-def _is_integer(value: Any) -> bool:
-    # bool is an int subclass: True must not pass as 1
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
-# JSON Schema type -> (check, how an error names the type)
-_TYPE_CHECKS: dict[str, tuple[Callable[[Any], bool], str]] = {
-    "boolean": (lambda value: isinstance(value, bool), "true or false"),
-    "integer": (_is_integer, "an integer"),
-    "string": (lambda value: isinstance(value, str), "a string"),
-    "array": (lambda value: isinstance(value, (list, tuple)), "a list"),
-}
-
-
-def _option_problem(name: str, schema: Mapping[str, Any], value: Any) -> str | None:
-    """Why ``value`` does not fit the option's schema, or ``None`` when it does."""
-    check, expected = _TYPE_CHECKS[schema["type"]]
-    if not check(value):
-        return f"{name} must be {expected}, got {_type_name(value)}"
-    if schema["type"] == "array":
-        for item in value:
-            problem = _option_problem(f"each value of {name}", schema["items"], item)
-            if problem:
-                return problem
-    allowed = schema.get("enum")
-    if allowed and value not in allowed:
-        return f"{name} must be one of {', '.join(map(str, allowed))}, got {value!r}"
-    return None
 
 
 def check_options(spec: GeneratorSpec, options: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -69,6 +36,11 @@ def check_options(spec: GeneratorSpec, options: Mapping[str, Any] | None) -> dic
     """
     schema = spec.options
     options = dict(options or {})
+    for option in spec.declared:
+        if option.former_name in options and option.former_name not in schema and option.name not in options:
+            options[option.name] = options.pop(option.former_name)
+        if option.name in options:
+            options[option.name] = listed(option, options[option.name])
     problems = []
     unknown = sorted(set(options) - set(schema))
     if unknown:
@@ -76,7 +48,7 @@ def check_options(spec: GeneratorSpec, options: Mapping[str, Any] | None) -> dic
         problems.append(f"unknown option(s) for the '{spec.id}' generator: {', '.join(unknown)} ({available})")
     for name, value in options.items():
         if name in schema and value is not None:
-            problem = _option_problem(name, schema[name], value)
+            problem = option_problem(name, schema[name], value)
             if problem:
                 problems.append(problem)
     if problems:
@@ -85,6 +57,21 @@ def check_options(spec: GeneratorSpec, options: Mapping[str, Any] | None) -> dic
         if name not in options and "default" in option:
             options[name] = option["default"]
     return options
+
+
+def _check_names(spec: GeneratorSpec, models: Mapping[str, Any], options: Mapping[str, Any]) -> None:
+    """Refuse an option that names a class the model does not have (``GeneratorOption.names``).
+
+    The default is not checked: it applies to a model that happens to have such a class.
+    """
+    for option in spec.declared:
+        value = options.get(option.name)
+        if option.names != "class" or value is None or value == option.effective_default:
+            continue
+        classes = sorted(cls.name for cls in models["domain"].get_classes())
+        if value not in classes:
+            raise GeneratorInputError(
+                f"{option.name}: the model has no class named {value!r}. Its classes: {', '.join(classes) or 'none'}")
 
 
 def _build(spec: GeneratorSpec, models: list, output_dir: str, options: Mapping[str, Any]) -> GeneratorInterface:
@@ -124,7 +111,7 @@ def _build_forecaster(spec: GeneratorSpec, models: list, output_dir: str,
     settings = dict(options)
     channel_last = settings.pop("channel_last", False)
     if not isinstance(channel_last, bool):
-        raise GeneratorInputError(f"channel_last must be true or false, got {_type_name(channel_last)}")
+        raise GeneratorInputError(f"channel_last must be true or false, got {type_name(channel_last)}")
     return spec.load_class()(
         *models, ForecastConfig.from_dict(settings), output_dir=output_dir, channel_last=channel_last,
     )
@@ -181,6 +168,7 @@ def build_generator(
             f"missing: {', '.join(missing)}."
         )
 
+    _check_names(spec, models, options or {})
     build = _BUILDERS.get(spec.id, _build)
     try:
         return build(spec, [models[kind] for kind in spec.models], os.fspath(output_dir), options or {})
@@ -213,7 +201,8 @@ def run_generator(
             or an unknown or invalid option. Nothing was written.
         NotRecordableError: With ``record``, the generator or the folder cannot take a record;
             nothing was written.
-        RegenerationError: With ``record``, a folder or link is where a file goes; nothing was written.
+        RegenerationError: A folder or link is where a file goes, in a folder that is written over (with ``record``, or
+            a Django project that exists); nothing was written.
     """
     generator = build_generator(generator_id, models, output_dir, options)
     if record:
@@ -222,6 +211,36 @@ def run_generator(
     before = _file_states(output_dir)
     generator.generate()
     return sorted(path for path, state in _file_states(output_dir).items() if before.get(path) != state)
+
+
+def kept_options(generator_id: str, output_dir: str, options: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """The options to add to ``options`` when the output in ``output_dir`` is regenerated: those that decide where its
+    files go, are not in ``options``, and had another value than their default when the files were generated. With the
+    default instead, the output would go elsewhere, and the files where it was would be deleted.
+
+    Raises:
+        GeneratorInputError: ``output_dir`` holds several outputs of the generator that differ in these options, and
+            ``options`` does not say which one is meant.
+        RegenerationError: The record in ``output_dir`` cannot be used, or is of another generator.
+    """
+    spec, given = get_generator(generator_id), dict(options or {})
+    found = regeneration.placing_options(spec.load_class(), os.fspath(output_dir))
+    meant = [output for output in found if all(given.get(name, value) == value for name, value in output.items())]
+    left_out: list[dict[str, Any]] = []
+    for output in meant or found:
+        missing = {name: value for name, value in output.items() if name in spec.options and name not in given}
+        if missing not in left_out:
+            left_out.append(missing)
+    if len(left_out) > 1:
+        outputs = "; ".join(_assigned(output) for output in left_out)
+        raise GeneratorInputError(f"{output_dir} holds several outputs of the '{spec.id}' generator. "
+                                  f"Say which one to regenerate, with the options of one of these: {outputs}")
+    defaults = {option.name: option.effective_default for option in spec.declared}
+    return {name: value for output in left_out for name, value in output.items() if value != defaults.get(name)}
+
+
+def _assigned(options: Mapping[str, Any]) -> str:
+    return ", ".join(f"{name}={value}" for name, value in options.items())
 
 
 def regenerate_generator(
@@ -235,8 +254,10 @@ def regenerate_generator(
     """Bring ``output_dir`` up to ``models`` with the generator ``generator_id``, keeping edits made in it.
 
     The arguments are those of :func:`build_generator`; ``adopt`` and the report are those of
-    :meth:`GeneratorInterface.regenerate`. With ``dry_run``, the report is of the same run on a
-    copy of ``output_dir``, which is left as it is.
+    :meth:`GeneratorInterface.regenerate`. An option left out of ``options`` has its default, also one that decides
+    where files go: :func:`kept_options` are those to add. Only ``accounts`` is kept without that, by every
+    function here: an app that asks people to sign in goes on doing so (:mod:`besser.generators.backend.sign_in`).
+    With ``dry_run``, the report is of the same run on a copy of ``output_dir``, which is left as it is.
 
     Raises:
         GeneratorInputError: As :func:`build_generator`. Nothing was written.
@@ -267,3 +288,23 @@ def preview_generator(
     """
     generator = build_generator(generator_id, models, output_dir, options)
     return regeneration.preview_output(generator, record=record)
+
+
+def plan_generator(
+    generator_id: str,
+    models: Mapping[str, Any],
+    output_dir: str,
+    options: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """What the generator would make with these arguments, those of :func:`build_generator`, and why. Writes nothing.
+
+    Returns:
+        ``files`` (``path``, ``state``: new, changed or unchanged, ``reason``), ``routes`` (``method``, ``path``,
+        ``reason``) and ``packages`` (``name``, ``file``, ``reason``). For the app that is in ``output_dir``: ``kept``,
+        its routes and files that the options leave out and that stay, and ``removed``, those that the option
+        ``remove_left_out`` takes out.
+
+    Raises:
+        GeneratorInputError, RegenerationError: As :func:`preview_generator`.
+    """
+    return plan.plan(build_generator(generator_id, models, output_dir, options))

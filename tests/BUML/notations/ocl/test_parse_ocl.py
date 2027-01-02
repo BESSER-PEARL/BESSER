@@ -303,3 +303,11 @@ def test_known_property_inside_a_primitive_iterator_still_resolves(model):
     constraint = parse_ocl("context Employee inv: self.name->forAll(v | self.age > 0)", model)
 
     assert constraint.context.name == "Employee"
+
+
+@pytest.mark.parametrize("iterator", ["a | a.name", "a : Employee | a.name"])
+def test_is_unique_with_an_iterator_is_the_short_form(model, iterator):
+    """The form of the OCL standard, which a unique column reads as ``isUnique(name)``."""
+    standard = parse_ocl(f"context Employee inv u: Employee.allInstances()->isUnique({iterator})", model)
+    short = parse_ocl("context Employee inv u: Employee.allInstances()->isUnique(name)", model)
+    assert standard.expression == short.expression

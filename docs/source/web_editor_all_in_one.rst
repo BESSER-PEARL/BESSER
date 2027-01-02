@@ -22,7 +22,13 @@ such as Ollama, pick the **Local (self-hosted)** provider and enter its base URL
 custom base URLs are allowed in this image, unlike on the public servers.
 
 To give everyone the modeling assistant on one server key instead, pass it at
-start: ``-e OPENAI_API_KEY=...``.
+start: ``-e OPENAI_API_KEY=...``. The backend's AI features (GUI and agent
+personalization, read-aloud audio) then use that key too, for everyone who can open the
+editor: the image sets ``BESSER_SERVER_AI_ALLOW_ANONYMOUS=true``, because nobody signs in
+here. Pass ``-e BESSER_SERVER_AI_ALLOW_ANONYMOUS=false`` to keep them off the key. They are
+limited to 60 requests per hour and client address. Behind another reverse proxy, every
+user has the proxy's address unless ``FORWARDED_ALLOW_IPS`` names it (see
+:doc:`web_editor_backend`).
 
 Another host or port
 --------------------
@@ -46,8 +52,7 @@ on the public editor.
 Limits
 ------
 
-* Single-tenant: no sign-in, rate limits or per-user quotas. Do not expose it to
-  the internet.
+* Single-tenant: no sign-in or per-user quotas. Do not expose it to the internet.
 * Spec-Driven runs skip compiling the generated code and the screen check, and
   have no shell tools: the image leaves out the compilers, the headless browser
   and the sandbox the public worker uses.

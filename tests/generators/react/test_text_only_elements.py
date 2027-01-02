@@ -84,14 +84,13 @@ def test_a_text_only_element_keeps_its_own_tag(build_app):
         assert expected in page, expected
 
 
-def test_a_text_only_element_without_a_tag_or_with_a_table_tag_is_a_div(build_app):
-    """A GrapesJS component without ``tagName`` is a div; table cells are generated
-    inside divs (rows are), where a ``<td>`` or a ``<p>`` would be invalid."""
+def test_a_text_only_element_without_a_tag_or_with_a_stray_table_tag_is_a_div(build_app):
+    """A GrapesJS component without ``tagName`` is a div; so is a table cell outside
+    a table row, where a ``<td>`` or a ``<p>`` would be invalid."""
     app = build_app(CLASSES, {"Home": [
         _text(None, "untyped", "Untyped"),
         _text(None, "cell", "In a cell", type="cell"),
-        {"tagName": "table", "attributes": {"id": "grid"}, "components": [
-            {"tagName": "tr", "components": [_text("td", "first", "A"), _text("th", "head", "B")]}]},
+        {"tagName": "div", "components": [_text("td", "first", "A"), _text("th", "head", "B")]},
     ]})
     page = app.page("Home")
 

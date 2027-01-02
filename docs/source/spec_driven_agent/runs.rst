@@ -168,7 +168,8 @@ started (its whole sandbox on Linux, its process tree on Windows and macOS) and
 the tool reports ``Command stopped: the run was cancelled``; a streaming LLM
 response is closed and its socket shut down. A non-streaming LLM call that is
 already in flight still runs to its end, which its timeout bounds. The run then
-writes its checkpoint, recipe and report as it does at any other stop.
+writes its checkpoint, recipe and report as it does at any other stop. A run the
+watchdog stopped is not reported as cancelled: it ended at its time limit.
 
 Only the paid LLM calls count against the budget: generator selection, the
 planning pass, a modify run's model sync, the customize loop, requirement
@@ -204,9 +205,10 @@ runs survive a dropped connection:
   numbering from where it stopped, so a cursor from that attempt replays the
   whole new attempt. A finished run's events are deleted after
   ``BESSER_LLM_DOWNLOAD_TTL_SECONDS``; its status record stays for 24 hours,
-  as long as its workspace can be resumed, so numbering continues after that too.
+  as long as its workspace can be resumed (longer when
+  ``BESSER_LLM_ARCHIVE_TTL_SECONDS`` is), so numbering continues after that too.
   Once its events are deleted, ``/events`` and ``events.json`` answer ``410``
-  (Gone) while the status endpoint still answers; after the 24 hours all three
+  (Gone) while the status endpoint still answers; after that all three
   answer ``404``.
 
 .. code-block:: bash
@@ -222,10 +224,13 @@ Losing *every* subscriber starts a grace period (default 5 minutes) before the
 producer is cooperatively stopped — which bounds unattended BYOK spend. A
 client polling ``events.json`` counts as present: the run is stopped only when
 no stream is open *and* no poll arrived within the grace period. When
-the event store itself fails mid-run (a full disk, a lock held past its
-timeout), or the backend stops, the run's worker is cancelled (as above, the
+the event store itself refuses a frame (a full disk, a lock held past its
+timeout), the frame is tried again for 30 seconds while the run goes on. When it
+is still refused, or the backend stops, the run's worker is cancelled (as above, the
 command it is running is stopped at once), and its concurrency slot is freed only once the worker has stopped;
-the run is recorded ``failed`` (``interrupted`` on shutdown).
+the run is recorded ``failed`` (``interrupted`` on shutdown). If the store refuses
+that too, the run is settled the next time it is read or followed once the store
+writes again: ``interrupted``, with the ``worker_lost`` frame described below.
 
 When the process receives SIGTERM (a deploy, a container stop), it starts no
 new run: ``POST /besser_api/spec-driven/generate`` and ``.../resume/{run_id}``
@@ -254,13 +259,18 @@ answers ``not_found``, as for any finished run); retry it after that delay.
 The resumed run continues the interrupted one: the same checklist (shown again
 in its prompt), requirements, generator-file tags, routed stack and record of
 successful writes, a modify run's model change and seed-run findings, and a
-fresh model-contract check. It also keeps the interrupted run's allowances: the
+fresh model-contract check. A resumed edit is recorded as one (``mode``
+``modify``, its ``base_run_id``) and keeps the open items of the result it edits. It also keeps the interrupted run's allowances: the
 tool calls already made without new information or without a source change
 (a change to the source since the checkpoint resets them, as any source change
 does), the end-of-turn nudges and output-truncation retries already used, and
 the blocker sets a repair already reached, so a run cut while stalling hands off
 at the same call count as one that was not cut. In the recipe's history it
 replaces the interrupted attempt's entry instead of adding one.
+
+An edit that fails before it changed a file is a failed run: it delivers nothing, and the
+result it started from stays the one the next edit uses. Once it changed something, that is delivered as
+incomplete.
 
 A resume that fails (a changed project, a rejected key, a provider error)
 leaves the interrupted run's workspace, checkpoint and download in place, so
@@ -274,7 +284,10 @@ sequence numbers, and names no server path. The resume response opens only
 after the checkpoint is accepted, so a resume waits that long before its
 stream starts. The previous attempt's frames are replaced only once the checkpoint is
 accepted, which the new attempt's stream shows as a ``step`` "Resuming from the
-saved checkpoint". Likewise a run that fails or is cancelled after writing a
+saved checkpoint". A finished run whose ZIP cannot be written (a full disk) is tried
+once more after freeing what the run installed; when that fails too, it ends in a
+``done`` event with ``incomplete`` set, its download answers ``404``, and its files
+stay for an edit or a push. Likewise a run that fails or is cancelled after writing a
 checkpoint keeps its workspace, so an abandoned run that reports
 ``resumeAvailable: true`` can be resumed.
 
@@ -528,6 +541,13 @@ the same way: ``POST /besser_api/spec-driven/import-github-run`` re-imports it
 as a run whose ``run_id`` can then seed a ``mode: "modify"`` run. See
 :doc:`api` for both request shapes.
 
+A push keeps the run history in the repository's ``.besser/`` folder: an index
+(``.besser/README.md``) and one file per run under ``.besser/runs/``, of which
+the newest 50 are kept. ``AGENTS.md`` gets one fixed line that points there, so
+it never grows; a recap section an earlier version left in ``AGENTS.md`` is
+moved to ``.besser/previous-recap.md``. Layout and rules:
+:ref:`web-editor-github-coming-back`.
+
 .. _spec-driven-planned-architecture:
 
 The planned architecture
@@ -543,9 +563,8 @@ before.
 one if that fails) after Phase 1 and before the gap analysis. What is known is not asked for:
 the plan starts from the components the generator wrote (a React frontend, a FastAPI backend
 and a database for a web app, plus the project's agent), and the model answers only with the
-components and connections to add and the components to remove. It has its own call because the
-gap analysis does not run when the app is written from scratch, and so that a bad plan cannot
-cost the run its checklist.
+components and connections to add and the components to remove. It has its own call so that a
+bad plan cannot cost the run its checklist.
 
 **What it is used for.** The plan is a section of the planner's and the coding agent's prompts,
 and what the app does not have yet becomes a checklist item. Nothing checks afterwards that
@@ -858,13 +877,18 @@ keys, always in this order:
   it does not make the run unverified. The
   project's agent diagram is then part of the app only when the run targets
   the agent, as next to a GUI whose screens use no agent.
+  A run reads no Component, Deployment, Knowledge Graph or User diagram. When
+  the project holds a drawn one, the preview's ``notes`` name the type, and the
+  run shows and records it the same way as a GUI left out. The Component diagram
+  a run planned (``plannedBy``) is not named.
 - ``app_name``: ``{"name", "source"}``, the name the generators gave the app.
   ``source`` is ``project`` (the project's name), ``model`` (the domain model's,
   when the project keeps the editor's default ``New_Project``) or ``default``
   (``Generated app``, when both are editor defaults such as ``Class_Diagram_3``).
 - ``key_tier`` (``own key``, ``free`` or ``sponsored``, never the key),
   ``payer`` (who the estimated cost falls on: ``user`` for the user's own key,
-  ``org`` for the keyless tiers, ``none`` when the estimate is 0) and
+  ``org`` for the keyless tiers, ``user and org`` when a run's two models are
+  paid by both, ``none`` when the estimate is 0) and
   ``models``: the public model labels of the models that served a call (the
   name the provider reported for it, else the model billed), in the
   order they first did, by the rule the recipe's ``llm_model`` follows:
@@ -940,11 +964,12 @@ keys, always in this order:
   app, as ``{"check", "reason", "configured_off"}`` with a fixed reason:
   ``requirements`` (not checked against the request), ``runtime`` (never
   started), ``records`` (no record could be created through the API) or
-  ``build`` (the frontend was never built). ``configured_off`` is true when the
+  ``build`` (the frontend was never built; a Node program that draws no screens, such as
+  an Express server, has none, and only its uncompiled TypeScript is listed). ``configured_off`` is true when the
   server has that check switched off; such an entry is a property of the server
   and changes neither the outcome nor the ``stop_message``. Compiled sources that
   nothing on the server compiled (a language it has no compiler for, such as Dart,
-  or Java whose dependencies ``javac`` cannot see) are one such ``build`` entry, for
+  or a project whose dependencies its compiler cannot see) are one such ``build`` entry, for
   example ``nothing on this server compiled its Dart code``; their finding also counts
   in the done event's ``notConfirmedCount``, and ``build`` is in its ``checksOff``. ``runtime`` with the
   reason ``no check can start this kind of backend`` (a server no check starts, see
@@ -983,7 +1008,8 @@ keys, always in this order:
   ``.mypy_cache``, ``.coverage``, databases, logs, archives), as
   ``{"paths", "count"}``: folders end in ``/``, at most 50 paths are listed and
   ``count`` has them all. A build folder is
-  listed although a file the app opens there is delivered. The recipe's ``built_left_out`` lists the
+  listed although a file the app opens there is delivered, but not when it holds the
+  project's own source alone. The recipe's ``built_left_out`` lists the
   built files there that a README names and no delivered file is a copy of (absent when there is none). Files the app wrote while it was test-run are listed
   apart, in the recipe's ``runtime_files_removed``.
 
@@ -1038,8 +1064,9 @@ was read from: the vendored table, the catalog's rates, or the built-in table
 ``route_kind`` says who pays for the route the rate was priced for: ``vendor``,
 ``server_paid_gateway`` (only a ``:free`` / ``-free`` id is $0 there) or
 ``self_hosted`` (see :doc:`models`). Only when they apply:
-``by_model``, when another model was billed (a fallback or a per-call planning
-model), with each model's ``api_calls``, token counts, ``pricing`` and
+``by_model``, when another model was billed (a fallback, a per-call planning
+model or the run's second model, whose entry also names its ``provider`` and
+ends in ``(second model)`` when both have the same name), with each model's ``api_calls``, token counts, ``pricing`` and
 ``estimated_cost_usd`` (their costs plus ``seeded_cost_usd`` give the run's
 ``estimated_cost_usd``); ``model_hops``, each fallback switch as ``{"model",
 "reason", "from_api_call", "seconds"}`` (``seconds``: how long the call spent on
@@ -1058,7 +1085,10 @@ the characters sent and received; and ``reasoning_chars`` with
 (an OpenAI-compatible ``reasoning_content`` or ``reasoning`` field, an
 Anthropic ``thinking`` block) and the calls whose reply carried any. They say
 whether a route returns its reasoning at all; its tokens are already in
-``output_tokens``. Model names in ``usage`` follow the
+``output_tokens``. A run with a second model (:ref:`spec-driven-two-models`) also
+has ``simple_llm`` in its recipe: ``provider``, ``model``, ``key_refused``, and
+``steps_done_by_first_model``, each step the second model did not do with the
+``reason``. Model names in ``usage`` follow the
 ``models`` rule above; per-model entries that share a label are summed. The section
 holds fixed values and fixed sentences only, never an error's text, so it holds
 no key, no user e-mail, no server path and no host name. ``BESSER_GENERATION.md`` shows
@@ -1166,6 +1196,26 @@ workflows a run keeps. One the repair
 does not remove ends the run ``completed_with_blockers``. When Phase 3 did not
 check the delivered tree (it was skipped), the workflows are run on it after
 Phase 3, with the same result.
+
+**The records that exist.** An attribute or link that an edit request adds to a
+class of the model is optional, unless the user says that every record must have
+it: the records of the user have no value for it, and an app that requires one
+does not start on their database
+(:ref:`backend-database-after-a-model-change`). When the user does say so, the
+run lists it, for example ``Loan.dueDate is required: the app does not start on
+saved records without a value for it, until it has a default value or is
+optional``, and the agent says it in its last message.
+When the run changed the database models, its checks also start the edited app on
+a database that one of the workflows above filled with the previous version, and
+list the records it created. An app that does not start there, or answers with a
+server error, is a blocker: ``regression: the app does not work with the records
+that its previous version saved: ...``. A decision the app leaves to the user,
+such as a new name for an attribute, is a warning (``saved records: ...``), and
+so is an app that an earlier version of BESSER generated and that does not change
+its database. This needs a workflow that passed on the
+previous version and creates a record; it is left out for what the user wants in
+every record, and in a resumed run.
+
 One that passes on the delivered tree and created a record it read back settles a
 create the startup check could not try on that route, as a workflow of the run does.
 One whose first failing request is about what this run's request removed or

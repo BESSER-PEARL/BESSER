@@ -1,4 +1,4 @@
-"""Generators that write model names into Python refuse names that are not identifiers.
+"""Generators that write model names into Python or Java refuse names that are not identifiers.
 
 The ``NamedElement.name`` setter accepts ``;``, ``=`` and quotes so saved models keep
 loading; the check runs at generation time, before anything is rendered or executed.
@@ -18,10 +18,12 @@ from besser.BUML.metamodel.structural import (
 from besser.generators.backend import BackendGenerator
 from besser.generators.django import DjangoGenerator
 from besser.generators.generator_interface import InvalidIdentifierError
+from besser.generators.java_classes import JavaGenerator
 from besser.generators.pydantic_classes import PydanticGenerator
 from besser.generators.python_classes import PythonGenerator
 from besser.generators.sql import SQLGenerator
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
+from besser.generators.testgen import TestCaseGenerator
 
 # Code-shaped, but inert: the gate must stop it whatever it would do.
 CODE_SHAPED_NAME = "A=1;B"
@@ -39,6 +41,8 @@ GENERATORS = {
     "python": lambda model, out: PythonGenerator(model, output_dir=out),
     "pydantic": lambda model, out: PydanticGenerator(model, output_dir=out),
     "backend": lambda model, out: BackendGenerator(model, output_dir=out),
+    "java": lambda model, out: JavaGenerator(model, output_dir=out),
+    "test_case": lambda model, out: TestCaseGenerator(model, output_dir=out),
     "django": lambda model, out: DjangoGenerator(model, project_name="proj", app_name="app", output_dir=out),
 }
 

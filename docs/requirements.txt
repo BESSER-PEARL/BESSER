@@ -1,3 +1,4 @@
 # Sphinx 9 changes the search stopwords format; Material currently expects 8.x.
 sphinx==8.2.3
 sphinx-immaterial==0.13.9
+sphinxext-opengraph==0.13.0

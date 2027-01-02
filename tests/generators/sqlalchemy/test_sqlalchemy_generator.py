@@ -247,26 +247,20 @@ def test_reserved_name_validation_class():
     assert "cannot be used" in error_message.lower()
 
 
-def test_reserved_name_validation_attribute():
-    """Test that reserved attribute names raise a ValueError with a clear message."""
+def test_attribute_with_a_reserved_name_is_mapped_under_another_name(tmp_path):
+    """An attribute named like something the module defines keeps its column name."""
     from besser.BUML.metamodel.structural import DomainModel, Class, Property, PrimitiveDataType, Multiplicity
-    
-    # Create a model with a class containing a reserved attribute name
-    model = DomainModel(name="test_model")
-    base_class = Class(name="MyClass")
-    reserved_attr = Property(name="Base", type=PrimitiveDataType("str"), multiplicity=Multiplicity(1, 1))
-    base_class.attributes = {reserved_attr}
-    model.add_type(base_class)
-    
-    generator = SQLAlchemyGenerator(model=model)
-    
-    with pytest.raises(ValueError) as exc_info:
-        generator.generate(dbms="sqlite")
-    
-    error_message = str(exc_info.value)
-    assert "Base" in error_message
-    assert "MyClass" in error_message
-    assert "reserved" in error_message.lower()
+
+    base_class = Class(name="MyClass", attributes={
+        Property(name=name, type=PrimitiveDataType("str"), multiplicity=Multiplicity(1, 1))
+        for name in ("Base", "Text_", "mapped_column", "from")})
+    model = DomainModel(name="test_model", types={base_class})
+
+    SQLAlchemyGenerator(model=model, output_dir=str(tmp_path)).generate(dbms="sqlite")
+
+    module = _load_generated_module(str(tmp_path / "sql_alchemy.py"), "reserved_attribute_module")
+    assert set(module.MyClass.__table__.columns.keys()) == {"id", "Base", "Text_", "mapped_column", "from"}
+    assert {"Base_", "Text__", "mapped_column_", "from_"} <= set(module.MyClass.__mapper__.column_attrs.keys())
 
 
 def test_reserved_name_validation_enumeration():
@@ -440,6 +434,8 @@ def test_association_class_ends_are_reachable_under_their_model_names(tmpdir):
     module = _load_generated_module(os.path.join(str(output_dir), "sql_alchemy.py"), "assoc_ends_module")
     engine = create_engine("sqlite:///:memory:")
     module.Base.metadata.create_all(engine)
+    # The association class is the link table: the association gets no second one.
+    assert set(inspect(engine).get_table_names()) == {"trip", "seat", "reservation"}
     session = sessionmaker(bind=engine)()
     a_trip = module.Trip(id=1, reference="TRIP-1")
     a_seat = module.Seat(code=12)
@@ -545,4 +541,76 @@ def test_class_methods_are_emitted_on_the_entity(tmpdir):
     assert stored.bill() == 20.0
     # The column kept its name.
     assert stored.check_in == datetime.date(2026, 10, 1)
+    session.close()
+
+
+def test_an_association_class_with_its_own_identifier_still_links_a_pair_once(tmpdir):
+    """The identifier is the primary key, so the pair of ends needs a constraint of its own:
+    the generated relationship API finds a link by that pair."""
+    from sqlalchemy.exc import IntegrityError
+
+    from besser.BUML.metamodel.structural import (
+        AssociationClass, BinaryAssociation, Class, DomainModel, IntegerType, Multiplicity, Property,
+    )
+
+    trip = Class(name="Trip", attributes={Property(name="id", type=IntegerType, is_id=True)})
+    seat = Class(name="Seat", attributes={Property(name="id", type=IntegerType, is_id=True)})
+    trip_seat = BinaryAssociation(name="trip_seat", ends={
+        Property(name="trips", type=trip, multiplicity=Multiplicity(0, "*")),
+        Property(name="seats", type=seat, multiplicity=Multiplicity(0, "*")),
+    })
+    reservation = AssociationClass(
+        name="Reservation", attributes={Property(name="number", type=IntegerType, is_id=True)}, association=trip_seat,
+    )
+    model = DomainModel(name="TripModel", types={trip, seat, reservation}, associations={trip_seat})
+
+    output_dir = tmpdir.mkdir("assoc_own_key")
+    SQLAlchemyGenerator(model=model, output_dir=str(output_dir)).generate(dbms="sqlite")
+    module = _load_generated_module(os.path.join(str(output_dir), "sql_alchemy.py"), "assoc_own_key_module")
+    engine = create_engine("sqlite:///:memory:")
+    module.Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    session.add_all([module.Trip(id=1), module.Seat(id=2)])
+    session.commit()
+    session.add(module.Reservation(number=10, trips_id=1, seats_id=2))
+    session.commit()
+    session.add(module.Reservation(number=11, trips_id=1, seats_id=2))
+    with pytest.raises(IntegrityError):
+        session.commit()
+    session.close()
+
+
+def test_an_association_class_keeps_the_upper_bound_of_one_of_an_end(tmpdir):
+    """A seat is on one trip at most, so it can be in one link only."""
+    from sqlalchemy.exc import IntegrityError
+
+    from besser.BUML.metamodel.structural import (
+        AssociationClass, BinaryAssociation, Class, DomainModel, FloatType, IntegerType, Multiplicity, Property,
+    )
+
+    trip = Class(name="Trip", attributes={Property(name="id", type=IntegerType, is_id=True)})
+    seat = Class(name="Seat", attributes={Property(name="id", type=IntegerType, is_id=True)})
+    trip_seat = BinaryAssociation(name="trip_seat", ends={
+        Property(name="trip", type=trip, multiplicity=Multiplicity(0, 1)),
+        Property(name="seats", type=seat, multiplicity=Multiplicity(0, "*")),
+    })
+    reservation = AssociationClass(
+        name="Reservation", attributes={Property(name="price", type=FloatType)}, association=trip_seat,
+    )
+    model = DomainModel(name="TripModel", types={trip, seat, reservation}, associations={trip_seat})
+
+    output_dir = tmpdir.mkdir("assoc_to_one")
+    SQLAlchemyGenerator(model=model, output_dir=str(output_dir)).generate(dbms="sqlite")
+    module = _load_generated_module(os.path.join(str(output_dir), "sql_alchemy.py"), "assoc_to_one_module")
+    engine = create_engine("sqlite:///:memory:")
+    module.Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    session.add_all([module.Trip(id=1), module.Trip(id=2), module.Seat(id=1), module.Seat(id=2)])
+    session.commit()
+    session.add_all([module.Reservation(trip_id=1, seats_id=1, price=1.0),
+                     module.Reservation(trip_id=1, seats_id=2, price=2.0)])
+    session.commit()
+    session.add(module.Reservation(trip_id=2, seats_id=1, price=3.0))
+    with pytest.raises(IntegrityError):
+        session.commit()
     session.close()

@@ -15,7 +15,7 @@ from besser.utilities.workspace_fs import walk_plain
 
 _DESIGN_CSS = "design.css"
 _SKIP_DIRS = {"node_modules", "dist", "build", ".next", ".git"}
-_CSS_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+_CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)", re.S)  # an unclosed comment runs to the end, as in CSS
 _CSS_VAR = re.compile(r"(--[\w-]+)\s*:")
 
 
@@ -61,10 +61,11 @@ def _class_vocabulary(css: str) -> tuple[list[str], dict[str, list[str]]]:
     ``.hotel-btn.outline`` makes ``outline`` a modifier of ``hotel-btn``; a
     class that never appears first in a compound selector is only a modifier.
     """
-    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    css = _CSS_COMMENT.sub("", css)
     firsts: dict[str, None] = {}
     modifiers: dict[str, dict[str, None]] = {}
-    for selector in re.findall(r"([^{}]+)\{", css):
+    # Split, not a search for "text up to {": that one starts again at every character after the last brace.
+    for selector in (part.rsplit("}", 1)[-1] for part in css.split("{")[:-1]):
         if selector.strip().startswith("@"):
             continue
         for compound in re.findall(r"((?:\.-?[A-Za-z_][\w-]*)+)", selector):

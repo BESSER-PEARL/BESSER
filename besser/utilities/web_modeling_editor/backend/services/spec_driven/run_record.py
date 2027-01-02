@@ -167,6 +167,18 @@ NO_CHANGE_MESSAGE = "The run changed no file: the app is as it was when the run 
 GUI_LEFT_OUT_MESSAGE = ("The GUI diagram was left out of this run: its screens are bound to another class diagram "
                         "than the one the run builds from. Set the GUI diagram's class diagram to include it.")
 GUI_LEFT_OUT_WARNING = "The GUI was left out: its screens are bound to another class diagram than the run's."
+# The project's diagrams of a type no run reads, on the run card, in the record and in the preview.
+_NOT_READ = "Diagrams this run does not read: "
+
+
+def not_read_message(types: list) -> str:
+    """What the user is told of the diagram ``types`` (names) no run reads."""
+    return (f"{_NOT_READ}{', '.join(types)}. The app is built from the project's other diagrams and your "
+            "request, so describe in the request what it should take from them.")
+
+
+def is_not_read_warning(warning: str) -> bool:
+    return warning.startswith(_NOT_READ)
 
 
 def as_gap(gap) -> tuple[str, str, bool]:
@@ -213,6 +225,8 @@ _WARNINGS = (
     ("I changed the app, but could not confirm the reported failure",
      "The reported failure could not be confirmed as fixed."),
     ("The model provider failed after generating files", _STOP_MESSAGES[PROVIDER_ERROR]),
+    ("The model provider rejected the API key after generating files",
+     "The model provider rejected the API key during the run, so the output may be incomplete."),
     ("The run hit an internal error after generating files", _STOP_MESSAGES[INTERNAL_ERROR]),
     ("The customization loop was cut short by a provider error", _STOP_MESSAGES[PROVIDER_ERROR]),
     ("The customization loop reached its step limit", _STOP_MESSAGES[TURN_LIMIT]),
@@ -220,6 +234,9 @@ _WARNINGS = (
     ("The customization loop handed off to validation", _STOP_MESSAGES[HANDED_OFF]),
     ("The run was cancelled before", _STOP_MESSAGES[CANCELLED]),
     ("The GUI diagram was left out of this run", GUI_LEFT_OUT_WARNING),
+    ("The second model's API key was refused",
+     "The second model's API key was refused: the first model did the simple steps too."),
+    ("The second model", "The second model did not do every simple step: the first model did the others."),
     ("The plan's generator", "The generator the request named is not a BESSER generator: the run selected its own."),
     ("The plan's primary model", "The primary model the request named was not used: the run picked its own."),
 )
@@ -259,6 +276,8 @@ def payer(provider: str, cost_usd: float) -> str:
 def _fixed_warning(message: str) -> Optional[str]:
     if _ASSEMBLY_WARNING in message:
         return "A diagram of the project could not be converted, so the result is not verified complete."
+    if is_not_read_warning(message):
+        return message  # names diagram types only
     return next((sentence for start, sentence in _WARNINGS if message.startswith(start)), None)
 
 
@@ -447,15 +466,21 @@ def _guard(orchestrator: Any, method: str, fallback: str | None) -> int | None:
 
 
 def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: list, request_chars: int,
-                request: Optional[str] = None, diagrams=(), usage: Any = None) -> dict:
+                request: Optional[str] = None, diagrams=(), usage: Any = None, second: Any = None) -> dict:
     """The recipe's ``run`` section, from this run's own orchestrator: never from a recipe on disk,
     which is the base run's when this one failed before writing its own.
 
     ``models`` are the ids that ran; only their public labels are kept. ``request`` is kept as its hash.
     ``diagrams`` are the run's ``AssembledDiagram`` reads. ``usage`` is the run's usage tracker.
+    ``second`` is the run's ``SecondModel``, if it has one.
     """
-    labels = list(dict.fromkeys(label for label in (agent_trace.normalize_model_id(provider, m) for m in models)
-                                if label))
+    ran = [(provider, m) for m in models]
+    payers = [payer(provider, facts.estimated_cost_usd)]
+    if second is not None:
+        ran += [(second.provider, m) for m in second.client.usage.served_models]
+        other = usage.other_payer_cost_usd  # what the second model cost, when someone else pays for it
+        payers = [payer(provider, facts.estimated_cost_usd - other), payer(second.provider, other)]
+    labels = list(dict.fromkeys(label for label in (agent_trace.normalize_model_id(*model) for model in ran) if label))
     target = getattr(orchestrator, "target", None)
     if getattr(orchestrator, "target_generator_bound", False):
         decided_by = "approved plan"
@@ -483,7 +508,7 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
         "input_diagrams": _input_diagrams(diagrams),
         "app_name": _app_name(orchestrator),
         "key_tier": key_tier(provider),
-        "payer": payer(provider, facts.estimated_cost_usd),
+        "payer": " and ".join(sorted({who for who in payers if who != "none"}, reverse=True)) or "none",
         "models": labels,
         "limits": {
             "time_seconds": getattr(orchestrator, "max_runtime_seconds", None),

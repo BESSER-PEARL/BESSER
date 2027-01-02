@@ -127,6 +127,7 @@ def test_a_file_the_focused_digest_left_out_gets_one_more_round(orch, monkeypatc
     orch2_digests = _judge(monkeypatch, orch, _first_round(), [names_other], [real])
     orch._requirement_judgments.clear()
     orch._requirement_evidence_retries.clear()
+    orch._requirement_rejudge_answers.clear()
     orch._collect_requirement_issues()
     assert len(orch2_digests) == 3
     assert next(v for v in orch._requirement_verdicts if v["id"] == 8)["status"] == "implemented"

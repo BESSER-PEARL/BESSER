@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
+import subprocess
+import sys
 import typing
 
 import pytest
@@ -104,7 +107,7 @@ def test_import_response_round_trips_analysis_and_diagram():
     body = {
         "run_id": "r", "has_model": False, "owner": "o", "repo": "x", "branch": "main",
         "analysis": {"stack": ["FastAPI"], "model_source": None, "source_files": [], "entities": [],
-                     "ai": False, "skipped_relationships": []},
+                     "ai": False, "skipped_relationships": [], "left_out": ["routes were left out: /rooms"]},
         "proposed_diagram": {"title": "x model", "model": {"type": "ClassDiagram", "elements": {}},
                              "diagramType": "ClassDiagram"},
     }
@@ -118,7 +121,9 @@ def test_import_response_round_trips_analysis_and_diagram():
 def test_deployment_urls_keep_only_the_links_that_were_set():
     urls = GitHubService("token").get_deployment_urls("octocat", "shop")
     response = dict(success=True, repo_url="u", repo_name="shop", owner="octocat",
-                    files_uploaded=1, message="m", is_first_deploy=True, deployment_type="chatbot")
+                    files_uploaded=1, message="m", is_first_deploy=True, deployment_type="chatbot",
+                    status="pushed", branch="main", conflict_branch=None, commit_sha="c", own_commit_sha="c",
+                    warnings=[], missing_elements=[])
 
     first = DeployToGitHubResponse(**response, deployment_urls=urls).model_dump()
     redeploy = DeployToGitHubResponse(
@@ -190,3 +195,17 @@ def test_a_renamed_element_is_sent_as_from_and_to():
     sent = ModelChangeResponse.model_validate(change.to_dict()).model_dump(mode="json", by_alias=True)
 
     assert sent == change.to_dict() and sent["renamed"] == [{"from": "author", "to": "Author"}]
+
+
+@pytest.mark.parametrize("loaded_first", ["List[Union[str, int]]", "List[Union[int, str]]"])
+def test_the_schema_of_an_option_default_does_not_depend_on_what_was_imported_before(loaded_first):
+    """The editor commits the schema, so its order has to be the same whatever another module annotated first."""
+    script = (
+        f"from typing import List, Union\nfirst = {loaded_first}\n"
+        "import json\n"
+        "from besser.utilities.web_modeling_editor.backend.models.responses import GeneratorOptionInfo\n"
+        "print(json.dumps(GeneratorOptionInfo.model_json_schema()['properties']['default']['anyOf']))"
+    )
+    run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+    of_a_list = next(kind for kind in json.loads(run.stdout.splitlines()[-1]) if kind["type"] == "array")
+    assert of_a_list["items"]["anyOf"] == [{"type": "string"}, {"type": "integer"}]

@@ -54,6 +54,7 @@ def test_the_section_names_the_client_and_its_functions(tmp_path):
     assert "verbatim" not in section
     assert "apiRequest(method, path" in section
     assert "- customerApi (Customer, body CustomerCreate): CRUD(customer_id) at /customer/" in section
+    assert "page({skip, limit, sort, ...filters}) GET Ppaginated/, with limit from 1 to 1000" in section
     assert "; relations.orders: list(customer_id) GET /customer/{customer_id}/orders/" in section
     assert "; methods: close(order_id) POST /order/{order_id}/methods/close/" in section
     # Every served route is in the client: no heading over an empty route list.

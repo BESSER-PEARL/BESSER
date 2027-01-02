@@ -252,3 +252,61 @@ def test_a_recollection_reports_the_same_thing(tmp_path):
         '    return {"success": True}\n'
     ))
     assert _action_issues(workspace) == _action_issues(workspace)
+
+
+# --------------------------------------------------------------- actions with parameters
+
+
+def account_model(broken: bool = False):
+    """An Account whose methods take parameters of each kind, or refuse the state a new one is in."""
+    from besser.BUML.metamodel.structural import (
+        AnyType, Class, DateType, DomainModel, Enumeration, EnumerationLiteral, FloatType, Method, Parameter, Property,
+    )
+
+    kind = Enumeration("Kind", literals={EnumerationLiteral("CASH"), EnumerationLiteral("CARD")})
+    account = Class("Account", attributes={Property("balance", FloatType), Property("extra", AnyType)})
+
+    def method(name, code, *parameters):
+        return Method(name, code=code, parameters=[
+            Parameter(param, type_, default_value=default) for param, type_, default in parameters])
+
+    account.methods = {
+        method("deposit", "def deposit(self, amount):\n    if amount <= 0:\n"
+                          "        raise ValueError('amount must be positive')\n"
+                          f"    self.balance = self.balance + {'missing' if broken else 'amount'}\n",
+               ("amount", FloatType, None)),
+        method("close", "def close(self):\n    raise ValueError('balance must be zero')\n"),
+        method("transfer", "def transfer(self, to, kind, day, fee):\n    to.balance = to.balance + fee\n"
+                           "    self.balance = self.balance - len(kind.name) - len(day)\n",
+               ("to", account, None), ("kind", kind, None), ("day", DateType, None), ("fee", FloatType, 1.0)),
+        # The type names no value, so the probe sends none and the crash is the probe's own.
+        method("tag", "def tag(self, value):\n    self.balance = value + 1\n", ("value", AnyType, None)),
+    }
+    return DomainModel("Bank", types={account, kind})
+
+
+def _bank(tmp_path: Path, **kwargs) -> dict:
+    from besser.generators.backend import BackendGenerator
+    from besser.spec_driven_agent.validation.constructibility import collect_constructibility_report
+
+    model = account_model(**kwargs)
+    BackendGenerator(model, output_dir=str(tmp_path)).generate()
+    return collect_constructibility_report(str(tmp_path), model)
+
+
+def test_an_action_is_called_with_the_parameters_the_model_requires(tmp_path):
+    """The probe always posted ``{}``: ``deposit(amount)`` compared None with 0, answered 500 and was a
+    blocker on untouched generator output, and so was ``close()``, whose refusal answered 500 too."""
+    report = _bank(tmp_path)
+    assert report["issues"] == []
+    calls = {call["action"]: (call["status"], call["verdict"]) for call in report["backends"][0]["action_calls"]}
+    assert calls == {"deposit": (200, "effective"), "transfer": (200, "effective"),
+                     "close": (400, "refused"), "tag": (500, "unknown")}
+
+
+def test_an_action_that_crashes_on_valid_parameters_is_reported_with_them(tmp_path):
+    [issue] = _bank(tmp_path, broken=True)["issues"]
+    assert issue.startswith(f"{ACTION_PREFIX} .: POST /account/{{account_id}}/methods/deposit/"), issue
+    assert "failure calling deposit on a Account" in issue and '; sent {"amount": 1.0})' in issue
+    assert "Fix site: execute_account_deposit" in issue
+    assert _classify_issue(issue).severity == "blocker"

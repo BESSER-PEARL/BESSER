@@ -10,6 +10,40 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
+class Compiler:
+    """A compiler Phase 3 runs once per project. Its errors are ``<tool> [<project>]: ...``."""
+
+    tool: str
+    language: str  # named by ``uncompiled_sources`` when it did not run
+    rerun: str  # the command that repeats the check in the project's folder
+    found: str = "The code does not compile."  # its errors, said for the user
+    # What marks an error it reports before it checks types; while it reports only such errors,
+    # the others of the project are not shown (``partly_reported``).
+    syntax: str = ""
+
+    @property
+    def prefix(self) -> str:
+        return f"{self.tool} ["
+
+    @property
+    def family(self) -> str:
+        """Its check family (``FINDING_FAMILIES``); tsc's is shared with the frontend build it hides."""
+        return "toolchain" if self.tool == "tsc" else self.tool
+
+
+# Every place that knows a compiler reads this table.
+COMPILERS = (
+    Compiler("tsc", "TypeScript", "npx tsc --noEmit", "The user interface does not compile.",
+             syntax=r"\berror TS1\d{3}:"),
+    Compiler("cargo", "Rust", "cargo check"),
+    Compiler("kotlinc", "Kotlin", 'kotlinc -nowarn -d /tmp/out $(find . -name "*.kt")'),
+    Compiler("javac", "Java", 'javac -proc:none -nowarn -d /tmp/out $(find . -name "*.java")'),
+    Compiler("go", "Go", "go vet ./..."),
+)
+COMPILER_PREFIXES = tuple(compiler.prefix for compiler in COMPILERS)
+
+
+@dataclass(frozen=True)
 class ValidationIssue:
     """A single Phase 3 validator finding, tagged by severity.
 
@@ -81,6 +115,10 @@ OPEN_SINCE_PREVIOUS = "open since the previous version: "
 # A modify run's replay of a workflow that passed on the previous version and fails now, where
 # this run's request did not remove what it tests (``modify_run.py``): a blocker, repaired in Phase 3.
 SEED_REGRESSION = "regression: "
+RECORDS_DO_NOT_FIT = "the app does not work with the records that its previous version saved"
+# What only the user can solve: a decision the edited app asks before it starts on them (a rename, another type),
+# or an app of an earlier BESSER, which does not change its database. A warning.
+RECORDS_NEED_THE_USER = "saved records: "
 
 # A built file the app's code opens that the delivery does not hold
 # (``state/built_results.py``). A warning the report lists as open, never a blocker.
@@ -165,8 +203,8 @@ JUDGE_DID_NOT_RUN = (
 # findings are excused per entity from the probe's records: see Phase 3's
 # ``_newly_reachable``). A finding
 # whose family could not run on the tree before an edit is newly visible, not
-# newly broken (``could_not_run``). A family in ``toolchain`` / ``build`` is
-# per project (``[P]`` in the message), in ``file`` per file; a finding of no
+# newly broken (``could_not_run``). A compiler's family and ``build`` are
+# per project (``[P]`` in the message), ``file`` is per file; a finding of no
 # family is always counted. One row per message prefix (lower case).
 FINDING_FAMILIES = (
     ("application startup:", ("runtime",)),
@@ -179,8 +217,7 @@ FINDING_FAMILIES = (
     ("regression:", ("runtime",)),
     ("requirement", ("judge",)),
     ("task ", ("judge",)),
-    ("tsc [", ("toolchain",)),
-    ("go [", ("toolchain",)),
+    *((compiler.prefix, (compiler.family,)) for compiler in COMPILERS),
     ("frontend build [", ("toolchain", "build")),
     ("ruff:", ("file",)),
     ("python contract:", ("file",)),
@@ -197,7 +234,8 @@ HIDDEN_BY = (
     ("verification setup: tsc [", "toolchain"),
     ("verification setup: frontend build [", "toolchain"),
     ("validation unverified: tsc [", "toolchain"),
-    ("validation unverified: go [", "toolchain"),
+    *((f"validation unverified: the {compiler.language.lower()} compiler", compiler.family)
+      for compiler in COMPILERS),
     ("validation unverified: frontend build [", "toolchain"),
     ("tsc [", "build"),
     ("syntax error in ", "file"),
@@ -214,13 +252,14 @@ _SCREENS_STOPPED = _re.compile(r"^screen warning: \[[^\]]*\] not checked: .* sto
 # A screen check with no backend behind the screens: a crash still shows, where their data comes from does not.
 _SCREENS_WITHOUT_BACKEND = _re.compile(r"^screen warning: \[[^\]]*\] not checked: the backend did not start ")
 _PROJECT_RE = _re.compile(r"\[([^\]]+)\]")
+_PROJECT_FAMILIES = frozenset(compiler.family for compiler in COMPILERS) | {"build"}
 # The first path a finding names with a line: ``x.py:3``, ``x.py line 3``, ``x.tsx(3,5)``.
 _FILE_RE = _re.compile(r"([\w./\-]+\.\w+)(?::\d| line \d|\(\d)")
 
 
 def _family_key(family: str, message: str) -> tuple[str, str] | None:
     """``(family, parameter)``; None when a per-project or per-file family names none."""
-    if family in ("toolchain", "build"):
+    if family in _PROJECT_FAMILIES:
         match = _PROJECT_RE.search(message)
         return (family, match.group(1)) if match else None
     if family == "file":
@@ -244,8 +283,15 @@ def hidden_families(issues: list) -> set[tuple[str, str]]:
         message = str(getattr(issue, "message", issue)).removeprefix(OPEN_SINCE_PREVIOUS)
         lower = message.lower()
         for prefix, family in HIDDEN_BY:
-            key = _family_key(family, message) if lower.startswith(prefix) else None
-            if key:
+            if not lower.startswith(prefix):
+                continue
+            uncompiled = _UNCOMPILED_RE.match(message)
+            if uncompiled and DEPENDENCIES_UNSEEN in message:
+                continue
+            key = _family_key(family, message)
+            if uncompiled:  # it names the projects it covers, or none: every project
+                hidden.update((family, project) for project in (uncompiled["projects"] or "").split(", "))
+            elif key:
                 hidden.add(key)
         if _AUTHORIZATION_NOT_RUN.match(message):
             hidden.add(("authorization", ""))
@@ -256,6 +302,30 @@ def hidden_families(issues: list) -> set[tuple[str, str]]:
     return hidden
 
 
+def partly_reported(issues: list) -> set[tuple[str, str]]:
+    """The compiler families whose report of a project is not all it would say about the tree
+    ``issues`` (every severity) describe: cut at the collector's cap, or only errors the compiler
+    reports before it checks anything else. An error of that project that shows on a later tree
+    was there already.
+
+    For the tree before an edit only. On the tree after it, an earlier error that is no longer
+    reported is repaired: compilers report in a stable order."""
+    partial = set()
+    for compiler in COMPILERS:
+        errors: dict[str, list[str]] = {}
+        for issue in issues:
+            message = str(getattr(issue, "message", issue)).removeprefix(OPEN_SINCE_PREVIOUS)
+            project = _PROJECT_RE.match(message, len(compiler.tool) + 1) if message.startswith(compiler.prefix) else None
+            if project and _TRUNCATION_NOTE_RE.match(message):
+                partial.add((compiler.family, project.group(1)))
+            elif project:
+                errors.setdefault(project.group(1), []).append(message)
+        if compiler.syntax:
+            partial.update((compiler.family, project) for project, messages in errors.items()
+                           if all(_re.search(compiler.syntax, message) for message in messages))
+    return partial
+
+
 def judge_ran(issues: list) -> bool:
     """Whether the requirement judge ran on the tree ``issues`` (warnings included) describe."""
     return not any(str(getattr(i, "message", i)).startswith(JUDGE_DID_NOT_RUN) for i in issues)
@@ -264,7 +334,7 @@ def judge_ran(issues: list) -> bool:
 def could_not_run(message: str, hidden: set[tuple[str, str]]) -> bool:
     """Whether a check family of ``message`` is in ``hidden``; files match by path suffix."""
     for family, param in finding_families(message):
-        if (family, param) in hidden:
+        if (family, param) in hidden or (family in _PROJECT_FAMILIES and (family, "") in hidden):
             return True
         if family == "file" and any(kind == "file" and (other.endswith("/" + param) or param.endswith("/" + other))
                                     for kind, other in hidden):
@@ -326,15 +396,23 @@ def required_check_unverified(check: str, reason: str) -> str:
 
 
 # Compiled sources no check compiled (``toolchain.py``: a language the server has no compiler
-# for, or Java ``javac`` could not compile): not confirmed, one ``build`` gap the server sets
-# (``verification_gaps``), and no reason to keep the checkpoint (``keeps_checkpoint``): a resume
-# cannot install a compiler or a project's dependencies.
-_UNCOMPILED_RE = _re.compile(r"^validation unverified: the (?P<language>.+?) compiler did not run completely \(")
+# for, or a compiler that could not finish or see the dependencies): not confirmed, one ``build``
+# gap the server sets (``verification_gaps``), and no reason to keep the checkpoint
+# (``keeps_checkpoint``): a resume cannot install a compiler or a project's dependencies.
+_UNCOMPILED_RE = _re.compile(r"^validation unverified: the (?P<language>.+?) compiler"
+                             r"(?: \[(?P<projects>[^\]]+)\])? did not run completely \(")
 
 
-def uncompiled_sources(language: str, reason: str) -> str:
-    """The note for ``language`` sources no check compiled; ``reason`` says why and how many."""
-    return required_check_unverified(f"the {language} compiler", reason)
+# Such a note's reason when the sources were parsed and only packages this host lacks stopped the
+# compile: a syntax error found later is new, one found before is fixed, so it hides nothing.
+DEPENDENCIES_UNSEEN = "cannot see its dependencies"
+
+
+def uncompiled_sources(language: str, reason: str, *projects: str) -> str:
+    """The note for ``language`` sources no check compiled; ``reason`` says why and how many.
+    ``projects`` are the ones it covers, named as in the compiler's findings; none means all."""
+    where = f" [{', '.join(projects)}]" if projects else ""
+    return required_check_unverified(f"the {language} compiler{where}", reason)
 
 
 def uncompiled_language(issue) -> str | None:
@@ -457,13 +535,17 @@ def keeps_checkpoint(issue) -> bool:
 _RUFF_BLOCKER_CODES = frozenset({"F811", "F821", "F822", "F823"})
 _RUFF_LINE_RE = _re.compile(r"\b([EWFCNI]\d{2,4})\b")
 # ``ruff: (+N more issues truncated)``, ``tsc [<project>]: (+N more errors truncated)``,
-# and the same for cargo / kotlinc / javac / go (see toolchain.py).
-_TRUNCATION_NOTE_RE = _re.compile(r"^(?:ruff|(?:tsc|cargo|kotlinc|javac|go) \[[^\]]*\]): \(\+\d+ more ")
+# and the same for every other compiler.
+_TRUNCATION_NOTE_RE = _re.compile(
+    rf"^(?:ruff|(?:{'|'.join(compiler.tool for compiler in COMPILERS)}) \[[^\]]*\]): \(\+\d+ more ")
 
 # Plain warnings: advisory checks and notes. The last rows of ``_classify_issue``.
+# The app's code holds another number of records at a link than the class diagram draws.
+DIAGRAM_LINK = "diagram link:"
 _WARNING_PREFIXES = (
-    "acceptance:", "authorization coverage:", "authorization:", "data contract (advisory):",
+    "acceptance:", "authorization coverage:", "authorization:", "data contract (advisory):", DIAGRAM_LINK,
     "endpoint coherence:", "entity coverage:", "frontend dependency:", NOT_DELIVERED.strip(), "open account writes:",
+    RECORDS_NEED_THE_USER.strip(),
     "possibly missing module:", "reported-failure:", "requirement not provable:",
     "requirement out of scope:", "screen warning:", "screens:", "tsc-advisory [", "validation:",
     # planning/requirements_ledger.py: a verdict a message retired, or the previous run left open.
@@ -481,11 +563,12 @@ KNOWN_FINDING_PREFIXES = NOT_CONFIRMED_PREFIXES + (
     "verification setup:", "syntax error in", "dependency conflict in", "frontend contract:",
     "api url:", "form create target:", "form route:", "form json textarea:", "form field type:",
     "screen:", "screen api route:", "screen crash:", "agent left out:", "api call:", "data contract:", "model conformance:",
+    "sign-in:", "sign-in notice:",
     "missing module:", "mapper config:", "application startup:", "python contract:",
     "api scenario:", "regression:", "runtime gate:", "requirement:", "requirement partial:",
     REQUIREMENT_UNSUPPORTED, "action contract:", "task incomplete:", "model contract:", "create contract:", "action call:",
-    "read contract:", "rule:", "ruff:", "tsc [", "frontend build [", "cargo [", "kotlinc [", "javac [", "go [", "tsc ",
-) + _WARNING_PREFIXES
+    "read contract:", "rule:", "ruff:", "frontend build [", "tsc ",
+) + COMPILER_PREFIXES + _WARNING_PREFIXES
 _KNOWN_FINDING_MARKERS = ("but it doesn't exist",)
 
 
@@ -584,6 +667,12 @@ def _classify_issue(message: str) -> ValidationIssue:
     # an added one missing, a stale type or optionality.
     if lower.startswith("model conformance:"):
         return ValidationIssue("blocker", text)
+    # Only one of the app's halves asks for a sign-in (sign_in.py): its data is open, or nobody gets in.
+    if lower.startswith("sign-in:"):
+        return ValidationIssue("blocker", text)
+    # The app works; the user should know: its sign-in went with the login component, or a provider lacks its setup.
+    if lower.startswith("sign-in notice:"):
+        return ValidationIssue("warning", text)
 
     # An import naming a module the app does not ship is fatal at startup, and
     # ruff is structurally blind to it (a star import excuses every name rather
@@ -648,20 +737,14 @@ def _classify_issue(message: str) -> ValidationIssue:
             return ValidationIssue("blocker", text)
         return ValidationIssue("warning", text)
 
-    # Per-project toolchain failures (tsc / cargo / kotlinc / javac / go) are
-    # blockers: they mean the artifact does not compile on its own
-    # toolchain, which is the per-project compile-pass criterion the
-    # bench checks. The Phase 3 fix loop must drive these to zero.
+    # Per-project toolchain failures (``COMPILERS``) are blockers: they
+    # mean the artifact does not compile on its own toolchain, which is
+    # the per-project compile-pass criterion the bench checks. The Phase 3 fix loop must drive these to zero.
     # ``tsc info`` / ``cargo info`` etc. (informational lines our
     # collectors emit when the binary is missing or the project has
     # no errors) are NOT prefixed this way — only real error lines
     # land here.
-    if (text.startswith("tsc [")
-            or text.startswith("frontend build [")
-            or text.startswith("cargo [")
-            or text.startswith("kotlinc [")
-            or text.startswith("javac [")
-            or text.startswith("go [")):
+    if text.startswith(COMPILER_PREFIXES + ("frontend build [",)):
         return ValidationIssue("blocker", text)
 
     # Legacy ``tsc `` (no bracket) prefix — kept as a soft warning so

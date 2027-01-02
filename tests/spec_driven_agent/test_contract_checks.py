@@ -216,6 +216,27 @@ def test_declared_id_exempts_only_its_own_create_schema():
     assert [(f.line, f.blocker) for f in findings] == [(4, True)]
 
 
+def test_a_field_the_server_does_not_fill_is_not_flagged():
+    """A ``createdAt`` that is a number and an ``id`` beside a declared key are in the generated create schema:
+    nothing else gives them a value. Asking to remove them leaves a class no record can be made of."""
+    event = Class(name="Event")
+    event.attributes = {Property(name="createdAt", type=IntegerType), Property(name="updated_at", type=StringType)}
+    item = Class(name="Item")
+    item.attributes = {Property(name="code", type=StringType, is_id=True), Property(name="id", type=IntegerType)}
+    contract = build_data_contract(DomainModel(name="Shop", types={event, item}))
+    content = (
+        "class EventCreate(BaseModel):\n"
+        "    createdAt: int\n"
+        "    updated_at: str\n"
+        "    id: int\n"
+        "class ItemCreate(BaseModel):\n"
+        "    code: str\n"
+        "    id: int\n"
+    )
+    findings = lint_file("backend/pydantic_classes.py", content, contract)
+    assert [(f.line, f.message.split("`")[1]) for f in findings] == [(4, "id")]
+
+
 def test_create_schema_server_owned_check_reads_fields_not_text():
     contract = build_data_contract(_string_id_model())
     content = (

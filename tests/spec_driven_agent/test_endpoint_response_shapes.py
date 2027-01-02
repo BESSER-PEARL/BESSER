@@ -95,17 +95,19 @@ def test_every_predicted_key_matches_the_generated_routes(tmp_path):
         get = [] if name == "Enrolled" else [name.lower(), *create[1:]]
         assert _router_keys(source, f"get_{name.lower()}") == get, name
     # N:M lists are keyed by the other CLASS, 1:N and association-class links by the other END.
-    assert keys["Tag"] == ["tag", "item_ids"]
-    assert keys["Item"] == ["item", "tag_ids"]
-    assert keys["Owner"] == ["owner", "items_ids"]
-    assert keys["Course"] == ["course", "students_ids"]
-    assert keys["Dog"] == ["dog", "vet_ids"]
+    assert keys["Tag"] == ["tag", "tagged_items", "item_ids"]
+    assert keys["Item"] == ["item", "tags", "tag_ids"]
+    assert keys["Owner"] == ["owner", "items", "items_ids"]
+    assert keys["Course"] == ["course", "students", "students_ids"]
+    assert keys["Dog"] == ["dog", "doctors", "vet_ids"]
     assert keys["Note"] == keys["Enrolled"] == []
     # A class linked to itself lists both ends; two N:M links to one class are keyed by their ends.
-    assert keys["Person"] == ["person", "friend_of_ids", "friends_ids", "led_teams_ids", "member_teams_ids"]
-    assert keys["Team"] == ["team", "leaders_ids", "members_ids"]
-    assert keys["Node"] == ["node", "twigs_ids"]
-    assert keys["Leaf"] == ["leaf", "twigs_ids"]
+    assert keys["Person"] == [
+        "person", "friend_of", "friends", "led_teams", "member_teams",
+        "friend_of_ids", "friends_ids", "led_teams_ids", "member_teams_ids"]
+    assert keys["Team"] == ["team", "leaders", "members", "leaders_ids", "members_ids"]
+    assert keys["Node"] == ["node", "twigs", "twigs_ids"]
+    assert keys["Leaf"] == ["leaf", "twigs", "twigs_ids"]
     assert keys["Shape"] == keys["Circle"] == []
     assert "async def create_shape" not in (tmp_path / "routers" / "shape.py").read_text(encoding="utf-8")
 
@@ -116,7 +118,7 @@ def test_manifest_names_the_actual_keys_and_the_reference_to_use(tmp_path):
     plain = build_endpoint_manifest(str(tmp_path))
     shaped = build_endpoint_manifest(str(tmp_path), response_model=model)
     assert "Response shapes" not in plain
-    assert "for Author {author, works_ids}; Library {library, books_ids}" in shaped
+    assert "(x* is x and x_ids) for Author {author, works*}; Library {library, books*}" in shaped
     assert "{{N.author.id}}" in shaped and "the bare record ({{N.id}})" in shaped
     # GET by id wraps the entity whose POST is bare too.
     assert 'also one whose POST is bare (GET /book/1/ -> {"book": {...}})' in shaped

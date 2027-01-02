@@ -227,11 +227,13 @@ Feature flags
   regardless; the ``pip install --dry-run`` dependency check is gated on
   ``BESSER_LLM_ENABLE_SHELL_TOOLS`` instead. See :doc:`validation`.
 - ``BESSER_LLM_SCREEN_CHECK`` (**on**) -- After a frontend's build has passed,
-  create records through its API, open its screens in a headless browser and
-  warn about screens that throw, show nothing or get a 5xx from the backend, and
-  records no screen shows (:doc:`validation`); a blocker only when no data
-  request of any screen reaches the backend (``screen api route:``) or every
-  screen crashes (``screen crash:``). Needs a
+  create records through its API, open its screens in a headless browser, submit
+  their create forms and warn about screens that throw, show nothing or get a 5xx
+  from the backend, records no screen shows, create forms the backend refuses and
+  lists that do not show a saved record. :doc:`validation` lists which forms are
+  tried, which are reported as ``not checked:`` and which are left alone. It is a
+  blocker only when no data request of any screen reaches the backend
+  (``screen api route:``) or every screen crashes (``screen crash:``). Needs a
   Chromium-family browser and Node.js 22; without them the check reports that
   it did not run. ``0``, ``false`` or ``no`` turns it off.
 - ``BESSER_LLM_ENABLE_AUTO_FIX`` (on) -- Let Phase 3 spend LLM turns repairing
@@ -317,7 +319,9 @@ Context and token budgets
   not send prompts of that size every turn. A blank value is 200000. Models
   measured to serve a smaller window than they advertise (self-hosted
   ``qwen3``, ``qwen4``, ``devstral``, ``mistral-small``, ``mistral-7b`` tags) are
-  clamped to that window minus the reserve, below both values regardless.
+  clamped to that window minus the reserve, below both values regardless. A
+  vendor's own id of the same family (``devstral-latest``,
+  ``mistral-small-latest``, ``devstral-small-2507``, ``Qwen/...``) is not.
 - ``TIKTOKEN_CACHE_DIR`` -- Where ``tiktoken`` keeps the ``cl100k_base`` file
   the compaction threshold counts tokens with. The Docker images fetch it at
   build time into ``/opt/tiktoken-cache``. Elsewhere it is downloaded on first
@@ -331,14 +335,10 @@ Context and token budgets
   Replace stale file bodies and old check results in older messages by stubs
   that say how to get them again, so they are not sent again on every turn.
   Each batch of stubs makes the provider re-read the rest of the prompt
-  uncached, so it pays only on runs long enough to earn that back. Replaying
-  138 traced runs (December 2026) through this module, with batches from loop
-  call 20: free-tier runs sent 10% fewer tokens for 2.5% less cost, OpenAI
-  runs 14% fewer tokens for 6% less cost, and runs of 60 calls or more 16%
-  fewer tokens for 5.5% less cost. On Anthropic a rewrite costs 1.25 times
-  the input price and also drops every thinking block of the history; no
-  replayed Claude run (all under 41 calls) reached a batch, and without the
-  call gate they paid 0.6% more, so the default leaves it off there.
+  uncached, so it pays only on runs long enough to earn that back, and the
+  batches start at loop call 20. On Anthropic a rewrite costs 1.25 times the
+  input price and also drops every thinking block of the history, so the
+  default leaves it off there.
   Stale is a ``read_file`` result whose lines a later read shows again or
   whose file a later ``write_file`` or ``delete_file`` replaced; a read of a
   file edited since, once eight turns old; an applied edit's body once eight
@@ -444,6 +444,10 @@ changes: ``removals``, ``renames``, ``type_changes``,
 ``constraints``, ``derived_values``, ``gui`` and ``other_diagrams``) and, on
 ``llm_error``, the ``error_code`` above. When the answer proposed elements the run
 left out, ``left_out`` lists each as ``{"element", "reason"}``.
+``made_optional`` lists the attributes and association ends
+the answer added to a class that exists without calling them optional, which the run made
+optional because the records of the app have no value for them; the run's list of changes
+names each. ``without_value`` lists those the user wants in every record.
 
 A user who did not load an earlier run's synced model sends a diagram without what
 that sync added, while the generator output stored with the app came from the synced
@@ -523,26 +527,30 @@ Storage and lifecycle
   that is set (see :ref:`spec-driven-run-evidence`); the hourly cleanup removes
   older files. ``0`` (or a negative value) keeps no record.
 - ``BESSER_LLM_DOWNLOAD_TTL_SECONDS`` (10800, 3 hours) -- How long a finished
-  run's workspace stays: the window in which a modify run can edit it, a push
-  can send it to GitHub and its events stay replayable. The editor reads it as
+  run's workspace stays and its events stay replayable. A modify run and a push
+  to GitHub read the workspace, and after it the run's ZIP download. The editor reads it as
   ``download_ttl_seconds`` from ``GET /spec-driven/config``. Once a packaged
   run has freed its concurrency slot, what it installed and built (the folders
   the download leaves out: ``node_modules``, virtual environments, ``dist``,
   ``build``, ``target``, ``.next``, ..., but for a file the app's code
-  opens there) and its sandbox ``$HOME`` are removed,
+  opens there and the project's own source) and its sandbox ``$HOME`` are removed,
   so what stays is the source tree and the run's own files, a few MB. This
   includes a run that kept its checkpoint: its checkpoint records the removal,
   and if it is resumed (``POST /spec-driven/resume``, which the editor does not
   call for a finished run) the worker logs a warning and the agent is told to
   install them again with ``run_command`` before validating. A run
   interrupted before packaging keeps them. The run's status record is kept for
-  24 hours, as long as its workspace can be resumed.
+  24 hours, as long as its workspace can be resumed, and longer when
+  ``BESSER_LLM_ARCHIVE_TTL_SECONDS`` is.
 - ``BESSER_LLM_ARCHIVE_TTL_SECONDS`` (86400, 24 hours) -- How long the
   output stays downloadable (``archive_ttl_seconds`` in the config). The
   archive is small, so it outlives the workspace; it is never shorter than
-  ``BESSER_LLM_DOWNLOAD_TTL_SECONDS`` and never longer than 24 hours, the age at
-  which the hourly cleanup of BESSER temp folders removes run folders (a larger
-  value is lowered to it, and the config reports the value in force).
+  ``BESSER_LLM_DOWNLOAD_TTL_SECONDS``. The hourly cleanup of BESSER temp folders,
+  which removes what is older than 24 hours, keeps a finished run's folders for
+  these two settings when they are longer; a failed or interrupted run's go after
+  24 hours. Set both alike on the backend and the worker: each removes what its
+  own values allow. To keep runs for weeks, raise this one and leave the
+  workspace's: a modify run and a push both start from the ZIP.
 - ``BESSER_LLM_CANCEL_ABANDONED_RUNS`` (on) and
   ``BESSER_LLM_DISCONNECTED_GRACE_SECONDS`` (``300``) -- How long a run with no
   subscribers keeps going before it is cooperatively cancelled through the

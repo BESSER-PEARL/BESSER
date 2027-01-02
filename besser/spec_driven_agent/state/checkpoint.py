@@ -119,7 +119,7 @@ class Checkpoint:
     files_at_start: list[str] | None = None
     # The READMEs BESSER wrote (``scaffold_repair.besser_readmes``): another one is the agent's.
     own_readmes: list[str] = field(default_factory=list)
-    # The paths the model has seen (``ToolExecutor.evidence_snapshot``).
+    # The paths the model has seen, in part or whole (``ToolExecutor.evidence_snapshot``).
     write_evidence: dict = field(default_factory=dict)
     # The requirements ledger (``None``: not extracted). Phase 2 and Phase 3
     # hold the run to one list; a resume must not extract a second one.
@@ -127,11 +127,15 @@ class Checkpoint:
     # The routing answer's ``unsupported_stack`` (``None``: no routing answer);
     # it picks the prompt's stack idioms.
     routed_stack: str | None = None
+    # The part of ``estimated_cost_usd`` a second model with another payer spent.
+    other_payer_cost_usd: float = 0.0
     # The architecture the run planned (``planning/architecture.py``): an LLM call, not asked again.
     architecture: dict | None = None
     # Set once the packaged run's installed and built folders were removed
     # (``mark_dependencies_removed``): a resume must install them again.
     dependencies_removed: bool = False
+    # The generator's options the app was made with (``pipeline/generator_options.py``).
+    generator_options: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -147,6 +151,7 @@ class Checkpoint:
             "inventory": self.inventory,
             "generator_used": self.generator_used,
             "estimated_cost_usd": self.estimated_cost_usd,
+            "other_payer_cost_usd": self.other_payer_cost_usd,
             "compaction_count": self.compaction_count,
             "project_fingerprint": self.project_fingerprint,
             "saved_at": self.saved_at,
@@ -170,6 +175,7 @@ class Checkpoint:
             "routed_stack": self.routed_stack,
             "architecture": self.architecture,
             "dependencies_removed": self.dependencies_removed,
+            "generator_options": self.generator_options,
         }
 
 
@@ -463,6 +469,7 @@ def load_checkpoint(output_dir: str) -> Checkpoint | None:
             inventory=data.get("inventory", ""),
             generator_used=data.get("generator_used"),
             estimated_cost_usd=float(data.get("estimated_cost_usd", 0.0)),
+            other_payer_cost_usd=float(data.get("other_payer_cost_usd") or 0.0),
             compaction_count=int(data.get("compaction_count", 0)),
             project_fingerprint=data.get("project_fingerprint", ""),
             saved_at=float(data.get("saved_at", 0.0)),
@@ -490,6 +497,7 @@ def load_checkpoint(output_dir: str) -> Checkpoint | None:
             routed_stack=data.get("routed_stack") if isinstance(data.get("routed_stack"), str) else None,
             architecture=_planned_architecture(data.get("architecture")),
             dependencies_removed=data.get("dependencies_removed") is True,
+            generator_options=data.get("generator_options") if isinstance(data.get("generator_options"), dict) else {},
         )
     except (KeyError, ValueError, TypeError) as exc:
         logger.warning("Checkpoint at %s has unexpected shape: %s", path, exc)

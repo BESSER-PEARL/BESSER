@@ -107,6 +107,9 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     ALLOWED_OWL_EXTENSIONS,
 )
 
+# Download file name
+from besser.utilities.web_modeling_editor.backend.services.utils.content_disposition import attachment
+
 # Upload validation and async file I/O, shared with conversion_router
 from besser.utilities.web_modeling_editor.backend.services.utils.upload_validation import (
     validate_file_content,
@@ -242,7 +245,7 @@ async def export_kg_rdf(fmt: str, input_data: KGDiagramInput = Body(...)):
     return Response(
         content=serialized,
         media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{safe}{ext}"'},
+        headers={"Content-Disposition": attachment(f"{safe}{ext}")},
     )
 
 

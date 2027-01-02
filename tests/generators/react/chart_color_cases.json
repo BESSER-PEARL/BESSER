@@ -1,0 +1,9 @@
+[
+  {"count":10,"chosen":[],"theme":{"primary":"#2563eb","surface":"#ffffff"},"colors":["#2563eb","#f2a600","#9a0618","#00b894","#d85804","#390194","#05745c","#ff7b74","#5d9eef","#bb517e"]},
+  {"count":10,"chosen":[],"theme":{"primary":"#a8432a","surface":"#fffdfa"},"colors":["#a8432a","#390194","#5d9eef","#f2a600","#6a4ce2","#00b894","#0051a1","#ff7b74","#05745c","#004807"]},
+  {"count":10,"chosen":[],"theme":{"primary":"#7cb0ff","surface":"#1a2333"},"colors":["#7cb0ff","#b54804","#f7bf6f","#097f66","#7562c6","#0aac23","#ec75a1","#70d0b5","#f0885a","#338ced"]},
+  {"count":10,"chosen":["#006400","#f59e0b","#1e3a5f"],"theme":{"primary":"#2563eb","surface":"#ffffff"},"colors":["#006400","#f59e0b","#1e3a5f","#2563eb","#d26693","#5d9eef","#450eae","#b57c0f","#aa4270","#ff7b74"]},
+  {"count":4,"chosen":[null,"#aa0055",null,null],"theme":{"primary":"#7cb0ff","surface":"#1a2333"},"colors":["#7cb0ff","#aa0055","#0aac23","#0067c2"]},
+  {"count":3,"chosen":[],"theme":{"primary":"rgb(37, 99, 235)","surface":"white"},"colors":["rgb(37, 99, 235)","#f2a600","#9a0618"]},
+  {"count":2,"chosen":["#2563eb"],"theme":{"primary":"#2563eb","surface":"#ffffff"},"colors":["#2563eb","#f2a600"]}
+]

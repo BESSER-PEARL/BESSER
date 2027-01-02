@@ -7,9 +7,9 @@ experimental on 9 December 2026, between the primary's weekly-limit 429 and
 the 524 of the next model (harness audit F1). A later client reads these marks
 and starts past such a step.
 
-A route is a model on one endpoint with one bearer (the bearer is kept as a
-hash), so one user's key never decides for another's. A mark on the model
-slot ``None`` covers the whole account behind that endpoint and bearer.
+A route is a model on one endpoint with one bearer (kept only as a
+``credential_digest``), so one user's key never decides for another's. A mark on
+the model slot ``None`` covers the whole account behind that endpoint and bearer.
 
 Marks are written only after a real failure of a call, never when a step is
 skipped because of a mark, so a skip does not renew one. A spent quota is
@@ -20,9 +20,11 @@ its own.
 
 from __future__ import annotations
 
-import hashlib
+import secrets
 import threading
 import time
+
+from besser.utilities.credential_digest import credential_digest
 
 QUOTA = "quota"
 UNAVAILABLE = "unavailable"
@@ -33,12 +35,15 @@ STRIKES_TO_MARK = 2
 _now = time.monotonic
 
 _lock = threading.Lock()
+_salt = secrets.token_bytes(16)
 _marks: dict[tuple, tuple[str, float]] = {}
 _strikes: dict[tuple, list[float]] = {}
 
 
-def _key(base_url: str | None, bearer: str | None, model: str | None) -> tuple:
-    return (base_url or "", hashlib.sha256((bearer or "").encode()).hexdigest()[:16], model)
+def _keys(base_url: str | None, bearer: str | None, *models: str | None) -> list[tuple]:
+    """The key of each of ``models`` on one endpoint with one bearer, whose digest is slow on purpose."""
+    account = credential_digest(bearer or "", salt=_salt)
+    return [(base_url or "", account, model) for model in models]
 
 
 def _mark(key: tuple, state: str, seconds: float) -> None:
@@ -51,14 +56,15 @@ def _mark(key: tuple, state: str, seconds: float) -> None:
 
 def mark_spent(base_url: str | None, bearer: str | None, model: str | None, seconds: float) -> None:
     """A spent quota of ``model`` (``None``: of the whole account), for ``seconds``."""
+    [key] = _keys(base_url, bearer, model)
     with _lock:
-        _mark(_key(base_url, bearer, model), QUOTA, seconds)
+        _mark(key, QUOTA, seconds)
 
 
 def strike_unavailable(base_url: str | None, bearer: str | None, model: str, seconds: float) -> bool:
     """One failed call of ``model`` that a later call would likely repeat (a gateway timeout, an
     unknown model). The ``STRIKES_TO_MARK``-th within ``seconds`` marks it for ``seconds``; True then."""
-    key = _key(base_url, bearer, model)
+    [key] = _keys(base_url, bearer, model)
     with _lock:
         now = _now()
         recent = [at for at in _strikes.get(key, ()) if now - at < seconds] + [now]
@@ -72,9 +78,9 @@ def strike_unavailable(base_url: str | None, bearer: str | None, model: str, sec
 def known_down(base_url: str | None, bearer: str | None, model: str, *, account: bool = True) -> str | None:
     """``QUOTA`` or ``UNAVAILABLE`` while a mark on ``model`` (or, with ``account``, on its
     whole account) holds, else None."""
-    keys = [_key(base_url, bearer, model)]
-    if account:
-        keys.append(_key(base_url, bearer, None))
+    if not _marks:
+        return None
+    keys = _keys(base_url, bearer, model, *([None] if account else []))
     with _lock:
         now = _now()
         for key in keys:
@@ -90,10 +96,12 @@ def known_down(base_url: str | None, bearer: str | None, model: str, *, account:
 
 def clear(base_url: str | None, bearer: str | None, model: str, *, account: bool = True) -> None:
     """``model`` answered: its mark (and, with ``account``, its account's) no longer holds."""
+    if not _marks:  # after nearly every call: no digest for nothing
+        return
+    keys = _keys(base_url, bearer, model, *([None] if account else []))
     with _lock:
-        _marks.pop(_key(base_url, bearer, model), None)
-        if account:
-            _marks.pop(_key(base_url, bearer, None), None)
+        for key in keys:
+            _marks.pop(key, None)
 
 
 def reset() -> None:

@@ -421,7 +421,6 @@ def test_run_never_detects_a_fix_target(tmp_path, monkeypatch):
     instructions are full of fix vocabulary."""
     orch = _orch(tmp_path, _domain("Watchlist"))
     monkeypatch.setattr(orch, "_run_phase1", lambda instr: None)
-    monkeypatch.setattr(orch, "_run_phase0_5_metadata", lambda instr: None)
     monkeypatch.setattr(orch, "_apply_adaptive_budget", lambda: None)
     monkeypatch.setattr(orch, "_validate_phase1_output", lambda: [])
     monkeypatch.setattr(orch, "_run_phase2", lambda instr, extra_issues=None: None)

@@ -474,3 +474,16 @@ def test_run_blocking_runs_on_the_dedicated_pool_not_the_default():
 
     # A "smartgen"-prefixed worker proves the call landed on the dedicated pool.
     assert asyncio.run(_go()).startswith("smartgen")
+
+
+def test_run_blocking_carries_the_request_context():
+    """The request's guard on the server's AI key must hold in the run's threads too."""
+    import contextvars
+
+    marker = contextvars.ContextVar("marker", default="lost")
+
+    async def _go() -> str:
+        marker.set("kept")
+        return await current_runtime().run_blocking(marker.get)
+
+    assert asyncio.run(_go()) == "kept"

@@ -51,6 +51,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
+from besser.spec_driven_agent.state.project_files import walk_project
 from besser.spec_driven_agent.state.record_seal import (
     CHANGED_OUTSIDE,
     matches_seal,
@@ -62,7 +63,6 @@ from besser.utilities.workspace_fs import (
     is_text,
     is_plain_entry,
     open_plain,
-    walk_plain,
     write_atomic_plain,
 )
 from besser.utilities.provenance import ATTRIBUTION_FILENAME, PROVENANCE_FILENAME, get_besser_version
@@ -257,6 +257,13 @@ def _content_hash(lines: list[str]) -> str:
     return "sha256:" + hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
+def has_ranges(text: str, ranges: list[dict]) -> bool:
+    """Whether ``text`` is the file a trace record describes with ``ranges``: every line hashes as recorded."""
+    lines = text.splitlines()
+    return sum(r["end_line"] - r["start_line"] + 1 for r in ranges) == len(lines) and all(
+        _content_hash(lines[r["start_line"] - 1:r["end_line"]]) == r["content_hash"] for r in ranges)
+
+
 class AttributionState:
     """Per-line contributors for the files of one workspace."""
 
@@ -264,6 +271,8 @@ class AttributionState:
         self.contributors: list[dict] = []
         # rel path -> (line hashes, contributor index per line)
         self.files: dict[str, tuple[list[str], list[int]]] = {}
+        # Files that are, line for line, what a generator wrote: recorded whole, nothing added or removed since.
+        self.untouched: set[str] = set()
         # new path -> the path its lines were carried from, since the run's seed.
         self.moved: dict[str, str] = {}
         # What the stored file was anchored to (:func:`anchor_attribution`); never written back by ``save``.
@@ -349,6 +358,9 @@ class AttributionState:
         if isinstance(moved, dict):
             state.moved = {new: old for new, old in moved.items()
                            if isinstance(old, str) and new in state.files}
+        untouched = data.get("untouched")  # absent in a state written before 9.1.0: nothing is known untouched
+        if isinstance(untouched, list):
+            state.untouched = {rel for rel in untouched if isinstance(rel, str) and rel in state.files}
         unattributed = data.get("unattributed_sha256")
         if isinstance(unattributed, dict):
             state.unattributed_sha256 = {rel: h for rel, h in unattributed.items() if isinstance(h, str)}
@@ -374,6 +386,9 @@ class AttributionState:
             "contributors": [self.contributors[i] for i in used],
             "files": files,
         }
+        untouched = sorted(self.untouched & set(files))
+        if untouched:
+            payload["untouched"] = untouched
         moved = {new: old for new, old in self.moved.items() if new in files}
         if moved:
             payload["moved"] = moved
@@ -381,7 +396,9 @@ class AttributionState:
             payload["unattributed_sha256"] = dict(sorted(self.unattributed_sha256.items()))
         if anchor:
             payload.update(anchor, line_hash=LINE_HASH_SCHEME)
-        write_sealed(workspace, name, json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+        # ``trusted`` None: a state that came with an app from outside stays untrusted, whatever this run adds.
+        write_sealed(workspace, name, json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"),
+                     trusted=None)
 
     # -- updates -----------------------------------------------------------
 
@@ -396,6 +413,7 @@ class AttributionState:
         """Attribute every line of ``rel`` to ``contributor``."""
         index = self.contributor_index(contributor)
         self.files[rel] = ([_line_hash(line) for line in lines], [index] * len(lines))
+        (self.untouched.add if contributor.get("kind") == KIND_GENERATOR else self.untouched.discard)(rel)
 
     def reconcile_file(self, rel: str, lines: list[str], contributor: dict) -> int:
         """Keep the contributor of unchanged lines; give the rest to ``contributor``.
@@ -413,6 +431,7 @@ class AttributionState:
             return 0
         owners, kept = _carry_owners(old_hashes, old_owners, new_hashes, index)
         self.files[rel] = (new_hashes, owners)
+        self.untouched.discard(rel)
         return len(new_hashes) - kept
 
     def credit_installed(self, folders: Iterable[str], written: Iterable[str]) -> None:
@@ -424,6 +443,10 @@ class AttributionState:
             if rel.startswith(prefixes) and rel not in written:
                 self.files[rel] = (hashes, [installer if bucket(self.contributors[owner]) == KIND_AI else owner
                                             for owner in owners])
+
+    def is_untouched(self, rel: str, lines: list[str]) -> bool:
+        """Whether ``rel``, now ``lines``, is exactly what a generator wrote."""
+        return rel in self.untouched and self.files[rel][0] == line_hashes(lines)
 
     def owners_of(self, rel: str, lines: list[str]) -> list[int]:
         """The contributor index of each of ``lines``, ``rel`` as it is now; ``-1`` for a
@@ -583,7 +606,7 @@ def iter_attributable_files(
     """
     excluded_set = set(excluded or ()) | _ALWAYS_SKIPPED_DIRS
     file_globs = [p for p in excluded_set if "*" in p or "?" in p]
-    for root, dirs, names in walk_plain(workspace):
+    for root, dirs, names in walk_project(workspace, excluded_set):
         dirs[:] = sorted(
             d for d in dirs
             if d not in excluded_set
@@ -733,6 +756,7 @@ def _reconcile(
 def _move(state: AttributionState, old: str, new: str) -> None:
     """Carry ``old``'s lines and their contributors to ``new``, remembering where they came from."""
     state.files[new] = state.files.pop(old)
+    state.untouched.discard(old)
     state.moved[new] = state.moved.pop(old, old)
 
 
@@ -784,6 +808,8 @@ def harness_writes(workspace: str, name: str, excluded: Optional[Iterable[str]] 
                     continue
                 # -1: a line the model wrote that the state has not recorded yet.
                 prior = state.owners_of(rel, previous) if previous is not None else []
+                if previous is not None and not state.is_untouched(rel, previous):
+                    state.untouched.discard(rel)
                 hashes = line_hashes(after)
                 owners, _ = _carry_owners(line_hashes(previous or []), prior, hashes, index)
                 state.files[rel] = ([h for h, o in zip(hashes, owners) if o != -1],

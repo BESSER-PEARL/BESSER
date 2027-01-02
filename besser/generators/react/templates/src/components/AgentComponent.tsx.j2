@@ -7,43 +7,120 @@ interface Props {
   styles?: CSSProperties;
 }
 
+// What the chat shows of a reply; `href` is where its text leads, and `file` the name of the file it saves
+interface Reply {
+  text?: string;
+  href?: string;
+  file?: string;
+  image?: string;
+  audio?: string;
+  options?: string[];
+}
+
+const asText = (value: any): string => (typeof value === "string" ? value : JSON.stringify(value) ?? "");
+
+/** Speech comes as bare samples, one channel after the other: the first one as a WAV file, which a browser plays. */
+const speechFile = ({ audio_data_base64: data, metadata }: any): string => {
+  const { buffer } = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
+  const samples = { float32: Float32Array, float64: Float64Array, int16: Int16Array }[metadata.dtype as "int16"];
+  const channel = new samples(buffer).subarray(0, Math.max(...metadata.shape));
+  const scale = metadata.dtype === "int16" ? 1 : 32767;
+  const sound = Int16Array.from(channel, (sample) => Math.max(-32768, Math.min(32767, sample * scale)));
+  const rate = metadata.sample_rate;
+  const header = new DataView(new ArrayBuffer(44));
+  const name = (at: number, text: string) =>
+    Array.from(text).forEach((char, index) => header.setUint8(at + index, char.charCodeAt(0)));
+  const number = (at: number, value: number) => header.setUint32(at, value, true);
+  const short = (at: number, value: number) => header.setUint16(at, value, true);
+  name(0, "RIFF"); number(4, 36 + sound.byteLength); name(8, "WAVE");
+  name(12, "fmt "); number(16, 16); short(20, 1); short(22, 1); // PCM, one channel
+  number(24, rate); number(28, rate * 2); short(32, 2); short(34, 16); // 16 bits a sample
+  name(36, "data"); number(40, sound.byteLength);
+  return URL.createObjectURL(new Blob([header, sound], { type: "audio/wav" }));
+};
+
+/** What to show of a message, by the kind of reply the agent says it is. Null: it only tells how far the agent is. */
+const readReply = (action: string | undefined, message: any): Reply | null => {
+  try {
+    switch (action) {
+      case "agent_reply_reasoning_step":
+      case "agent_reply_task_list_update":
+        return null;
+      case "agent_reply_rag":
+        return { text: asText(message.answer ?? message) };
+      case "agent_reply_location": {
+        const [latitude, longitude] = [Number(message.latitude), Number(message.longitude)];
+        const query = `mlat=${latitude}&mlon=${longitude}#map=15/${latitude}/${longitude}`;
+        return { text: `${latitude}, ${longitude}`, href: `https://www.openstreetmap.org/?${query}` };
+      }
+      case "agent_reply_options": {
+        const { label, ...options } = typeof message === "string" ? JSON.parse(message) : message;
+        return { text: label && asText(label), options: Object.values(options).map(asText) };
+      }
+      case "agent_reply_image":
+        return { image: `data:image/jpeg;base64,${asText(message)}` };
+      case "agent_reply_file": {
+        const name = asText(message.name ?? "") || "file";
+        if (typeof message.base64 !== "string") return { text: message.name ? `The file ${name} cannot be opened here.` : asText(message) };
+        const type = (typeof message.type === "string" && message.type) || "application/octet-stream";
+        return { text: name, file: name, href: `data:${type};base64,${message.base64}` };
+      }
+      case "agent_reply_audio":
+        return { audio: speechFile(message) };
+    }
+  } catch (error) {
+    console.warn(`Could not read the ${action}:`, error);
+    if (action === "agent_reply_audio") return { text: "This spoken reply cannot be played here." };
+  }
+  return { text: asText(message) };
+};
+
+// Why a chat has no agent to talk to, by its agent-name. It connects to nothing, so that no other agent answers in it.
+const WITHOUT_AGENT = new Map<string, string>(Object.entries([[ chats_without_agent | tojson ]]));
+
+const agentOnThisHost = (port: number): string => `ws://${window.location.hostname}:${port}`;
+
 export const AgentComponent: React.FC<Props> = ({
   id,
   "agent-name": agentName = "",
   "agent-title": agentTitle = "BESSER Agent",
   styles,
 }) => {
-  const [messages, setMessages] = useState<Array<{ text: string; sender: "user" | "agent"; timestamp: Date }>>([]);
+  const [messages, setMessages] = useState<Array<Reply & { sender: "user" | "agent"; timestamp: Date }>>([]);
   const [inputMessage, setInputMessage] = useState("");
   const [isConnected, setIsConnected] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messageListRef = useRef<HTMLDivElement>(null);
+  const whyNoAgent = WITHOUT_AGENT.get(agentName);
 
   // GUI components store ``agent-name`` verbatim from the diagram title (e.g.
   // "Library Agent"), but BUML Agent names — and therefore the JSON map keys
-  // — are Python-safe identifiers ("Library_Agent"). We do one normalization:
-  // space→underscore. Backend emits exactly one canonical key per agent, so
-  // this lookup is deterministic.
+  // — have underscores ("Library_Agent"). We do one normalization, the backend's
+  // own: a space or a hyphen becomes an underscore. Backend emits exactly one
+  // canonical key per agent, so this lookup is deterministic.
   const agentUrl = useMemo(() => {
+    if (WITHOUT_AGENT.has(agentName)) return null;
     const raw = import.meta.env.VITE_AGENT_URLS as string | undefined;
     if (raw && agentName) {
       try {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object") {
-          const key = agentName in parsed ? agentName : agentName.replace(/\s+/g, "_");
+          const key = agentName in parsed ? agentName : agentName.replace(/[ -]/g, "_");
           if (parsed[key]) {
-            return parsed[key] as string;
+            // A number is a port of the host the page was opened on.
+            return typeof parsed[key] === "number" ? agentOnThisHost(parsed[key]) : (parsed[key] as string);
           }
         }
       } catch {
         // Fall through to the single-URL variable if the map can't be parsed.
       }
     }
-    return import.meta.env.VITE_AGENT_URL || "ws://localhost:8765";
+    return import.meta.env.VITE_AGENT_URL || agentOnThisHost(8765);
   }, [agentName]);
 
   useEffect(() => {
+    if (!agentUrl) return;
     // Auto-reconnect with linear-then-capped backoff. Needed because Render
     // free-tier services sleep after 15 min of idle and take 1–5 minutes to
     // cold-start (classical intent classifiers retrain on every boot). Without
@@ -84,28 +161,14 @@ export const AgentComponent: React.FC<Props> = ({
         console.log("Received message from agent:", event.data);
         try {
           const payload = JSON.parse(event.data);
-          // Handle BESSER agent message format
-          // Expected format: { action: 'agent_reply_str', message: '...' }
-          let messageText = '';
-
-          if (payload.action === 'agent_reply_str' && payload.message) {
-            messageText = payload.message;
-          } else if (payload.action === 'agent_reply_markdown' && payload.message) {
-            messageText = payload.message;
-          } else if (payload.action === 'agent_reply_html' && payload.message) {
-            messageText = payload.message;
-          } else if (payload.message) {
-            // Fallback to just the message field
-            messageText = payload.message;
-          } else {
-            // If no recognized format, stringify the whole payload
-            messageText = JSON.stringify(payload);
-          }
+          // Expected format: { action: 'agent_reply_str', message: '...' }; any other one is shown as it came
+          const reply = payload.message ? readReply(payload.action, payload.message) : { text: JSON.stringify(payload) };
+          if (!reply) return;
 
           setMessages((prev) => [
             ...prev,
             {
-              text: messageText,
+              ...reply,
               sender: "agent",
               timestamp: new Date(),
             },
@@ -170,15 +233,16 @@ export const AgentComponent: React.FC<Props> = ({
     };
   }, [agentName, agentUrl]);
 
-  // Scroll to bottom when new messages arrive
+  // Show the newest message: scrolls the list alone, not the page around it
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const list = messageListRef.current;
+    list?.scrollTo({ top: list.scrollHeight, behavior: "smooth" });
   }, [messages]);
 
-  const sendMessage = () => {
-    if (!inputMessage.trim() || !wsRef.current || !isConnected) {
+  const sendMessage = (text: string) => {
+    if (!text.trim() || !wsRef.current || !isConnected) {
       console.log("Cannot send message:", { 
-        hasMessage: !!inputMessage.trim(), 
+        hasMessage: !!text.trim(), 
         hasWs: !!wsRef.current, 
         isConnected,
         readyState: wsRef.current?.readyState 
@@ -190,7 +254,7 @@ export const AgentComponent: React.FC<Props> = ({
     setMessages((prev) => [
       ...prev,
       {
-        text: inputMessage,
+        text,
         sender: "user",
         timestamp: new Date(),
       },
@@ -198,43 +262,47 @@ export const AgentComponent: React.FC<Props> = ({
 
     // Send message to agent via WebSocket
     try {
-      console.log("Sending message to agent:", inputMessage, "ReadyState:", wsRef.current.readyState);
+      console.log("Sending message to agent:", text, "ReadyState:", wsRef.current.readyState);
       // BESSER framework expects this exact format
       const messagePayload = JSON.stringify({
         action: 'user_message',
-        message: inputMessage
+        message: text
       });
       wsRef.current.send(messagePayload);
       console.log("Message sent successfully:", messagePayload);
     } catch (error) {
       console.error("Failed to send message:", error);
     }
+  };
 
-    setInputMessage("");
+  const sendInput = () => {
+    sendMessage(inputMessage);
+    if (isConnected) setInputMessage("");
   };
 
   const handleKeyPress = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      sendMessage();
+      sendInput();
     }
   };
 
   const containerStyle: CSSProperties = {
     width: styles?.width || "100%",
     height: styles?.height || "500px",
-    border: "1px solid #ddd",
+    border: "1px solid var(--ds-border, var(--bsr-border, #ddd))",
     borderRadius: "8px",
     display: "flex",
     flexDirection: "column",
-    backgroundColor: "#fff",
+    backgroundColor: "var(--ds-surface, var(--bsr-surface, #fff))",
+    color: "var(--ds-text, inherit)",
     ...styles,
   };
 
   const headerStyle: CSSProperties = {
     padding: "15px",
-    borderBottom: "1px solid #ddd",
-    backgroundColor: "#f5f5f5",
+    borderBottom: "1px solid var(--ds-border, var(--bsr-border, #ddd))",
+    backgroundColor: "var(--ds-background, var(--bsr-raised, #f5f5f5))",
     borderRadius: "8px 8px 0 0",
     display: "flex",
     alignItems: "center",
@@ -246,7 +314,7 @@ export const AgentComponent: React.FC<Props> = ({
     alignItems: "center",
     gap: "8px",
     fontSize: "12px",
-    color: isConnected ? "#27ae60" : isConnecting ? "#f39c12" : "#e74c3c",
+    color: whyNoAgent ? "var(--ds-muted, var(--bsr-muted, #475569))" : isConnected ? "var(--bsr-ok, #166534)" : isConnecting ? "var(--bsr-warn, #92400e)" : "var(--bsr-danger, #b91c1c)",
   };
 
   const messagesStyle: CSSProperties = {
@@ -265,34 +333,36 @@ export const AgentComponent: React.FC<Props> = ({
     wordWrap: "break-word",
     whiteSpace: "pre-wrap", // keep the line breaks of multi-line agent replies
     alignSelf: sender === "user" ? "flex-end" : "flex-start",
-    backgroundColor: sender === "user" ? "#007bff" : "#e9ecef",
-    color: sender === "user" ? "#fff" : "#333",
+    backgroundColor: sender === "user" ? "var(--ds-primary, var(--bsr-primary, #2563eb))" : "var(--ds-background, var(--bsr-raised, #e9ecef))",
+    color: sender === "user" ? "var(--ds-on-primary, #fff)" : "var(--ds-text, var(--bsr-text, #333))",
   });
 
   const inputContainerStyle: CSSProperties = {
     padding: "15px",
-    borderTop: "1px solid #ddd",
+    borderTop: "1px solid var(--ds-border, var(--bsr-border, #ddd))",
     display: "flex",
     gap: "10px",
   };
 
   const inputStyle: CSSProperties = {
     flex: 1,
+    minWidth: 0,
     padding: "10px",
-    border: "1px solid #ddd",
+    border: "1px solid var(--ds-border, var(--bsr-border, #ddd))",
     borderRadius: "6px",
-    fontSize: "14px",
+    fontSize: "max(14px, var(--bsr-control-text, 0px))",
+    backgroundColor: "var(--ds-surface, var(--bsr-surface, #fff))",
+    color: "inherit",
   };
 
   const buttonStyle: CSSProperties = {
     padding: "10px 20px",
-    backgroundColor: "#007bff",
-    color: "#fff",
+    backgroundColor: isConnected ? "var(--ds-primary, var(--bsr-primary, #2563eb))" : "var(--ds-background, var(--bsr-raised, #e9ecef))",
+    color: isConnected ? "var(--ds-on-primary, #fff)" : "var(--ds-muted, var(--bsr-muted, #475569))",
     border: "none",
     borderRadius: "6px",
     cursor: isConnected ? "pointer" : "not-allowed",
     fontSize: "14px",
-    opacity: isConnected ? 1 : 0.6,
   };
 
   return (
@@ -306,35 +376,47 @@ export const AgentComponent: React.FC<Props> = ({
             style={{ 
               width: "32px", 
               height: "32px", 
+              flexShrink: 0,
               borderRadius: "50%",
               objectFit: "contain",
+              filter: "var(--bsr-icon-filter, none)",
             }} 
           />
-          <h3 style={{ margin: 0, fontSize: "18px" }}>{agentTitle}</h3>
+          <h3 style={{ margin: 0, fontSize: "18px", overflowWrap: "anywhere" }}>{agentTitle}</h3>
         </div>
         <div style={statusStyle}>
           <span>{isConnected ? "●" : "○"}</span>
-          <span>{isConnected ? "Connected" : isConnecting ? "Connecting..." : "Disconnected"}</span>
+          <span>{whyNoAgent ? "No chat here" : isConnected ? "Connected" : isConnecting ? "Connecting..." : "Disconnected"}</span>
         </div>
       </div>
 
       {/* Messages */}
-      <div style={messagesStyle}>
+      <div ref={messageListRef} style={messagesStyle}>
         {messages.length === 0 && (
-          <div style={{ textAlign: "center", color: "#999", padding: "20px" }}>
-            {isConnected
+          <div style={{ textAlign: "center", color: "var(--ds-muted, var(--bsr-muted, color-mix(in srgb, currentColor 70%, transparent)))", padding: "20px" }}>
+            {whyNoAgent ?? (isConnected
               ? "Start a conversation with the agent..."
               : isConnecting
               ? "Connecting to agent..."
-              : "Not connected. Please check the agent service."}
+              : "Not connected. Please check the agent service.")}
           </div>
         )}
         {messages.map((msg, index) => (
           <div key={index} style={messageStyle(msg.sender)}>
-            {msg.text}
+            {msg.href ? (
+              <a href={msg.href} download={msg.file} target="_blank" rel="noreferrer" style={{ color: "inherit", textDecoration: "underline" }}>{msg.text}</a>
+            ) : msg.text}
+            {msg.image && <img src={msg.image} alt="Sent by the agent" style={{ maxWidth: "100%" }} />}
+            {msg.audio && <audio controls src={msg.audio} style={{ maxWidth: "100%" }} />}
+            {msg.options && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: msg.text ? "8px" : 0 }}>
+                {msg.options.map((option, at) => (
+                  <button key={at} type="button" onClick={() => sendMessage(option)} disabled={!isConnected} style={buttonStyle}>{option}</button>
+                ))}
+              </div>
+            )}
           </div>
         ))}
-        <div ref={messagesEndRef} />
       </div>
 
       {/* Input */}
@@ -348,7 +430,7 @@ export const AgentComponent: React.FC<Props> = ({
           disabled={!isConnected}
           style={inputStyle}
         />
-        <button onClick={sendMessage} disabled={!isConnected} style={buttonStyle}>
+        <button type="button" onClick={sendInput} disabled={!isConnected} style={buttonStyle}>
           Send
         </button>
       </div>

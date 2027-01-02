@@ -89,6 +89,9 @@ Building and consuming a KG
   :func:`besser.BUML.notations.kg_rdf.importer.owl_file_to_knowledge_graph`.
 * Export one with
   :func:`besser.BUML.notations.kg_rdf.exporter.serialize_knowledge_graph` (Turtle or
-  RDF/XML, with OWL restrictions, SHACL shapes, or both).
+  RDF/XML, with OWL restrictions, SHACL shapes, or both). It also writes the kind
+  and label of a node drawn by hand, which no edge gives.
+  :func:`besser.BUML.notations.kg_rdf.losses.lost_in_rdf` compares a graph with the
+  one read back from its file and names what the file does not hold.
 * Transform one into a :doc:`structural model <structural>` with OCL
   constraints — see :doc:`../model_building/kg_to_buml`.

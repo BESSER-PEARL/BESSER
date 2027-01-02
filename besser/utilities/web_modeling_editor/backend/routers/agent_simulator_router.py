@@ -72,6 +72,7 @@ from besser.utilities.web_modeling_editor.backend.models import (
 )
 from besser.utilities.web_modeling_editor.backend.routers.auth import require_github_session
 from besser.utilities.web_modeling_editor.backend.routers.error_handler import handle_endpoint_errors
+from besser.utilities.web_modeling_editor.backend.services.agent_simulation import AgentSimulatorState
 from besser.utilities.web_modeling_editor.backend.services.converters import process_agent_diagram
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.agent_diagram_processor import (
     STATE_ACTION_ROW_KEYS,
@@ -94,6 +95,7 @@ _CUSTOM_CODE_RESTRICTED_MESSAGE = (
     "Agent simulation is not available for agents with custom Python code state bodies."
 )
 _SIMULATOR_UNAVAILABLE_MESSAGE = "Agent simulator service is unavailable. Please try again later."
+_CLIENT_LEFT_MESSAGE = "The client left before the simulation had started."
 
 # Test seams: an httpx transport for simulator HTTP calls (None = real network)
 # and the coroutine used to open the simulator WebSocket.
@@ -301,6 +303,16 @@ def _credentials_to_env(credentials: Optional[Dict[str, str]]) -> Dict[str, str]
     return {env: credentials[key] for key, env in mapping.items() if credentials and credentials.get(key)}
 
 
+async def _until_client_leaves(request: Request) -> None:
+    """Return when the caller's connection is gone.
+
+    ``request.is_disconnected()`` cannot tell: it never sees the disconnect
+    through the app's ``BaseHTTPMiddleware`` layers.
+    """
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
 async def _delete_simulator_session(settings: BackendSettings, session_id: str) -> None:
     """Best-effort DELETE of a simulator session; failures are logged, not raised."""
     try:
@@ -391,13 +403,19 @@ async def start_simulation_session(
     if settings.agent_simulator_restrict_custom_code and _model_has_custom_code_action(input_data.model):
         raise HTTPException(status_code=403, detail=_CUSTOM_CODE_RESTRICTED_MESSAGE)
 
-    session_id = simulator.sessions.reserve(actor)
+    session_id, abandoned_id = await simulator.sessions.reserve_or_replace(actor)
+    client_left = asyncio.create_task(_until_client_leaves(request))
     try:
+        if abandoned_id:
+            logger.info("Session %s has no chat; %s replaces it", abandoned_id, session_id)
+            await _delete_simulator_session(settings, abandoned_id)
         agent_code, config_yaml, event_list, support_files, workspace_paths = await _generate_agent_code_and_config(
             {"title": input_data.title, "model": input_data.model},
             input_data.config or {},
             input_data.configYaml,
         )
+        if client_left.done():
+            raise HTTPException(status_code=499, detail=_CLIENT_LEFT_MESSAGE)
         payload = {
             "session_id": session_id,
             "agent_code": agent_code,
@@ -422,10 +440,18 @@ async def start_simulation_session(
         if resp.status_code != 200:
             logger.error("Simulator rejected session creation (HTTP %s): %s", resp.status_code, resp.text[:500])
             raise HTTPException(status_code=502, detail="Agent simulator service rejected session creation.")
+        if client_left.done():
+            # Nobody will learn the session id, so nobody could use or stop the session.
+            logger.info("The client left while session %s was starting; ending it", session_id)
+            await _delete_simulator_session(settings, session_id)
+            raise HTTPException(status_code=499, detail=_CLIENT_LEFT_MESSAGE)
     except BaseException:
         simulator.sessions.release(session_id)
         raise
+    finally:
+        client_left.cancel()
 
+    simulator.sessions.mark_answered(session_id)
     return SimulationSessionResponse(sessionId=session_id, eventList=event_list)
 
 
@@ -563,10 +589,19 @@ async def simulator_session_ws(
     except HTTPException as exc:
         await _close_with_error(websocket, WS_CLOSE_RATE_LIMITED, str(exc.detail))
         return
-    if not simulator.sessions.is_owner(session_id, actor):
+    if not simulator.sessions.open_chat(session_id, actor):
         await _close_with_error(websocket, WS_CLOSE_NOT_FOUND, "Simulation session not found.")
         return
+    try:
+        await _relay_chat(websocket, session_id, settings, simulator)
+    finally:
+        simulator.sessions.close_chat(session_id)
 
+
+async def _relay_chat(
+    websocket: WebSocket, session_id: str, settings: BackendSettings, simulator: AgentSimulatorState,
+) -> None:
+    """Relay an accepted chat to the simulator; the session ends with the chat."""
     await websocket.send_text(json.dumps({"type": "auth_ok"}))
 
     ws_base = settings.agent_simulator_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)

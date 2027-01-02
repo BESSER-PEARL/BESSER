@@ -11,16 +11,17 @@ Used by:
   with ``self``);
 - the multiplicity-1 ``forAll`` collapse (substitute the iterator with the
   source navigation chain);
-- any future pass that performs let-inlining, alpha-renaming, or partial
-  evaluation.
+- the parser, which writes the value of a ``let`` in place of its variable;
+- any future pass that performs alpha-renaming or partial evaluation.
 
 The base visitor's flat-dict iterator scope (in ``BOCLVisitorImpl``) has a
 known shadowing bug for nested loops with same-named iterators. This module
 uses an explicit stack so substitution is correct under any nesting.
 """
 
-from besser.BUML.metamodel.ocl.clone import clone
+from besser.BUML.metamodel.ocl.clone import clone, map_collection_literal
 from besser.BUML.metamodel.ocl.ocl import (
+    CollectionLiteralExp,
     IfExp, InfixOperator, LoopExp, OperationCallExpression,
     PropertyCallExpression, VariableExp,
 )
@@ -122,6 +123,9 @@ def _sub(node, var, repl, scope):
         if node.source is not None:
             new.source = _sub(node.source, var, repl, scope)
         return new
+
+    if isinstance(node, CollectionLiteralExp):
+        return map_collection_literal(node, lambda value: _sub(value, var, repl, scope))
 
     # Leaf — clone (which is identity for shared metamodel objects).
     return clone(node)

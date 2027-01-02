@@ -10,6 +10,7 @@ These tests are the guard rail. They assert the same thing for every template
 that renders a default: a hostile value either raises at generation time or is
 emitted as an inert literal, and legitimate defaults still work.
 """
+import ast
 import re
 
 import pytest
@@ -19,7 +20,7 @@ from besser.BUML.metamodel.structural import (
     PrimitiveDataType,
 )
 from besser.generators.default_literals import (
-    InvalidDefaultValueError, enum_default, python_default,
+    InvalidDefaultValueError, enum_default, python_default, temporal_default,
 )
 
 PAYLOAD = '__import__("os").system("touch /tmp/pwned")'
@@ -182,3 +183,99 @@ def test_a_legitimate_association_class_default_still_renders(tmp_path):
     code = _generate(SQLAlchemyGenerator, _assoc_model("5"), tmp_path)
     assert "default=5" in code
     assert not re.search(r"=\s*__import__", code)
+
+
+# --------------------------------------------------------------------------- #
+# server_default: the DEFAULT clause of the DDL is a literal as well
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("type_name", ["int", "float", "bool"])
+def test_server_default_rejects_an_expression_payload(type_name):
+    from besser.generators.default_literals import server_default
+    with pytest.raises(InvalidDefaultValueError):
+        server_default(PAYLOAD, type_name, dbms="sqlite")
+
+
+@pytest.mark.parametrize("type_name", ["date", "datetime", "time"])
+def test_server_default_leaves_out_an_expression_payload_for_a_date(type_name):
+    from besser.generators.default_literals import server_default
+    assert server_default(PAYLOAD, type_name, dbms="sqlite") is None
+
+
+def test_server_default_rejects_an_unknown_enum_member():
+    from besser.generators.default_literals import server_default
+    with pytest.raises(InvalidDefaultValueError):
+        server_default(PAYLOAD, "Status", dbms="sqlite", members=["OPEN"])
+
+
+def test_server_default_turns_a_str_payload_into_an_inert_string():
+    from besser.generators.default_literals import server_default
+    names = {"_sa_Grouping": lambda value: value, "_sa_literal": lambda value: value}
+    hostile = 'x" + __import__("os").getcwd() + "'
+    for text, dbms in ((PAYLOAD, "sqlite"), (hostile, "oracle"), ("'); DROP TABLE book; --", "mysql")):
+        source = server_default(text, "str", dbms=dbms)
+        call = ast.parse(source, mode="eval").body
+        assert isinstance(call.args[0].args[0], ast.Constant)
+        assert eval(source, names) == text
+
+
+def test_a_number_cannot_carry_sql_into_the_ddl():
+    from besser.generators.default_literals import server_default
+    with pytest.raises(InvalidDefaultValueError):
+        server_default("1); DROP TABLE book; --", "int", dbms="sqlite")
+    with pytest.raises(InvalidDefaultValueError):
+        server_default("nan", "float", dbms="sqlite")
+
+
+def test_generated_sqlalchemy_default_has_a_server_default_as_well(tmp_path):
+    from besser.generators.sql_alchemy import SQLAlchemyGenerator
+    code = _generate(SQLAlchemyGenerator, _model_with_default("int", "42"), tmp_path)
+    assert 'default=42, server_default=_text("42")' in code or "default=42, server_default=_text('42')" in code
+
+
+def test_generated_str_server_default_is_a_literal(tmp_path):
+    from besser.generators.sql_alchemy import SQLAlchemyGenerator
+    code = _generate(SQLAlchemyGenerator, _model_with_default("str", PAYLOAD), tmp_path)
+    assert not re.search(r"server_default=\s*__import__", code)
+    assert compile(code, "<generated>", "exec")
+
+
+def test_association_class_attribute_gets_a_server_default(tmp_path):
+    from besser.generators.sql_alchemy import SQLAlchemyGenerator
+    code = _generate(SQLAlchemyGenerator, _assoc_model("5"), tmp_path)
+    assert "server_default=" in code
+
+
+_TEMPORAL = {"day": ("date", "2024-01-31"), "opened": ("datetime", "2024-01-31T10:30"), "at": ("time", "10:30")}
+
+
+def _temporal_model():
+    attributes = {Property(name=name, type=PrimitiveDataType(type_name), default_value=default)
+                  for name, (type_name, default) in _TEMPORAL.items()}
+    return DomainModel(name="M", types={Class(name="Event", attributes=attributes)})
+
+
+def test_a_date_default_is_an_object_in_the_database_code(tmp_path):
+    """SQLAlchemy refuses text for a date column: a row added without the value failed on insert."""
+    from datetime import date, datetime, time
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from besser.generators.sql_alchemy import SQLAlchemyGenerator
+
+    namespace = {"__name__": "sql_alchemy"}
+    exec(compile(_generate(SQLAlchemyGenerator, _temporal_model(), tmp_path), "sql_alchemy.py", "exec"), namespace)
+    engine = create_engine("sqlite://")
+    namespace["Base"].metadata.create_all(engine)
+    with Session(engine) as session:
+        event = namespace["Event"]()
+        session.add(event)
+        session.commit()
+        assert (event.day, event.opened, event.at) == (date(2024, 1, 31), datetime(2024, 1, 31, 10, 30), time(10, 30))
+    engine.dispose()
+
+
+@pytest.mark.parametrize("raw, type_name", [("now", "date"), (PAYLOAD, "datetime"), ("2024-01-31", "str"),
+                                            ("2024-02-31", "date"), (5, "time")])
+def test_what_is_no_moment_is_no_temporal_default(raw, type_name):
+    assert temporal_default(raw, type_name) is None

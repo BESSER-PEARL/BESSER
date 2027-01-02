@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import gzip
 import io
+import itertools
 import os
 import sqlite3
 import tarfile
-import time
 import zipfile
 
 import pytest
@@ -331,19 +331,26 @@ def test_the_check_reads_a_bounded_amount(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("unit", ['"word1234", ', '", "', "a/", "dist/", "a.", '"' + " " * 50])
-def test_reading_a_large_source_is_linear(tmp_path, unit):
-    """One pattern over a 900 KB word list took 130 s. Compared by size: a time limit fails on a slow machine."""
-    def cost(size: int) -> float:
-        root = tmp_path / str(size)
+def test_reading_a_large_source_is_linear(tmp_path, monkeypatch, assert_scales_linearly, unit):
+    """One pattern over a 900 KB word list took 130 s."""
+    # The check doubles an input that is read too fast to time; past this limit a file is not read at all.
+    monkeypatch.setattr(built_results, "_MAX_SOURCE_BYTES", 10 ** 9)
+    folders = itertools.count()
+
+    def reading(size: int):
+        root = tmp_path / str(next(folders))  # a new one each time: what was read once is cached
         put(root, "data.py", 'X = "dist/a.bin"\nY = [' + unit * (size // len(unit)))
         put(root, "README.md", unit * (size // len(unit)))
-        started = time.process_time()
-        find_built_results(str(root))
-        return time.process_time() - started
 
-    cost(1_000)  # imports and caches
-    small = max(cost(50_000), 0.02)
-    assert cost(400_000) < 24 * small  # 8 when linear, 64 when quadratic
+        def read():
+            assert [item.path for item in find_built_results(str(root)).missing] == ["dist/a.bin"]
+        return read
+
+    reading(1_000)()  # imports and the lexer
+    try:  # one round is enough unless the machine is busy; all five would take five times as long
+        assert_scales_linearly(reading, 15_000, repeats=1, factor=16)
+    except AssertionError:
+        assert_scales_linearly(reading, 15_000, factor=16)
 
 
 def test_a_link_in_a_build_folder_is_not_followed(tmp_path):

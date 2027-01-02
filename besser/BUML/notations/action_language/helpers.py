@@ -1,5 +1,28 @@
+from antlr4.error.ErrorListener import ErrorListener
+
 from besser.BUML.metamodel.action_language.action_language import Type, FunctionType, IntType, StringType, RealType, \
     BoolType, SequenceType, ObjectType, AnyType, OptionalType, EnumType, TypeUnion, Nothing
+
+
+class BALSyntaxError(ValueError):
+    """The code of a method is not valid BAL."""
+
+
+class SyntaxErrorListener(ErrorListener):
+    """Keeps the first syntax error, which ANTLR otherwise prints and recovers from; the next ones follow from it."""
+
+    def __init__(self):
+        super().__init__()
+        self.error: str | None = None
+
+    def syntaxError(self, recognizer, offendingSymbol, line, column, msg, e):
+        if self.error is not None:
+            return
+        # the lexer has no token to name, and "missing ')' at '{'" says more than the token
+        if offendingSymbol is not None and not msg.startswith("missing"):
+            text = offendingSymbol.text
+            msg = "unexpected end of the code" if text == "<EOF>" else f"unexpected '{text}'"
+        self.error = f"line {line}, column {column + 1}: {msg}"
 
 
 class UnknownClassifier(ObjectType, EnumType):

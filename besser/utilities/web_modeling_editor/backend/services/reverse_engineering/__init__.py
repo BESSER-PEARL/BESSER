@@ -8,3 +8,7 @@ from .sdmx_reverse import custom_urls_allowed as custom_urls_allowed
 from .sdmx_reverse import sdmx_import_slots as sdmx_import_slots
 from .sdmx_reverse import sdmx_providers as sdmx_providers
 from .sdmx_reverse import sdmx_to_domain_model as sdmx_to_domain_model
+from .text_reverse import MAX_TEXT_SIZE as MAX_TEXT_SIZE
+from .text_reverse import TEXT_EXTENSIONS as TEXT_EXTENSIONS
+from .text_reverse import text_import_slots as text_import_slots
+from .text_reverse import text_to_class_diagram as text_to_class_diagram

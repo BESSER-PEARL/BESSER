@@ -560,9 +560,14 @@ def unseen_after_eviction(before: list[dict], after: list[dict]) -> set[str]:
             elif (call := calls[index].get(_block_get(block, "tool_use_id"), {})).get("name") == "read_file":
                 # A stubbed search or listing names a folder, not a file the model had in view.
                 stubbed.add(_path_key(call.get("path")))
+    return stubbed - files_shown_whole(after) if stubbed else stubbed
+
+
+def files_shown_whole(messages: list[dict]) -> set[str]:
+    """Paths of which ``messages`` show a whole copy: a whole-file read or a ``write_file`` body."""
     shown: set[str] = set()
-    for index, message in enumerate(after[:-1] if stubbed else ()):
-        content, answer = message.get("content"), after[index + 1].get("content")
+    for index, message in enumerate(messages[:-1]):
+        content, answer = message.get("content"), messages[index + 1].get("content")
         if message.get("role") != "assistant" or not isinstance(content, list) or not isinstance(answer, list):
             continue
         results = {_block_get(block, "tool_use_id"): block for block in answer
@@ -577,7 +582,7 @@ def unseen_after_eviction(before: list[dict], after: list[dict]) -> set[str]:
                     name == "read_file" and "content" in result and not result.get("truncated")
                     and not args.get("offset") and args.get("limit") is None):
                 shown.add(_path_key(args.get("path")))
-    return stubbed - shown
+    return shown
 
 
 def _path_key(path: Any) -> str:

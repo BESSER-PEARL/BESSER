@@ -13,6 +13,7 @@ from jinja2 import Environment
 
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators.backend.api_contract import build_api_contract
+from besser.generators.backend.route_choice import RouteChoice
 
 _SCALARS = {
     "int": "number", "integer": "number", "float": "number", "timedelta": "number",
@@ -51,7 +52,7 @@ def api_name(entity_name: str) -> str:
 
 # Types derived from a class, by role, and the suffix each adds to the class name.
 _DERIVED_TYPES = (("create", "Create"), ("detailed", "Detailed"), ("search", "Search"),
-                  ("link", "Link"), ("link_attributes", "LinkAttributes"))
+                  ("link", "Link"), ("link_attributes", "LinkAttributes"), ("page", "PageQuery"))
 
 
 def type_names(contract: dict) -> dict:
@@ -73,10 +74,12 @@ def type_names(contract: dict) -> dict:
     return names
 
 
-def api_client_context(model: DomainModel) -> dict:
-    """Template context of the client: the contract, and each class's routes grouped by kind."""
-    contract = build_api_contract(model)
-    by_entity = {entity["name"]: {"crud": {}, "relations": {}, "methods": []} for entity in contract["entities"]}
+def api_client_context(model: DomainModel, list_search: bool = False, uniform_responses: bool = False,
+                       choice: RouteChoice | None = None) -> dict:
+    """Template context of the client: the contract, the backend's port, and each class's routes grouped by kind.
+    ``choice``: the routes the backend is generated with, when its options leave some out."""
+    contract = build_api_contract(model, list_search=list_search, uniform_responses=uniform_responses, choice=choice)
+    by_entity = {entity["name"]: {"crud": {}, "relations": {}, "methods": [], "queries": []} for entity in contract["entities"]}
     for route in contract["routes"]:
         if route["entity"] is None:
             continue
@@ -85,9 +88,12 @@ def api_client_context(model: DomainModel) -> dict:
             routes["crud"][route["op"]] = route
         elif route["group"] == "relation":
             routes["relations"].setdefault(route["end"], {})[route["op"]] = route
+        elif route["group"] == "query":
+            routes["queries"].append(route)
         else:
             routes["methods"].append(route)
-    return {"api_contract": contract, "api_routes": by_entity, "type_names": type_names(contract)}
+    return {"api_contract": contract, "api_port": contract["base_url"]["port"],
+            "api_routes": by_entity, "type_names": type_names(contract)}
 
 
 # Client functions that call the same route as another one.
@@ -108,13 +114,13 @@ def client_functions(contract: dict) -> dict:
         if route["group"] == "crud":
             functions[f"{api}.{route['op']}"] = route
             for alias, op in _SAME_ROUTE.items():
-                if op == route["op"]:
+                if op == route["op"] and route["response"].get("detailed"):  # see client.ts.j2
                     functions[f"{api}.{alias}"] = route
         elif route["group"] == "relation":
             functions[f"{api}.relations.{route['end']}.{route['op']}"] = route
             if route["op"] == "list" and route["response"].get("links_key"):
                 functions[f"{api}.relations.{route['end']}.links"] = route
-        else:
+        elif route["group"] != "query":  # the client has no function for an address a method declares
             functions[f"{api}.methods.{route['op']}"] = route
     return functions
 

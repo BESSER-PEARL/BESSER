@@ -11,7 +11,7 @@ import pytest
 
 from besser.BUML.metamodel.structural import (
     BinaryAssociation, Class, DomainModel, Enumeration, EnumerationLiteral,
-    IntegerType, Multiplicity, Property, StringType,
+    FloatType, IntegerType, Multiplicity, Property, StringType,
 )
 from besser.generators.supabase import SupabaseGenerator
 
@@ -40,13 +40,12 @@ def test_library_model_emits_tables_and_mn_junction(library_book_author_model, t
 
     # Author <-->> Book is M:N -> junction with composite PK and both FK columns.
     assert 'CREATE TABLE IF NOT EXISTS public."book_author"' in sql
-    assert 'REFERENCES public."book"(id) ON DELETE CASCADE' in sql
-    assert 'REFERENCES public."author"(id) ON DELETE CASCADE' in sql
+    assert 'REFERENCES public."book"("id") ON DELETE CASCADE' in sql
+    assert 'REFERENCES public."author"("id") ON DELETE CASCADE' in sql
     assert "PRIMARY KEY (" in sql
 
-    # No user-root in the fixture, so no auth integration and no RLS.
+    # No user-root in the fixture, so no auth integration.
     assert "handle_new_user" not in sql
-    assert "ENABLE ROW LEVEL SECURITY" not in sql
 
 
 # ---------------------------------------------------------------------------
@@ -90,7 +89,7 @@ def test_user_root_mirrors_auth_users(user_rooted_model, tmp_path):
     assert "CREATE OR REPLACE FUNCTION public.handle_new_user" in sql
     assert "SECURITY DEFINER" in sql
     assert "SET search_path = ''" in sql
-    assert "ON CONFLICT (id) DO NOTHING" in sql
+    assert 'ON CONFLICT ("id") DO NOTHING' in sql
     assert "AFTER INSERT ON auth.users" in sql
 
 
@@ -103,7 +102,7 @@ def test_per_user_table_gets_denormalized_user_id_and_rls(user_rooted_model, tmp
     sql = _read_generated_sql(str(out))
 
     assert 'CREATE TABLE IF NOT EXISTS public."note"' in sql
-    assert '"user_id" UUID NOT NULL REFERENCES public."user"(id) ON DELETE CASCADE' in sql
+    assert '"user_id" UUID NOT NULL REFERENCES public."user"("id") ON DELETE CASCADE' in sql
     assert 'CREATE INDEX IF NOT EXISTS "idx_note_user_id" ON public."note"("user_id")' in sql
 
     # RLS policies follow Supabase best practices.
@@ -240,3 +239,31 @@ def test_filename_is_migration_style(user_rooted_model, tmp_path):
     assert name.endswith("_userrooteddemo.sql")
     timestamp = name.split("_", 1)[0]
     assert timestamp.isdigit() and len(timestamp) == 14
+
+
+def test_max_length_becomes_varchar(tmp_path):
+    person = Class(name="Person", attributes={
+        Property(name="name", type=StringType, max_length=50),
+        Property(name="bio", type=StringType),
+    })
+    out = tmp_path / "out"
+    out.mkdir()
+    SupabaseGenerator(model=DomainModel(name="People", types={person}), output_dir=str(out)).generate()
+    sql = _read_generated_sql(str(out))
+    assert '"name" VARCHAR(50) NOT NULL' in sql
+    assert '"bio" TEXT NOT NULL' in sql
+
+
+def test_precision_and_scale_become_numeric(tmp_path):
+    item = Class(name="Item", attributes={
+        Property(name="price", type=FloatType, precision=10, scale=2),
+        Property(name="whole", type=FloatType, precision=5),
+        Property(name="ratio", type=FloatType),
+    })
+    out = tmp_path / "out"
+    out.mkdir()
+    SupabaseGenerator(model=DomainModel(name="Shop", types={item}), output_dir=str(out)).generate()
+    sql = _read_generated_sql(str(out))
+    assert '"price" NUMERIC(10, 2) NOT NULL' in sql
+    assert '"whole" NUMERIC(5, 0) NOT NULL' in sql
+    assert '"ratio" DOUBLE PRECISION NOT NULL' in sql

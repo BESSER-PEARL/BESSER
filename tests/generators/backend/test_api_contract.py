@@ -16,7 +16,7 @@ from besser.BUML.metamodel.structural import (
     Multiplicity, Parameter, PrimitiveDataType, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
-from besser.generators.backend.api_contract import build_api_contract
+from besser.generators.backend.api_contract import build_api_contract, render_api_markdown
 from besser.generators.structural_utils import is_password_name
 
 _DUMP = """
@@ -117,7 +117,8 @@ def _abstract_parent_model():
 
 def _concrete_root_model():
     """An abstract Shape with no association, so mapped without a table of its own."""
-    shape = Class(name="Shape", is_abstract=True, attributes={Property(name="label", type=StringType)})
+    shape = Class(name="Shape", is_abstract=True, attributes={Property(name="label", type=StringType)},
+                  methods={Method(name="scale", code="def scale(self):\n    pass")})
     circle = Class(name="Circle", attributes={Property(name="radius", type=FloatType)})
     square = Class(name="Square", attributes={Property(name="side", type=FloatType)})
     return DomainModel(name="Shapes", types={shape, circle, square},
@@ -125,7 +126,19 @@ def _concrete_root_model():
                                         Generalization(general=shape, specific=square)})
 
 
+def _links_to_itself_one_way_model():
+    """A person names its boss and its friends; the other ends, first or last by name, cannot be navigated."""
+    person = Class(name="Person", attributes={Property(name="name", type=StringType)})
+    return DomainModel(name="People", types={person}, associations={
+        BinaryAssociation(name=name, ends={
+            Property(name=near, type=person, multiplicity=Multiplicity(0, "*"), is_navigable=False),
+            Property(name=far, type=person, multiplicity=Multiplicity(0, most))})
+        for name, near, far, most in (
+            ("leads", "reports", "boss", 1), ("likes", "a_fan", "friends", "*"), ("knows", "z_fan", "peers", "*"))})
+
+
 _MODELS = {
+    "links_to_itself_one_way": _links_to_itself_one_way_model,
     "tasks": _task_model,
     "enrollment": _enrollment_model,
     "methods": _methods_model,
@@ -177,6 +190,7 @@ print(json.dumps({
                                                         "project": project["project"]["id"]}).json()),
     "not_found": client.get("/task/999/").json(),
     "invalid": client.post("/task/", json={"done": "maybe"}).json(),
+    "limits": {n: client.get(f"/task/paginated/?limit={n}").status_code for n in (0, 1, 1000, 1001)},
     "delete": sorted(client.delete(f"/task/{task_id}/").json()),
 }))
 """
@@ -198,6 +212,15 @@ def test_responses_have_the_shapes_the_contract_states(run_generated_backend):
     assert served["not_found"] == {"error": "Task not found", "message": "Task not found", "detail": "Task not found"}
     assert {item["loc"][-1] for item in served["invalid"]["detail"]} >= {"title", "project", "done"}
 
+    page = next(route for route in build_api_contract(model)["routes"] if route["path"] == "/task/paginated/")
+    limit = next(query for query in page["query"] if query["name"] == "limit")
+    assert (limit["min"], limit["max"]) == (1, 1000)
+    assert served["limits"] == {"0": 422, "1": 200, "1000": 200, "1001": 422}
+
+
+def test_api_md_states_the_limit_of_a_page():
+    assert "`limit` int = 100 (1 to 1000)" in render_api_markdown(build_api_contract(_task_model()), "Tasks")
+
 
 def test_api_md_lists_every_route(tmp_path):
     model = _task_model()
@@ -210,6 +233,20 @@ def test_api_md_lists_every_route(tmp_path):
     assert "`project` (int, required)" in text
     assert "`project_id`" in text
     assert '"LOW" | "HIGH"' in text
+
+
+def test_a_saved_version_1_contract_still_renders():
+    """An ``api_contract.json`` of an earlier release has no ``base_url.port``: rendering it raised KeyError."""
+    contract = build_api_contract(_task_model())
+    saved = {**contract, "contract_version": 1,
+             "base_url": {"env": "VITE_API_URL", "default": "http://localhost:8000"}}
+
+    before, _, routes = render_api_markdown(saved, "Tasks API").partition("\n- A relation is WRITTEN")
+
+    assert before.endswith("\n- Base URL: `VITE_API_URL` (default `http://localhost:8000`)."
+                           " Paths end with `/` except `/health` and `/statistics`.")
+    # The versions differ in the address only.
+    assert routes == render_api_markdown(contract, "Tasks API").partition("\n- A relation is WRITTEN")[2] != ""
 
 
 def test_method_parameters_are_described_as_the_route_reads_them():
@@ -228,3 +265,16 @@ def test_method_parameters_are_described_as_the_route_reads_them():
     assert params["to"] == {"name": "to", "type": "Level", "required": False, "enum": True}
     assert params["after"] == {"name": "after", "type": "timedelta", "required": False}
     assert params["by"] == {"name": "by", "type": "int", "required": False, "record": "Owner"}
+
+
+def test_a_link_in_detail_carries_the_records_it_links(run_generated_backend):
+    """GET /enrollment/?detailed=true answered only students_id and courses_id: nobody could tell whose grade it was."""
+    model = _enrollment_model()
+    [link] = run_generated_backend(model, """
+client.post("/course/", json={"code": "ART", "title": "Art"})
+client.post("/student/", json={"name": "Ann", "courses": [{"target": "ART", "term": "S1"}]})
+print(json.dumps(client.get("/enrollment/?detailed=true").json()))
+""")
+    assert (link["students"]["name"], link["courses"]["code"], link["term"]) == ("Ann", "ART", "S1")
+    entity = next(entity for entity in build_api_contract(model)["entities"] if entity["name"] == "Enrollment")
+    assert sorted(link) == sorted(field["name"] for field in entity["read"] + entity["detailed"])

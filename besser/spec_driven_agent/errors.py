@@ -58,5 +58,9 @@ class CheckpointMismatchError(ValueError):
     """A resume was attempted against a checkpoint for a different project."""
 
 
+class UnreadableDiagramError(ValueError):
+    """The project holds a diagram the requested software needs and it could not be converted."""
+
+
 class EmptyInstructionsError(ValueError):
     """``run()`` was called with blank instructions."""

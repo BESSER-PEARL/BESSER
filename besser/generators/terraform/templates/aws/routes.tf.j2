@@ -1,3 +1,4 @@
+{% if not network or network.nat %}
 resource "aws_route_table" "private" {
     vpc_id = aws_vpc.main.id
   
@@ -24,6 +25,7 @@ resource "aws_route_table" "private" {
     }
   }
   
+{% endif %}
   resource "aws_route_table" "public" {
     vpc_id = aws_vpc.main.id
   
@@ -69,6 +71,14 @@ resource "aws_route_table" "private" {
     subnet_id      = aws_subnet.public-us-east-1b.id
     route_table_id = aws_route_table.public.id
   }
+  {%else%}
+  {%for subnet in network.subnets if subnet.public or network.nat%}
+  resource "aws_route_table_association" "{{subnet.address}}" {
+    subnet_id      = aws_subnet.{{subnet.address}}.id
+    route_table_id = aws_route_table.{{"public" if subnet.public else "private"}}.id
+  }
+
+  {%endfor%}
   {%endif%}
 
   

@@ -8,6 +8,7 @@ GitHub API propagates for the router to map.
 """
 
 import asyncio
+import contextlib
 import dataclasses
 import fnmatch
 import io
@@ -23,18 +24,25 @@ import uuid
 import zipfile
 import zlib
 from itertools import zip_longest
-from typing import Optional
+from typing import Collection, Optional
 
 import httpx
-import pygit2
 
 from besser.spec_driven_agent.execution.deadline import Deadline, under_deadline
 from besser.spec_driven_agent.providers.llm_client import FREE_TIER_PROVIDER, SPONSORED_PROVIDER
-from besser.spec_driven_agent.run_recap import COMMITS_SINCE_RUN, agents_block, build_recap
+from besser.spec_driven_agent.run_recap import (
+    AGENTS_POINTER,
+    COMMITS_SINCE_RUN,
+    RECORDS_DIR,
+    build_recap,
+    migrate_agents_recap,
+    write_records,
+)
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
 from besser.spec_driven_agent.pipeline.constants import DELIVERABLES_DIR
 from besser.spec_driven_agent.state import agent_trace
 from besser.spec_driven_agent.state.built_results import copy_results
+from besser.spec_driven_agent.state.project_files import record_project_files, recorded_files
 from besser.utilities.provenance import (
     AGENTS_FILENAME,
     PROVENANCE_FILENAME,
@@ -43,7 +51,7 @@ from besser.utilities.provenance import (
     readme_about,
     readme_besser_block,
 )
-from besser.utilities.secret_redaction import scrub_secret_files
+from besser.utilities.secret_redaction import REDACTED_SECRET, scrub_secret_files
 from besser.utilities.workspace_fs import copy_plain_file, copytree_plain, is_plain_entry, open_plain_write
 from besser.utilities.web_modeling_editor.backend.models.spec_driven import (
     ImportGitHubRunRequest,
@@ -59,7 +67,9 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
     class_buml_to_json,
 )
 from besser.utilities.web_modeling_editor.backend.services.deployment import render_blueprint, repo_model
+from besser.utilities.web_modeling_editor.backend.services.deployment.gitignore import gitignored
 from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import (
+    GITHUB_MAX_FILE_BYTES,
     MAX_ARCHIVE_MEMBERS,
     MAX_EXTRACTED_ARCHIVE_BYTES,
     content_hash,
@@ -83,9 +93,11 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner im
     SmartRunEntry,
     SmartRunRegistry,
     create_run_workspace,
+    modify_base,
     run_changes,
     run_download_dir,
     run_updated_project_export,
+    unpack_run_download,
 )
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.workspace_tree import (
     read_run_json,
@@ -96,12 +108,49 @@ from besser.utilities.web_modeling_editor.backend.settings import is_demo_token
 logger = logging.getLogger(__name__)
 
 
-def _scrub_secret_env_files(workdir: str) -> list[str]:
-    """Compatibility wrapper for the GitHub-push security boundary."""
-    return list(scrub_secret_files(workdir).removed_files)
+async def _in_thread(func, /, *args, **kwargs):
+    """``asyncio.to_thread`` for file work, so a large tree does not stall every other request. A thread
+    cannot be stopped: a cancelled caller waits for it before it removes the directory the thread uses."""
+    work = asyncio.ensure_future(asyncio.to_thread(func, *args, **kwargs))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        await asyncio.wait([work])
+        raise
 
 
-GITHUB_MAX_FILE_BYTES = 100 * 1024 * 1024
+@contextlib.asynccontextmanager
+async def _push_directory():
+    """A temporary directory for the tree a push sends."""
+    directory = tempfile.TemporaryDirectory(prefix=f"{SMART_PUSH_TEMP_DIR_PREFIX}{uuid.uuid4().hex}_")
+    try:
+        yield directory.name
+    finally:
+        await _in_thread(directory.cleanup)
+
+
+@contextlib.asynccontextmanager
+async def _run_tree(entry: SmartRunEntry):
+    """The folder with the run's files: its workspace, or once that has expired its download, unpacked in a
+    folder of its own (the sweep removes the run's)."""
+    workspace, archive = modify_base(entry)
+    if workspace is not None:
+        yield workspace
+        return
+    async with _push_directory() as tree:
+        try:
+            if archive is None:
+                raise FileNotFoundError(entry.file_path)
+            await _in_thread(unpack_run_download, archive, tree, entry.packaged)
+        except FileNotFoundError as exc:
+            raise UpstreamError("run_expired", status_code=404) from exc
+        except ValueError as exc:
+            raise UpstreamError("The stored code of this run could not be unpacked, so nothing was pushed.",
+                                status_code=500) from exc
+        await _in_thread(record_project_files, tree)
+        yield tree
+
+
 # Files a download carries that describe the download itself.
 _DOWNLOAD_ONLY_FILES = frozenset({DELIVERY_FILE, COMMIT_MESSAGE_FILE})
 # The run's own files the push never sends; the import and the seed skip build
@@ -118,16 +167,30 @@ _AI_CO_AUTHORS = {"@anthropic.com": "claude", "@cursor.com": "cursor", "@aider.c
                   "@openai.com": "codex", "+copilot@users.noreply.github.com": "copilot"}
 
 
-def _hidden_from_run(path: str, scrubbed: list[str]) -> bool:
+def _is_record(path: str) -> bool:
+    """True for a file in which BESSER keeps what its runs did, rather than the app or the model."""
+    return (path in (*CARRIED_RUN_FILES, PROVENANCE_FILENAME)
+            or path.startswith((f"{agent_trace.TRACE_DIRNAME}/", f"{RECORDS_DIR}/")) and path != repo_model.LINK_FILE)
+
+
+def _drop_records(workdir: str, keep_runs: Collection[str]) -> None:
+    """Remove the run records from ``workdir``, but for the Agent Trace of ``keep_runs``: the others tell of
+    the branch the run started from, and the branch it is pushed to has its own."""
+    kept = {f"{agent_trace.TRACE_DIRNAME}/{run_id}.json" for run_id in keep_runs}
+    _set_aside(workdir, {path for path in _tree_files(workdir) if _is_record(path) and path not in kept})
+
+
+def _hidden_from_run(path: str, scrubbed: Collection[str], own: Collection[str] = ()) -> bool:
     """True for a repo path the pushed run could not hold, so its absence is no deletion.
 
     The seed and the push copy skip ``_EXCLUDED_OUTPUT_DIRS`` and BESSER's
     internal files, and the push removes secret ``.env`` files (``scrubbed``).
+    ``own``: the project's files the run did hold in a build folder.
     The internal files a run carries are its own: a stale copy is deleted.
     """
     if path in scrubbed:
         return True
-    if path in CARRIED_RUN_FILES:
+    if path in CARRIED_RUN_FILES or path in own:
         return False
     return any(
         fnmatch.fnmatch(part, pattern)
@@ -137,26 +200,13 @@ def _hidden_from_run(path: str, scrubbed: list[str]) -> bool:
 
 
 def _gitignored_files(workdir: str) -> set[str]:
-    """The files the tree's own ``.gitignore`` files exclude. libgit2 matches them (a throwaway
-    ``.git`` in ``workdir``, removed after); it differs from git on one form: ``!name`` in a deeper
-    ``.gitignore`` does not re-include a file a shallower one excludes by a glob (``!*.ext`` does)."""
-    git_dir = os.path.join(workdir, ".git")
-    if os.path.lexists(git_dir):  # never in a push copy: .git is not copied
-        return set()
-    ignored: set[str] = set()
-    try:
-        repo = pygit2.init_repository(workdir)
-        repo.config["core.excludesFile"] = os.devnull  # the tree's rules, not the server's own
-        for directory, dirs, names in os.walk(workdir):
-            if directory == workdir:
-                dirs[:] = [name for name in dirs if name != ".git"]
-            for name in names:
-                rel = os.path.relpath(os.path.join(directory, name), workdir).replace(os.sep, "/")
-                if repo.path_is_ignored(rel):
-                    ignored.add(rel)
-    finally:
-        shutil.rmtree(git_dir, ignore_errors=True)
-    return ignored
+    """The files the tree's own ``.gitignore`` files exclude."""
+    return gitignored(workdir, _tree_files(workdir))
+
+
+def _tree_files(workdir: str) -> list[str]:
+    return [os.path.relpath(os.path.join(directory, name), workdir).replace(os.sep, "/")
+            for directory, _dirs, names in os.walk(workdir) for name in names]
 
 
 def _set_aside(workdir: str, paths: set[str]) -> dict[str, bytes]:
@@ -177,6 +227,11 @@ async def _restore_tracked(github, owner: str, repo: str, commit_sha: Optional[s
     file its ``.gitignore`` matches; a file the push wrote since keeps the push's copy. Returns the
     paths left out."""
     tracked = await github.get_tree_entries(owner, repo, commit_sha) if commit_sha else {}
+    return await _in_thread(_put_back, workdir, aside, tracked)
+
+
+def _put_back(workdir: str, aside: dict[str, bytes], tracked: dict) -> list[str]:
+    """Write the files of ``aside`` that are ``tracked`` back into ``workdir``; returns the other paths."""
     left_out = []
     for rel, content in sorted(aside.items()):
         full = os.path.join(workdir, *rel.split("/"))
@@ -205,7 +260,8 @@ def _remove_too_large(workdir: str) -> dict[str, str]:
 
 
 def _push_writes(workdir: str):
-    """Credit the lines the enclosed push step writes to ``besser_push``; a tree without a state keeps none."""
+    """Credit the lines the enclosed push step writes to ``besser_push``, not to a person at the next seed;
+    a tree without a state keeps none. It reads the whole tree twice: enclose one step, in a worker thread."""
     return agent_trace.harness_writes(workdir, agent_trace.PUSH_CONTRIBUTOR, _EXCLUDED_OUTPUT_DIRS, create=False)
 
 
@@ -231,6 +287,98 @@ def _resolve_target_branch(
             requested, default_branch,
         )
     return default_branch
+
+
+def _copy_run_tree(run_dir: str, workdir: str, generated: bool = False):
+    """Copy the run's tree into ``workdir`` as the push sends it. Returns what stays out of it: the built
+    files withheld, the files too large (``path -> warning``), what the secret scrub did, and the files
+    the app's ``.gitignore`` excludes with their content (``_restore_tracked``). ``generated``: the code is
+    a generator's, whose YAML files hold the keys and passwords typed into the diagrams."""
+    # Build/dep dirs and `.besser_*` internal files (checkpoint / snapshot) are dropped, except
+    # those a continue-from-GitHub run reads back: the recipe (the seed's generator and run
+    # history; without it the modify run loses the framework guard), the line attribution (lines
+    # a person edited in between) and the generator's stored output (the base a model change is
+    # merged against). Symlinks are dropped, never read through.
+    copytree_plain(
+        run_dir, workdir, [*_EXCLUDED_OUTPUT_DIRS, _RUN_INTERNAL_FILES],
+        dirs_exist_ok=True,
+    )
+    # The app's own .gitignore applies too, but not to the built files its code opens, which lie
+    # in an ignored folder; the run records copied below are BESSER's.
+    gitignored = _gitignored_files(workdir)
+    withheld = copy_results(run_dir, workdir)
+    too_large = _remove_too_large(workdir)
+    for _internal in CARRIED_RUN_FILES:
+        _src = os.path.join(run_dir, _internal)
+        if is_plain_entry(_src) and os.path.isfile(_src):
+            copy_plain_file(_src, os.path.join(workdir, _internal), root=run_dir, dst_root=workdir)
+    scrubbed = scrub_secret_files(workdir, yaml_credentials=generated)
+    if scrubbed.removed_files:
+        logger.info(
+            "spec-driven push-to-github: scrubbed %d secret env file(s): %s",
+            len(scrubbed.removed_files), list(scrubbed.removed_files),
+        )
+    # Set aside after the scrub, so a file put back for the push is redacted too.
+    gitignored_aside = _set_aside(workdir, gitignored)
+    return withheld, too_large, scrubbed, gitignored_aside
+
+
+def _write_run_model(entry, project_export: Optional[dict], workdir: str):
+    """Write the pushed model's files. Returns the run's own export (None when the request's is
+    pushed), the export pushed, and the ``run_model`` record."""
+    # Prefer the run's model-synced export (a MODIFY run whose
+    # instruction added domain entities stores it on the registry
+    # entry) so the pushed buml/ matches the code. Fall back to the
+    # request's projectExport for every other run.
+    synced_export = run_updated_project_export(entry)
+    # The run's export is the bare generation payload: put it in the editor's envelope
+    # (trace, versions, assistant chat and usage; BESSER#853).
+    run_export = repo_model.in_editor_envelope(synced_export, project_export) if synced_export else None
+    effective_export = run_export or project_export
+    repo_model.write_model_files(workdir, effective_export)
+    # The editor's model can be newer than the one the run built from: say whether they match.
+    # Model sync changed what the run read, so a synced run is compared with its own output.
+    run_model = repo_model.run_model_record(
+        effective_export, (read_run_json(os.path.join(workdir, RECIPE_FILENAME)) or {}).get("run"),
+        "run_export" if run_export else "editor_export", run_output=synced_export)
+    return run_export, effective_export, run_model
+
+
+def _link_readme(workdir: str, owner: str, repo_name: str, branch: str, export: Optional[dict],
+                 *, is_first_push: bool, is_private: bool) -> None:
+    """Add the "Built with BESSER" block to the pushed README."""
+    # Only a new repo gets a README the run lacks; an existing one keeps its own.
+    # That new README says what the project is and when it was generated (#750).
+    model_source = f"{repo_model.MODEL_DIR}/{repo_model.DOMAIN_SOURCE}"
+    project = repo_model.project_of(export) if isinstance(export, dict) else {}
+    # The editor's ?buml= link opens a private repo's model through the user's GitHub sign-in, and
+    # the block says so. Only a new repo's visibility is known here; an existing repo gets no such line.
+    with _push_writes(workdir):
+        add_readme_block(workdir, readme_besser_block(
+            owner, repo_name, branch,
+            model_source=model_source if os.path.isfile(os.path.join(workdir, *model_source.split("/"))) else None,
+            has_provenance=os.path.isfile(os.path.join(workdir, PROVENANCE_FILENAME)),
+            is_private=is_private,
+            has_trace=bool(project.get("trace")),
+        ), title=repo_name if is_first_push else None,
+            about=readme_about(project.get("description"), "Generated"))
+
+
+def _fold_run_records(workdir: str, repo_gitattributes: Optional[str]) -> None:
+    """Mark the run records ``linguist-generated``, after the repo's own ``.gitattributes`` when given."""
+    if repo_gitattributes is not None:
+        repo_model.mark_generated(workdir, (), repo_gitattributes)  # the repo's own lines are not the push's
+    with _push_writes(workdir):
+        repo_model.mark_generated(workdir, _GENERATED_RUN_RECORDS)
+
+
+def _finish_records(workdir: str, export: Optional[dict], run_model: dict, run_id: str,
+                    base_sha: Optional[str]) -> None:
+    """Write the model as credited to whoever pushes, whether the run built it, and the attribution's commit."""
+    if export:
+        repo_model.write_model_files(workdir, export)
+    repo_model.write_run_model_record(workdir, run_model)
+    agent_trace.anchor_attribution(workdir, run_id, base_sha)
 
 
 async def push_run_to_github(
@@ -260,56 +408,22 @@ async def push_run_to_github(
         raise UpstreamError("Could not resolve GitHub user from session.", status_code=401)
     owner = (deploy_config.use_existing and deploy_config.owner) or login
 
-    with tempfile.TemporaryDirectory(
-        prefix=f"{SMART_PUSH_TEMP_DIR_PREFIX}{uuid.uuid4().hex}_"
-    ) as workdir:
-        # ---- 3. Copy the stored tree, dropping build/dep dirs and
-        # `.besser_*` internal files (checkpoint / snapshot), except
-        # those a continue-from-GitHub run reads back: the recipe (the
-        # seed's generator and run history; without it the modify run
-        # loses the framework guard), the line attribution (lines a
-        # person edited in between) and the generator's stored output
-        # (the base a model change is merged against).
-        # Symlinks are dropped, never read through.
-        copytree_plain(
-            entry.temp_dir, workdir, [*_EXCLUDED_OUTPUT_DIRS, _RUN_INTERNAL_FILES],
-            dirs_exist_ok=True,
-        )
-        # The app's own .gitignore applies too, but not to the built files its code opens, which lie
-        # in an ignored folder; the run records copied below are BESSER's.
-        gitignored = _gitignored_files(workdir)
-        withheld = copy_results(entry.temp_dir, workdir)
-        too_large = _remove_too_large(workdir)
+    async with _run_tree(entry) as run_dir, _push_directory() as workdir:
+        # ---- 3. Copy the stored tree ----
+        # An uploaded generator's output; what BESSER packaged or imported from GitHub is a run's own code.
+        generated = not entry.packaged and entry.file_name != GITHUB_SOURCE_FILENAME
+        withheld, too_large, scrubbed, gitignored_aside = await _in_thread(_copy_run_tree, run_dir, workdir, generated)
         deploy_warnings = list(too_large.values())
-        for _internal in CARRIED_RUN_FILES:
-            _src = os.path.join(entry.temp_dir, _internal)
-            if is_plain_entry(_src) and os.path.isfile(_src):
-                copy_plain_file(_src, os.path.join(workdir, _internal), root=entry.temp_dir, dst_root=workdir)
-        scrubbed = _scrub_secret_env_files(workdir)
-        if scrubbed:
-            logger.info(
-                "spec-driven push-to-github: scrubbed %d secret env file(s): %s",
-                len(scrubbed), scrubbed,
-            )
-        # Set aside after the scrub, so a file put back for the push is redacted too.
-        gitignored_aside = _set_aside(workdir, gitignored)
+        if generated and scrubbed.redacted_files:
+            logger.warning("push-to-github: left the credentials of the generated code out of %s", scrubbed.redacted_files)
+            deploy_warnings.append(
+                f"The keys, tokens and passwords in {', '.join(scrubbed.redacted_files)} were not saved to GitHub: "
+                f"{REDACTED_SECRET} stands in place of each. To run the code from the repository, write your values "
+                "over it on your computer, and do not commit that.")
 
         # ---- 4. Inject the model source into buml/ ----
-        # Prefer the run's model-synced export (a MODIFY run whose
-        # instruction added domain entities stores it on the registry
-        # entry) so the pushed buml/ matches the code. Fall back to the
-        # request's projectExport for every other run.
-        synced_export = run_updated_project_export(entry)
-        # The run's export is the bare generation payload: put it in the editor's envelope
-        # (trace, versions, assistant chat and usage; BESSER#853).
-        run_export = repo_model.in_editor_envelope(synced_export, req.projectExport) if synced_export else None
-        effective_export = run_export or req.projectExport
-        repo_model.write_model_files(workdir, effective_export)
-        # The editor's model can be newer than the one the run built from: say whether they match.
-        # Model sync changed what the run read, so a synced run is compared with its own output.
-        run_model = repo_model.run_model_record(
-            effective_export, (read_run_json(os.path.join(workdir, RECIPE_FILENAME)) or {}).get("run"),
-            "run_export" if run_export else "editor_export", run_output=synced_export)
+        run_export, effective_export, run_model = await _in_thread(
+            _write_run_model, entry, req.projectExport, workdir)
 
         # ---- 5. Resolve the repo + target branch ----
         is_first_push = not deploy_config.use_existing
@@ -326,6 +440,10 @@ async def push_run_to_github(
             target_branch = _resolve_target_branch(
                 deploy_config.branch, branches, repo_default
             )
+            wanted = (deploy_config.branch or "").strip()
+            if wanted and target_branch != wanted:
+                raise UpstreamError(f"The branch {wanted} is not in {owner}/{repo_name} (any more), so nothing was pushed. "
+                                    "Choose the branch to push to.", status_code=422)
         else:
             description = (
                 deploy_config.description
@@ -343,43 +461,55 @@ async def push_run_to_github(
             )
 
         # ---- 5b. Keep the app's deploy files current ----
-        # Lines the push writes are BESSER's, not a person's at the next seed.
-        with _push_writes(workdir):
-            deploy_warnings += (
-                [] if is_first_push
-                else await _refresh_deploy_files(github, owner, repo_name, target_branch, workdir)
-            )
+        if not is_first_push:
+            deploy_warnings += await _refresh_deploy_files(github, owner, repo_name, target_branch, workdir)
+
+        # A run can start from another branch than the one it is pushed to: of that branch the push
+        # brings what the run changed and nothing else (``commit_tree``).
+        seed_sha, held_files = run_seed(run_dir, owner, repo_name)
+        synced_sha = deploy_config.base_commit_sha
+        target_head = None if is_first_push else await github.get_branch_head(owner, repo_name, target_branch)
+        from_other_branch = False
+        if target_head and seed_sha:
+            from_other_branch = not await github.holds_commit(owner, repo_name, target_head, seed_sha)
+        elif target_head and synced_sha:
+            # Not even its files are of that other branch: it adds them to where the two branches parted.
+            synced_sha = target_head if synced_sha == target_head else await github.merge_base(
+                owner, repo_name, target_head, synced_sha)
 
         # ---- 5c. Link the README back to BESSER and the model ----
-        # Only a new repo gets a README the run lacks; an existing one keeps its own.
-        # That new README says what the project is and when it was generated (#750).
-        model_source = f"{repo_model.MODEL_DIR}/{repo_model.DOMAIN_SOURCE}"
-        project = repo_model.project_of(effective_export) if isinstance(effective_export, dict) else {}
-        # The editor's ?buml= link opens a private repo's model through the user's GitHub sign-in, and
-        # the block says so. Only a new repo's visibility is known here; an existing repo gets no such line.
-        with _push_writes(workdir):
-            add_readme_block(workdir, readme_besser_block(
-                owner, repo_name, target_branch,
-                model_source=model_source if os.path.isfile(os.path.join(workdir, *model_source.split("/"))) else None,
-                has_provenance=os.path.isfile(os.path.join(workdir, PROVENANCE_FILENAME)),
-                is_private=is_first_push and bool(deploy_config.is_private),
-                has_trace=bool(project.get("trace")),
-            ), title=repo_name if is_first_push else None,
-                about=readme_about(project.get("description"), "Generated"))
+        if not from_other_branch:
+            await _in_thread(_link_readme, workdir, owner, repo_name, target_branch, effective_export,
+                             is_first_push=is_first_push, is_private=is_first_push and bool(deploy_config.is_private))
 
-        # Whoever comes back to this repo, here or in another coding tool, reads what the run left.
-        seed_sha, held_files = _run_seed(entry.temp_dir, owner, repo_name)
-        recap = build_recap(read_run_json(os.path.join(workdir, RECIPE_FILENAME)))
-        if recap:
+        # Whoever comes back to this repo, here or in another coding tool, reads what the run left:
+        # the records in .besser/, and one fixed pointer to them in AGENTS.md.
+        own_files = recorded_files(run_dir)
+        recipe = read_run_json(os.path.join(workdir, RECIPE_FILENAME))
+        recap = build_recap(recipe)
+        if recap and not from_other_branch:
+            try:
+                write_records(workdir, recipe)
+            except OSError:
+                logger.warning("%s/%s: could not write %s/", owner, repo_name, RECORDS_DIR, exc_info=True)
+                deploy_warnings.append(f"BESSER did not write its run records to {RECORDS_DIR}/: in this "
+                                       "repository a path there is a link or not a folder.")
             holds_file = is_first_push or await _hold_repo_agents_md(
                 github, owner, repo_name, target_branch, workdir,
-                seeded=seed_sha is not None, base_sha=seed_sha or deploy_config.base_commit_sha,
+                seeded=seed_sha is not None, base_sha=seed_sha or synced_sha,
             )
-            if not (holds_file and add_agents_block(workdir, agents_block(recap))):
+            if holds_file:
+                try:
+                    # A repo pushed before the records moved still has the recap section in AGENTS.md.
+                    migrate_agents_recap(workdir)
+                except OSError:
+                    logger.warning("%s/%s: could not move the AGENTS.md recap", owner, repo_name, exc_info=True)
+                    holds_file = False
+            if not (holds_file and add_agents_block(workdir, AGENTS_POINTER)):
                 logger.warning("%s/%s: could not add to AGENTS.md; the push leaves it alone", owner, repo_name)
-                deploy_warnings.append(f"BESSER did not add its recap to {AGENTS_FILENAME}: in this repository it is "
-                                       "a link or not text, it was added after this run started, or GitHub did not "
-                                       "return it.")
+                deploy_warnings.append(f"BESSER did not add its pointer to {RECORDS_DIR}/ to {AGENTS_FILENAME}: "
+                                       "in this repository it is a link or not text, it was added after this run "
+                                       "started, or GitHub did not return it.")
 
         # ---- 5d. Fold BESSER's run records in GitHub diffs ----
         # A run that did not start from this repo lacks the repo's own file, which the push would replace.
@@ -389,10 +519,8 @@ async def push_run_to_github(
                 owner, repo_name, repo_model.GITATTRIBUTES_FILE, ref=target_branch,
             )
             repo_gitattributes = current.get("content") if current else None
-        if repo_gitattributes is not None:
-            repo_model.mark_generated(workdir, (), repo_gitattributes)  # the repo's own lines are not the push's
-        with _push_writes(workdir):
-            repo_model.mark_generated(workdir, _GENERATED_RUN_RECORDS)
+        if not from_other_branch:
+            await _in_thread(_fold_run_records, workdir, repo_gitattributes)
 
         # ---- 6. Push what the run changed ----
         # The tree is compared with the commit the run started from;
@@ -417,12 +545,12 @@ async def push_run_to_github(
             push_branch = f"besser/update-{uuid.uuid4().hex[:8]}"
             base_sha = (
                 seed_sha
-                or deploy_config.base_commit_sha
+                or synced_sha
                 or await github.get_branch_head(owner, repo_name, target_branch)
             )
         else:
             push_branch = target_branch
-            base_sha = seed_sha or deploy_config.base_commit_sha
+            base_sha = seed_sha or synced_sha
         if gitignored_aside:
             left_out = await _restore_tracked(
                 github, owner, repo_name,
@@ -437,10 +565,15 @@ async def push_run_to_github(
         effective_export = await repo_model.attribute_new_elements(
             github, owner, repo_name, effective_export, login=login, ref=base_sha, branch=target_branch,
         )
-        if effective_export:
-            repo_model.write_model_files(workdir, effective_export)
-        repo_model.write_run_model_record(workdir, run_model)
-        agent_trace.anchor_attribution(workdir, run.get("run_id") or run_record.public_run_id(req.run_id), base_sha)
+        await _in_thread(_finish_records, workdir, effective_export, run_model,
+                         run.get("run_id") or run_record.public_run_id(req.run_id), base_sha)
+        if from_other_branch:
+            await _in_thread(_drop_records, workdir, added_runs)
+            deploy_warnings.append(
+                f"This run started from a commit that is not in {target_branch}, so only what the run changed was "
+                "sent, not the other changes of the branch it started from.")
+            if push_branch != target_branch:  # the pull request starts from the branch it is for
+                await github._update_or_create_ref(owner, repo_name, push_branch, target_head, None)
         push_results = await github.push_directory_to_repo(
             owner=owner,
             repo_name=repo_name,
@@ -451,7 +584,9 @@ async def push_run_to_github(
             # such a run can have deleted one; any other run adds and updates.
             preserve_existing_files=seed_sha is None,
             base_commit_sha=base_sha,
-            keep_path=lambda path: (path in too_large or path in withheld or _hidden_from_run(path, scrubbed)
+            keep_path=lambda path: (path in too_large or path in withheld
+                                    or _hidden_from_run(path, scrubbed.removed_files, own_files)
+                                    or (from_other_branch and _is_record(path))
                                     or (held_files is not None and path not in held_files)),
             model_merge=repo_model.ModelMerge(effective_export) if effective_export else None,
             base_hashes={path: digest for path, digest in (held_files or {}).items() if digest},
@@ -461,20 +596,27 @@ async def push_run_to_github(
         status = push_results.get("status") or "pushed"
         deploy_warnings += push_results.get("warnings", [])
         if push_branch != target_branch:
+            if from_other_branch and push_results["commit_sha"] == target_head:
+                await github.delete_branch(owner, repo_name, push_branch)
+                raise UpstreamError(f"The branch {target_branch} already has everything this run changed, so there is "
+                                    "no pull request to open.", status_code=422)
+            if status == "conflict":  # only a run from another branch: its changes wait on a branch of their own
+                await github.delete_branch(owner, repo_name, push_branch)
+                push_branch = push_results["conflict_branch"]
             pull_request = await github.create_pull_request(
                 owner, repo_name, head=push_branch, base=target_branch,
                 title=deploy_config.commit_message or "Update from the BESSER Spec-Driven Agent",
                 body=repo_model.pull_request_body(
-                    _model_changes(entry), push_results["uploaded_files"] + push_results["deleted_files"],
+                    _model_changes(run_dir), push_results["uploaded_files"] + push_results["deleted_files"],
                 ),
             )
             pull_request_url = pull_request["html_url"]
             status = "pull_request"
         await github.add_topic(owner, repo_name, repo_model.BESSER_TOPIC)
-        if status in ("pushed", "merged"):
+        if status in ("pushed", "merged") and not from_other_branch:
             # Runs seeded from this one start from the commit holding its tree.
-            _record_run_seed(entry.temp_dir, owner, repo_name, push_results["own_commit_sha"],
-                             _plain_file_hashes(workdir))
+            await _in_thread(lambda: _record_run_seed(entry.temp_dir, owner, repo_name, push_results["own_commit_sha"],
+                                                      _plain_file_hashes(workdir)))
 
         # After a merge the run's files no longer match the branch: hand
         # back the merged repo as the next modify run's base.
@@ -522,7 +664,7 @@ async def _hold_repo_agents_md(
     A run that did not start from this repo holds no copy of the file, or its own;
     the repo's text wins. So does a run whose archive left the file out. A link, a
     file that is not text, a file GitHub did not return or one added after the push's
-    base stays as it is: the recap is not worth a failed push or a lost file. In that
+    base stays as it is: the pointer is not worth a failed push or a lost file. In that
     last case the run's own copy goes too, or the merge would see two new files.
     """
     path = os.path.join(workdir, AGENTS_FILENAME)
@@ -568,9 +710,9 @@ def _added_runs(workdir: str, held_files: Optional[dict], is_first_push: bool) -
     return sorted(added, key=lambda run_id: (order.index(run_id) if run_id in order else len(order), run_id))
 
 
-def _model_changes(entry) -> list[str]:
+def _model_changes(run_dir: str) -> list[str]:
     """What the run changed in the model, from its recipe (empty when it changed none)."""
-    recipe = read_run_json(os.path.join(entry.temp_dir, ".besser_recipe.json"))
+    recipe = read_run_json(os.path.join(run_dir, ".besser_recipe.json"))
     return run_changes(recipe)["modelChanges"] if isinstance(recipe, dict) else []
 
 
@@ -586,23 +728,33 @@ async def _refresh_deploy_files(github, owner: str, repo: str, branch: str, work
     text = current.get("content") if current else None
     if not render_blueprint.is_managed(text):
         return []
+    return await _in_thread(_write_deploy_files, workdir, owner, repo, text)
+
+
+def _write_deploy_files(workdir: str, owner: str, repo: str, text: str) -> list[str]:
+    """Write the deploy files that follow the repo's render.yaml ``text``; returns warnings for the user.
+    An app with accounts is refused."""
     try:
         layout = render_blueprint.detect_layout(workdir)
         files, _ = render_blueprint.deploy_files(layout, repo, render_blueprint.existing_suffix(text))
         warnings = list(layout.warnings)
     except render_blueprint.LayoutRefused as refused:
+        if refused.reason == "accounts":  # Render would publish the push, and the next stranger could take the app over
+            raise UpstreamError(f"Nothing was pushed: this repository is online on Render. {refused} "
+                                "To keep the code on GitHub, save it to a new repository.", status_code=422) from refused
         logger.warning("Pushed app in %s/%s no longer deploys as before: %s", owner, repo, refused)
         files = {"render.yaml": text}
-        warnings = [f"This app can no longer be deployed as before ({refused}). The previous deploy settings were kept."]
-    for path, content in files.items():
-        target = os.path.join(workdir, *path.split("/"))
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        with open(target, "w", encoding="utf-8") as fh:
-            fh.write(content)
+        warnings = [f"This app can no longer be deployed as before. {refused} The previous deploy settings were kept."]
+    with _push_writes(workdir):
+        for path, content in files.items():
+            target = os.path.join(workdir, *path.split("/"))
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "w", encoding="utf-8") as fh:
+                fh.write(content)
     return warnings
 
 
-def _run_seed(run_dir: str, owner: str, repo: str) -> tuple[Optional[str], Optional[dict[str, Optional[str]]]]:
+def run_seed(run_dir: str, owner: str, repo: str) -> tuple[Optional[str], Optional[dict[str, Optional[str]]]]:
     """The commit of ``owner/repo`` the run's files were derived from, and the files it held then.
 
     Import writes them (``GITHUB_SOURCE_FILENAME``), a push updates them, and
@@ -634,7 +786,8 @@ def _record_run_seed(run_dir: str, owner: str, repo: str, commit_sha: str, files
     also beside the run's download, from which a modify run seeds once the workspace is gone."""
     record = {"owner": owner, "repo": repo, "commitSha": commit_sha, "paths": files}
     try:
-        write_run_json(os.path.join(run_dir, GITHUB_SOURCE_FILENAME), record)
+        if os.path.isdir(run_dir):
+            write_run_json(os.path.join(run_dir, GITHUB_SOURCE_FILENAME), record)
         if os.path.isdir(run_download_dir(run_dir)):
             write_run_json(os.path.join(run_download_dir(run_dir), GITHUB_SOURCE_FILENAME), record)
     except OSError:
@@ -738,6 +891,7 @@ async def _import_repo_as_run(
     extract_dir = create_run_workspace(run_id)
     try:
         await github.download_repo_tarball(owner, repo, commit_sha, dest_dir=extract_dir)
+        await _in_thread(record_project_files, extract_dir)
         # Before the hashes below: this note is not a change the run made.
         await _note_commits_since_run(github, owner, repo, commit_sha, extract_dir)
         # The registry persists a manifest pointing at one file of the run;
@@ -747,7 +901,8 @@ async def _import_repo_as_run(
         # It hashes each file too: the archive's bytes can differ from the blob
         # (.gitattributes, LFS), so only a changed hash means the run changed it.
         source_path = os.path.join(extract_dir, GITHUB_SOURCE_FILENAME)
-        _record_run_seed(extract_dir, owner, repo, commit_sha, _plain_file_hashes(extract_dir))
+        await _in_thread(
+            lambda: _record_run_seed(extract_dir, owner, repo, commit_sha, _plain_file_hashes(extract_dir)))
     except BaseException:
         shutil.rmtree(extract_dir, ignore_errors=True)
         raise
@@ -854,16 +1009,9 @@ async def import_generated_code(content: bytes, file_name: str, registry: SmartR
     is_zip = name.lower().endswith(".zip")
     run_id = uuid.uuid4().hex
     run_dir = create_run_workspace(run_id)
-    writing = asyncio.ensure_future(asyncio.to_thread(_store_generated_code, content, name, is_zip, run_dir))
     try:
-        stored = await asyncio.shield(writing)
-    except asyncio.CancelledError:
-        # A thread cannot be stopped: let it finish before removing what it
-        # wrote (or it recreates the run directory), and before the caller
-        # gives back the run slot.
-        await asyncio.wait([writing])
-        shutil.rmtree(run_dir, ignore_errors=True)
-        raise
+        stored = await _in_thread(_store_generated_code, content, name, is_zip, run_dir)
+        await _in_thread(record_project_files, run_dir)
     except BaseException:
         shutil.rmtree(run_dir, ignore_errors=True)
         raise

@@ -9,8 +9,7 @@ This example present the Python code to specify a model (illustrated in the foll
   :alt: Library object model
   :align: center
 
-The Python code to specify the structural and object models (using the B-UML libraries) is presented below., including its classes, attributes, and relationships, is presented in the following
-code (lines 1-44).
+The Python code to specify the structural and object models (using the B-UML libraries) is presented below.
 
 .. literalinclude:: ../../../tests/BUML/metamodel/object/library_object.py
    :language: python

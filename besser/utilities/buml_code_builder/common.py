@@ -1,9 +1,12 @@
 """
 Common utilities for BUML code builders
 """
+import ast
 import hashlib
 import keyword
+import numbers
 import re
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 from besser.utilities.identifiers import sanitize_identifier
@@ -40,6 +43,25 @@ def _escape_python_string(value: str) -> str:
             .replace('\n', '\\n')
             .replace('\r', '\\r')
             .translate(_LITERAL_ESCAPES))
+
+
+def literal_expr(value: Any, what: str = "value") -> str:
+    """Python literal of ``value``, a number of another type as the plain number; ``ValueError`` if it has none."""
+    # A numpy scalar: ``item()`` is its Python value (numpy's bool is not registered as a number).
+    plain = value.item() if getattr(value, "shape", None) == () else value
+    if isinstance(plain, Decimal):
+        expression = str(plain)
+    elif isinstance(plain, numbers.Integral) and not isinstance(plain, bool):
+        expression = repr(int(plain))
+    elif isinstance(plain, numbers.Real) and not isinstance(plain, bool):
+        expression = repr(float(plain))
+    else:
+        expression = repr(plain)
+    try:
+        ast.literal_eval(expression)
+    except (ValueError, SyntaxError):
+        raise ValueError(f"The {what} {value!r} ({type(value).__name__}) cannot be written to B-UML code.") from None
+    return expression
 
 
 def _comment_safe(name: str) -> str:
@@ -203,6 +225,21 @@ def safe_var_name(name: str, lowercase: bool = True) -> str:
     )
 
 
+def sole_function_name(source: Optional[str]) -> Optional[str]:
+    """Name of the function when ``source`` is exactly one plain ``def``, else ``None``.
+
+    Only such code can be written at module level and passed as ``callable=``; an
+    expression or free text has to be written as a string.
+    """
+    try:
+        body = ast.parse(source or "").body
+    except (SyntaxError, ValueError):
+        return None
+    if len(body) == 1 and isinstance(body[0], ast.FunctionDef) and not body[0].decorator_list:
+        return body[0].name
+    return None
+
+
 def identifier_part(name: str) -> str:
     """Return ``name`` when it is a valid identifier, else a sanitised one.
 
@@ -310,13 +347,23 @@ class NameDispenser:
             candidate = prefix if base == prefix else stem
         else:
             stem = candidate = base
-        suffix = 1
-        while candidate in self._used:
-            candidate = f"{stem}_{suffix}"
-            suffix += 1
-        self._used.add(candidate)
-        self._for_obj[obj] = candidate
+        self._for_obj[obj] = candidate = self.unique(candidate, stem)
         return candidate
+
+    def unique(self, name: str, stem: Optional[str] = None) -> str:
+        """Return ``name``, or ``stem`` (``name`` by default) with a numeric suffix when it is taken."""
+        stem = stem or name
+        suffix = 1
+        while name in self._used:
+            name = f"{stem}_{suffix}"
+            suffix += 1
+        self._used.add(name)
+        return name
+
+
+def assigned_names(source: str) -> set:
+    """Return the variables that generated Python ``source`` assigns at the top level."""
+    return set(re.findall(r"^(\w+)(?::[^=\n]+)? = ", source, re.MULTILINE))
 
 
 def emit_layout_line(var_name: str, layout: Optional[dict]) -> Optional[str]:
@@ -330,9 +377,21 @@ def emit_layout_line(var_name: str, layout: Optional[dict]) -> Optional[str]:
     return f"{var_name}.layout = {layout!r}"
 
 
+def note_of(element) -> Optional[str]:
+    """The text of the sticky notes on ``element``: the description in its metadata."""
+    metadata = getattr(element, "metadata", None)
+    return (metadata.description or None) if metadata else None
+
+
+def emit_note_line(var_name: str, element) -> Optional[str]:
+    """Return ``<var>.metadata = Metadata(description=...)``, or ``None`` when ``element`` has no note."""
+    note = note_of(element)
+    return f"{var_name}.metadata = Metadata(description='{_escape_python_string(note)}')" if note else None
+
+
 def bind_domain_field(domain_model: Optional["DomainModel"], class_name: str,
                       field_name: str) -> Optional["Property"]:
-    """Return the ``Property`` named *field_name* on *class_name*, or ``None``.
+    """Return the ``Property`` named *field_name* of *class_name*, own or inherited, or ``None``.
 
     Emitted GUI code calls this instead of inlining the lookup: the inline form
     used ``globals().get(...)``, an ``if``, a generator expression and
@@ -346,10 +405,46 @@ def bind_domain_field(domain_model: Optional["DomainModel"], class_name: str,
     owner = _resolve_domain_class(domain_model, class_name)
     if owner is None:
         return None
-    for attribute in getattr(owner, "attributes", ()) or ():
-        if getattr(attribute, "name", None) == field_name:
-            return attribute
-    return None
+    return next((attribute for attribute in (*owner.attributes, *owner.inherited_attributes())
+                 if attribute.name == field_name), None)
+
+
+def domain_element_variables(domain_model: "DomainModel") -> dict:
+    """The classes, enumerations, attributes and methods of *domain_model*, by the variable its code binds them to."""
+    variables = {}
+    for type_ in sorted(domain_model.types, key=lambda type_: type_.name):
+        if hasattr(type_, "attributes") or hasattr(type_, "literals"):
+            variables[safe_class_name(type_.name)] = type_
+        for attribute in getattr(type_, "attributes", ()):
+            variables[attribute_var_name(type_.name, attribute.name)] = attribute
+        for method in getattr(type_, "methods", ()):
+            variables[method_var_name(type_.name, method.name)] = method
+    return variables
+
+
+def bind_domain_element(domain_model: "DomainModel", variable: str):
+    """Return the element of *domain_model* that its code binds to *variable*.
+
+    A project file with two class diagrams that both have a ``Book`` binds the name twice. A section about the first
+    diagram takes it back with this call.
+    """
+    return domain_element_variables(domain_model).get(variable)
+
+
+def bind_domain_class(domain_model: Optional["DomainModel"], class_name: str) -> Optional["Class"]:
+    """Return the class named *class_name*, or ``None`` when the model or the class is absent."""
+    return _resolve_domain_class(domain_model, class_name)
+
+
+def bind_class_members(domain_model: Optional["DomainModel"], class_name: str,
+                       names: Iterable[str]) -> list["Property"]:
+    """Return the attributes (own or inherited) and association ends of *class_name* that *names* lists,
+    in that order; a name the class does not have is left out."""
+    owner = _resolve_domain_class(domain_model, class_name)
+    if owner is None:
+        return []
+    members = {member.name: member for member in (*owner.all_association_ends(), *owner.all_attributes())}
+    return [members[name] for name in names if name in members]
 
 
 def _resolve_domain_class(domain_model: Optional["DomainModel"], class_name: str) -> Optional["Class"]:
@@ -401,14 +496,20 @@ def _association_end_of(owner: "Class", end_name: str) -> Optional["Property"]:
     )
 
 
-def bind_association_end(domain_model: Optional["DomainModel"], end_name: str) -> Optional["Property"]:
+def bind_association_end(domain_model: Optional["DomainModel"], end_name: str,
+                         class_name: Optional[str] = None) -> Optional["Property"]:
     """Return the association end named *end_name*, or ``None``.
+
+    *class_name* names the class the end starts from: end names are unique per class only.
 
     A table's lookup column refers to an end that only exists inside its
     ``BinaryAssociation``; the inline ``next(...)`` lookup emitted before was
     refused by the safe BUML loader, so a project with such a table could be
     exported but never re-imported.
     """
+    if class_name:
+        owner = _resolve_domain_class(domain_model, class_name)
+        return _association_end_of(owner, end_name) if owner is not None else None
     for association in getattr(domain_model, "associations", ()) or ():
         for end in association.ends:
             if end.name == end_name:

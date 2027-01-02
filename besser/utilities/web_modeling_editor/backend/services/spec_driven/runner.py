@@ -2564,7 +2564,7 @@ class SmartGenerationRunner:
                 ))
                 return
             if tool == "__second_model__":
-                # The first model did a simple step instead of the second one: the run goes on.
+                # The first model did a simple step instead of the second one, or cannot take the effort: the run goes on.
                 _put(ErrorEvent(code="INCOMPLETE", message=status))
                 return
             if tool == "__validating__":

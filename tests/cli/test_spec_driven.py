@@ -341,6 +341,17 @@ def test_the_default_provider_is_asked_with_its_own_client(capsys, monkeypatch):
     assert logging.getLogger("besser").level != logging.CRITICAL
 
 
+def test_an_effort_the_model_cannot_take_is_one_warning(capsys, monkeypatch):
+    from besser.spec_driven_agent.providers import llm_client
+
+    monkeypatch.setattr(llm_client, "anthropic_client", lambda **_kwargs: FakeAnthropic(
+        Script([write_file("NOTES.md", "# Notes\n")]), with_thinking=False))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    monkeypatch.setenv("BESSER_LLM_EFFORT", "low")
+    _status, result, _err = run(capsys, "--llm", "claude-haiku-4-5")
+    assert len([warning for warning in result["warnings"] if "BESSER_LLM_EFFORT=low is not used" in warning]) == 1
+
+
 @pytest.mark.parametrize("variables, used", [
     (("ANTHROPIC_API_KEY", "BESSER_API_KEY"), "ANTHROPIC_API_KEY"), (("BESSER_API_KEY", "OPENAI_API_KEY"), "BESSER_API_KEY"),
 ])

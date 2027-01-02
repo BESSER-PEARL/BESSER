@@ -43,6 +43,12 @@ def _new_compaction(s):
     return s.llm_compact_threshold or 80_000, s.llm_compact_threshold
 
 
+def _effort(raw):
+    if raw and raw.strip().lower() not in ("low", "medium", "high", "xhigh", "max"):
+        raise ValueError(raw)
+    return raw.strip().lower() if raw else None
+
+
 def _strip(field):
     return lambda s: getattr(s, field).strip()
 
@@ -53,6 +59,8 @@ ROWS = [
      lambda: _get("BESSER_MODEL_CATALOG", "").strip(), _strip("model_catalog")),
     ("llm_planning_model", "BESSER_LLM_PLANNING_MODEL", None,
      lambda: _get("BESSER_LLM_PLANNING_MODEL"), lambda s: s.llm_planning_model),
+    ("llm_effort", "BESSER_LLM_EFFORT", None,
+     lambda: _effort(_get("BESSER_LLM_EFFORT")), lambda s: s.llm_effort),
     ("free_llm_base_url", "BESSER_FREE_LLM_BASE_URL", "",
      lambda: _get("BESSER_FREE_LLM_BASE_URL", "").strip(), _strip("free_llm_base_url")),
     ("free_llm_model", "BESSER_FREE_LLM_MODEL", "",
@@ -201,7 +209,8 @@ def test_edge_values_read_as_before(clean_env, row):
 
 def test_a_malformed_value_never_stops_the_other_settings(clean_env):
     for name in ALL_VARIABLES:
-        if name not in IMPORT_TIME_NUMBERS:
+        # A wrong effort is refused at the start (test_effort_setting.py).
+        if name not in IMPORT_TIME_NUMBERS and name != "BESSER_LLM_EFFORT":
             clean_env.setenv(name, "é not a value ;")
     AgentSettings()
 

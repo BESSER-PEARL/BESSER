@@ -1314,7 +1314,7 @@ that still uses the old name, with its file and line number (your own code files
 and your tests, and lines you wrote into a generated file, not other model
 files; at most 20 lines), so that nobody has to search for them or print them.
 An ``old_records.py`` gets a warning of its own: one that has run stays as it is, or goes, as it runs again when its
-content changes (see :ref:`old-records`).
+content changes (see :ref:`your own code for old records <old-records>`).
 Names that are made from it count: ``InvoiceCreate``, ``check_Invoice``, ``/invoice/``, ``create_invoice`` and
 ``invoiceApi`` of a class, ``customer_id`` of an association end.
 For a member (``Agent.id``) these are the lines that name its class too; when

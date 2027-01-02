@@ -27,7 +27,7 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
 from besser.llm import anthropic_client, openai_client
@@ -66,6 +66,7 @@ from besser.spec_driven_agent.execution.deadline import (
 from besser.spec_driven_agent.providers import route_health
 from besser.spec_driven_agent.providers.model_settings import (
     DEFAULT_MAX_OUTPUT_TOKENS,
+    efforts,
     forced_tool_choice_supported,
     max_output_tokens,
     reasoning_effort_for_tools,
@@ -496,6 +497,34 @@ class LLMProvider(ABC):
     _output_limits: dict[tuple[str, str | None], int] = {}
     # Models that refused a tool_choice naming a tool: their forced calls ask with ``auto`` instead.
     _auto_tool_choice_models: frozenset[str] = frozenset()
+
+    # ``BESSER_LLM_EFFORT``, set by the run: it goes with every request to the run's own model that takes it.
+    effort: str | None = None
+    # What the user was told when the model could not take the effort, and who tells them.
+    effort_notice: str | None = None
+    on_effort_notice: Callable[[str], None] | None = None
+
+    def _accepted_efforts(self) -> tuple[str, ...]:
+        """The efforts the current model takes, with tools, on the current endpoint."""
+        return efforts(self.model)
+
+    def _effort_to_send(self, model_override: str | None) -> str | None:
+        """The effort of one call, None to leave it out. Said once per run when the model cannot take it.
+        A call on another model (the cheap planning one) keeps that model's default."""
+        if not self.effort or model_override:
+            return None
+        accepted = self._accepted_efforts()
+        if self.effort in accepted:
+            return self.effort
+        if self.effort_notice is None:
+            # No model id: the free tier does not show its own.
+            self.effort_notice = f"BESSER_LLM_EFFORT={self.effort} is not used: the run's model " + (
+                f"takes only {', '.join(accepted)}." if accepted
+                else "is not known to take an effort together with tools on this endpoint.")
+            logger.warning("%s (%s)", self.effort_notice, self.model)
+            if self.on_effort_notice:
+                self.on_effort_notice(self.effort_notice)
+        return None
 
     def _redacted(self, error: BaseException) -> str:
         """``error``'s text for a log line or an error message, without this
@@ -1393,6 +1422,10 @@ class ClaudeLLMClient(LLMProvider):
                         "tool_choice=auto", force_tool)
         return _without_reasoning(result)
 
+    def _effort_kwargs(self, model_override: str | None) -> dict[str, Any]:
+        effort = self._effort_to_send(model_override)
+        return {"output_config": {"effort": effort}} if effort else {}
+
     def _create(
         self,
         system: str,
@@ -1425,6 +1458,8 @@ class ClaudeLLMClient(LLMProvider):
                     "messages": (_with_message_cache(messages)
                                  if cache_prefix and cache_messages else messages),
                     **extra,
+                    # Some models refuse xhigh and max with thinking turned off (a forced planning call).
+                    **({} if "thinking" in extra else self._effort_kwargs(model_override)),
                     **options,
                 }
                 # A text-only call (no tools) must not send an empty list.
@@ -1488,6 +1523,7 @@ class ClaudeLLMClient(LLMProvider):
                             system=_with_cache_control(system),
                             messages=_with_message_cache(messages),
                             tools=_with_tool_cache(tools),
+                            **self._effort_kwargs(None),
                             **options,
                         ))
                     usage_watch = _tolerate_missing_usage(stream)
@@ -1838,6 +1874,10 @@ def _is_official_openai_base_url(base_url: str) -> bool:
     return host == "api.openai.com"
 
 
+# The vendors whose own Chat Completions API documents ``reasoning_effort``.
+_EFFORT_HOSTS = ("api.openai.com", "api.mistral.ai")
+
+
 def _session_headers(base_url: str | None, session_id: str) -> dict[str, str]:
     """The header the Command Code gateway needs on every completion (400 without it
     from 2026-12-23), one id per conversation; nothing for any other endpoint."""
@@ -2091,8 +2131,9 @@ def _openai_response_to_common(response, tools: list[dict] | None = None) -> dic
     content: list[Any] = []
 
     # Text content
-    if message.content:
-        content.append(_TextBlock(text=message.content))
+    text = _reply_text(message.content)
+    if text:
+        content.append(_TextBlock(text=text))
 
     for tc in message.tool_calls or []:
         content.append(_openai_tool_use_block(tc.id, tc.function.name, tc.function.arguments, tool_index))
@@ -2116,7 +2157,17 @@ def _reasoning_chars(message) -> int:
         value = getattr(message, field, None)
         if isinstance(value, str) and value:
             return len(value)
-    return 0
+    content = getattr(message, "content", None)
+    return sum(len(_reply_text(chunk.get("thinking"))) for chunk in content
+               if chunk.get("type") == "thinking") if isinstance(content, list) else 0
+
+
+def _reply_text(content: Any) -> Any:
+    """The text of a message or delta. A Mistral model that reasons sends a list of chunks, the
+    reasoning (``thinking``) beside the ``text``; everyone else sends the text itself."""
+    if not isinstance(content, list):
+        return content
+    return "".join(chunk.get("text") or "" for chunk in content if chunk.get("type") == "text")
 
 
 class _StreamedReply:
@@ -2166,7 +2217,7 @@ class _StreamedReply:
                     slot["arguments"] += tc_delta.function.arguments
         if delta:
             self.reasoning_chars += _reasoning_chars(delta)
-        text = (delta.content if delta else None) or ""
+        text = (_reply_text(delta.content) if delta else None) or ""
         self.text += text
         return text
 
@@ -2363,6 +2414,14 @@ class OpenAIProvider(LLMProvider):
             input_tokens=len(str(api_messages)) // _CHARS_PER_TOKEN,
             output_tokens=(len(text) + len(arguments)) // _CHARS_PER_TOKEN,
         ), model=model)
+
+    def _accepted_efforts(self) -> tuple[str, ...]:
+        host = urlparse(self._base_url or "https://api.openai.com").hostname
+        return super()._accepted_efforts() if host in _EFFORT_HOSTS else ()
+
+    def _effort_kwargs(self, model_override: str | None) -> dict[str, Any]:
+        effort = self._effort_to_send(model_override)
+        return {"reasoning_effort": effort} if effort else {}
 
     def _add_cache_key(self, kwargs: dict[str, Any]) -> None:
         """The run's prompt cache key, for OpenAI's own API only: a strict
@@ -2651,6 +2710,7 @@ class OpenAIProvider(LLMProvider):
                 # the model actually being called, which on a planning turn
                 # is the cheap override, not self._model.
                 kwargs.update(sampling_kwargs(effective_model))
+                kwargs.update(self._effort_kwargs(model_override))
                 self._add_cache_key(kwargs)
                 if openai_tools:
                     kwargs["tools"] = openai_tools
@@ -2694,7 +2754,7 @@ class OpenAIProvider(LLMProvider):
                 # spent the tokens its usage reports.
                 reply = response.choices[0].message if response.choices else None
                 self._record_usage(
-                    response.usage, api_messages, getattr(reply, "content", None) or "",
+                    response.usage, api_messages, _reply_text(getattr(reply, "content", None)) or "",
                     "".join(call.function.arguments or ""
                             for call in getattr(reply, "tool_calls", None) or []),
                     model=model_override,
@@ -2828,6 +2888,7 @@ class OpenAIProvider(LLMProvider):
                 }
                 # Per-model sampling; empty for models not in the registry.
                 kwargs.update(sampling_kwargs(self._model))
+                kwargs.update(self._effort_kwargs(None))
                 self._add_cache_key(kwargs)
                 if openai_tools:
                     kwargs["tools"] = openai_tools

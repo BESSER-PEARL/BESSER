@@ -307,6 +307,39 @@ a request shaped for them, which the client does automatically:
      - ``temperature=0.7`` and ``top_p=0.8`` only; no ``extra_body``, since
        those endpoints are not verified to accept it.
 
+.. _spec-driven-effort:
+
+``BESSER_LLM_EFFORT`` (see :doc:`configuration`) is sent as
+``output_config.effort`` to Claude, and as ``reasoning_effort`` to OpenAI's and
+Mistral's own API:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 60 40
+
+   * - Model
+     - Values it takes
+   * - Claude Fable 5, Mythos 5, Opus 4.7 and later, Sonnet 5 and Haiku 5.5, with their point releases
+     - ``low`` to ``max``
+   * - Claude Opus 4.6, Sonnet 4.6
+     - ``low``, ``medium``, ``high``, ``max``
+   * - Claude Opus 4.5
+     - ``low``, ``medium``, ``high``
+   * - ``gpt-5.2``
+     - ``low``, ``medium``, ``high``, ``xhigh``
+   * - ``gpt-5.1``
+     - ``low``, ``medium``, ``high``
+   * - ``mistral-large-4``, ``mistral-large-latest``
+     - ``low``, ``medium``, ``high``
+   * - ``mistral-medium-3-5``, ``mistral-small-2603``, and their ``-latest`` ids
+     - ``high``
+   * - Every other model, and every gateway or self-hosted endpoint
+     - none
+
+OpenAI's models from ``gpt-5.4`` on take no effort together with function tools
+on ``/v1/chat/completions``. A run whose model cannot take the value sends none
+and says so once.
+
 On an OpenAI-compatible route, a model that refuses a ``tool_choice`` naming a
 tool (a 400 or 422 whose message names ``tool_choice``: GLM, DeepSeek in
 thinking mode, and on the free tier's gateway Muse Spark 1.3) gets that forced

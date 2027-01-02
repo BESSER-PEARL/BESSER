@@ -52,6 +52,9 @@ class ModelSettings:
     # ``reasoning_effort`` value required to make function tools work, or None.
     # Endpoint-gated by the caller -- see ``_needs_reasoning_none_for_tools``.
     reasoning_effort_for_tools: str | None = None
+    # The values of ``BESSER_LLM_EFFORT`` the model accepts on a request with tools; none when empty.
+    # Documented for the vendor's own API, so the caller applies the endpoint gate.
+    efforts: tuple[str, ...] = ()
     # Anthropic only. False where ``tool_choice`` {"type": "tool"/"any"} is a
     # 400, so a forced call must fall back to "auto" plus an instruction.
     forced_tool_choice: bool = True
@@ -124,11 +127,28 @@ _GPT_6_TOOLS_NEED_REASONING_OFF = ModelSettings(
     reasoning_effort_for_tools="none",
 )
 
-# Anthropic rows. Neither family takes sampling parameters (the Claude client
-# sends none to any model), so these only record the two request quirks.
+# Accepted efforts (checked 2027-01-02). OpenAI, ``reasoning_effort``: the model pages. From gpt-5.4 on,
+# /v1/chat/completions refuses function tools with any effort but "none", so those models have none here.
+# Mistral, ``reasoning_effort``: docs.mistral.ai/inference/conversations/reasoning. Its small and medium
+# models know only "high" and "none"; a "-latest" id counts as the release it served on that day.
+_GPT_5_1 = ModelSettings(efforts=("low", "medium", "high"))
+_GPT_5_2 = ModelSettings(efforts=("low", "medium", "high", "xhigh"))
+_MISTRAL_LARGE_4 = ModelSettings(efforts=("low", "medium", "high"))
+_MISTRAL_HIGH_ONLY = ModelSettings(efforts=("high",))
+
+# Anthropic, ``output_config.effort``: platform.claude.com/docs/en/build-with-claude/effort.
+# Claude Sonnet 4.5, Haiku 4.5 and older models refuse the parameter.
+_ALL_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_CLAUDE = ModelSettings(efforts=_ALL_EFFORTS)
+_CLAUDE_4_6 = ModelSettings(efforts=("low", "medium", "high", "max"))
+_CLAUDE_OPUS_4_5 = ModelSettings(efforts=("low", "medium", "high"))
+
+# Neither family takes sampling parameters (the Claude client
+# sends none to any model), so these record the two request quirks and the efforts.
 _CLAUDE_ALWAYS_THINKING = ModelSettings(
     # Fable 5: thinking cannot be disabled; forced tool_choice still accepted.
     thinking_can_be_disabled=False,
+    efforts=_ALL_EFFORTS,
 )
 _CLAUDE_ALWAYS_THINKING_NO_FORCED_TOOL = ModelSettings(
     # Fable 5.1 / 5.2, Mythos 5.1 / 5.2, Opus 5.5 and Sonnet 5.5: thinking
@@ -136,6 +156,7 @@ _CLAUDE_ALWAYS_THINKING_NO_FORCED_TOOL = ModelSettings(
     # ("not supported for this model").
     thinking_can_be_disabled=False,
     forced_tool_choice=False,
+    efforts=_ALL_EFFORTS,
 )
 
 
@@ -156,10 +177,18 @@ _REGISTRY: tuple[tuple[str, ModelSettings], ...] = tuple(
             # Keyless tier + self-hosted Ollama: "qwen3-coder:30b",
             # "Qwen/Qwen3-Coder-30B-A3B-Instruct".
             ("qwen3-coder", _QWEN3_CODER_30B_A3B),
+            ("gpt-5.1", _GPT_5_1),
+            ("gpt-5.2", _GPT_5_2),
             # sol / terra / luna.
             ("gpt-5.6", _GPT_5_6),
             ("gpt-6-sol", _GPT_6_TOOLS_NEED_REASONING_OFF),
             ("gpt-6-luna", _GPT_6_TOOLS_NEED_REASONING_OFF),
+            ("mistral-large-4", _MISTRAL_LARGE_4),
+            ("mistral-large-latest", _MISTRAL_LARGE_4),
+            ("mistral-medium-3-5", _MISTRAL_HIGH_ONLY),
+            ("mistral-medium-latest", _MISTRAL_HIGH_ONLY),
+            ("mistral-small-2603", _MISTRAL_HIGH_ONLY),
+            ("mistral-small-latest", _MISTRAL_HIGH_ONLY),
             # Substring match, so Bedrock-style ids ("us.anthropic.claude-...")
             # resolve to the same row.
             ("claude-fable-5", _CLAUDE_ALWAYS_THINKING),
@@ -172,6 +201,15 @@ _REGISTRY: tuple[tuple[str, ModelSettings], ...] = tuple(
             ("claude-mythos-5-2", _CLAUDE_ALWAYS_THINKING_NO_FORCED_TOOL),
             ("claude-opus-5-5", _CLAUDE_ALWAYS_THINKING_NO_FORCED_TOOL),
             ("claude-sonnet-5-5", _CLAUDE_ALWAYS_THINKING_NO_FORCED_TOOL),
+            # A newer point release without a row of its own falls back to these.
+            ("claude-opus-5", _CLAUDE),
+            ("claude-sonnet-5", _CLAUDE),
+            ("claude-haiku-5-5", _CLAUDE),
+            ("claude-opus-4-8", _CLAUDE),
+            ("claude-opus-4-7", _CLAUDE),
+            ("claude-opus-4-6", _CLAUDE_4_6),
+            ("claude-sonnet-4-6", _CLAUDE_4_6),
+            ("claude-opus-4-5", _CLAUDE_OPUS_4_5),
         ),
         key=lambda row: len(row[0]),
         reverse=True,
@@ -228,6 +266,13 @@ def reasoning_effort_for_tools(model: str | None) -> str | None:
     the model.
     """
     return settings_for(model).reasoning_effort_for_tools
+
+
+def efforts(model: str | None) -> tuple[str, ...]:
+    """The efforts ``model`` accepts together with tools, lowest first. None for a model that needs a fixed
+    ``reasoning_effort`` to use tools, whoever says so (the table or the model catalog)."""
+    settings = settings_for(model)
+    return () if settings.reasoning_effort_for_tools else settings.efforts
 
 
 def forced_tool_choice_supported(model: str | None) -> bool:

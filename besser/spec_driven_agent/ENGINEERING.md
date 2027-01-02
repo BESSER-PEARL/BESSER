@@ -470,6 +470,8 @@ From the token report's O1 (the system prompt, tool schemas and kickoff are 37-4
 
 **Prefix make-up in the trace** (prompt audit F5). `_phase2_system_prompt` writes one `prompt_prefix` event (`EVENT_PROMPT_PREFIX`): characters per system prompt section (`prompt_builder.prompt_sections`, moved from the test helper `prompt_budget.py`, which now imports it) and per tool schema, their totals, `recap_model` and `prefix_tokens`. The live split was only estimated on fixtures before; the next measurement of serving sections on demand on small windows can use it. Test: `test_prefix_sizes_traced.py` (red before: no event).
 
+**A repair starts from Phase 2's prefix** (January 2027). `_phase3_fix_turns` sends the tools and system prompt Phase 2 sent (`_main_loop_prefix`), so the provider's cache serves them; the repair's own rules, and only what that prompt lacks, go in its first message. `needed_for` is therefore declared on the write tools in every request; the limit itself is still enforced by the executor. `_cached_main_loop_system` names the cases that keep the repair's own shorter prompt. Scripted six-class web app, calculated and not paid: the first repair request stores 13,953 characters instead of 49,479, and a build with one repair costs $0.167 instead of $0.187. No model ran, so the effect on repair quality is unmeasured. Tests: `test_phase3_fix_prompt.py`.
+
 ## Measured results
 
 All results below are scripted or offline. Commands run from the core worktree root after `. venv/bin/activate`.

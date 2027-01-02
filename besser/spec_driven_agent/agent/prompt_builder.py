@@ -1577,6 +1577,12 @@ def create_response_keys(domain_model) -> dict[str, list[str]]:
     return keys
 
 
+def _short_keys(names: list[str]) -> list[str]:
+    """``names`` with each pair ``x`` and ``x_ids`` as one ``x*``."""
+    pairs = {name: f"{name}_ids" for name in names if f"{name}_ids" in names}
+    return [f"{name}*" if name in pairs else name for name in names if name not in pairs.values()]
+
+
 def _response_shape_note(domain_model) -> str:
     """What the generated routers return: the actual top-level keys of each wrapped entity."""
     from besser.BUML.metamodel.structural import AssociationClass
@@ -1591,9 +1597,9 @@ def _response_shape_note(domain_model) -> str:
         return ""
     wrapped = sorted(name for name, names in keys.items() if names)
     if wrapped:
-        listed = "; ".join(f"{name} {{{', '.join(keys[name])}}}" for name in wrapped)
-        create = (f"POST and PUT return these top-level keys for {listed} - a created {wrapped[0]}'s id is "
-                  f"{{{{N.{keys[wrapped[0]][0]}.id}}}} in test_api; every other entity's POST and PUT return "
+        listed = "; ".join(f"{name} {{{', '.join(_short_keys(keys[name]))}}}" for name in wrapped)
+        create = (f"POST and PUT return these top-level keys (x* is x and x_ids) for {listed} - a "
+                  f"created {wrapped[0]}'s id is {{{{N.{keys[wrapped[0]][0]}.id}}}} in test_api; every other entity's POST and PUT return "
                   "the bare record ({{N.id}}).")
     else:
         create = "POST and PUT return the bare record ({{N.id}} in test_api)."

@@ -118,7 +118,7 @@ def test_manifest_names_the_actual_keys_and_the_reference_to_use(tmp_path):
     plain = build_endpoint_manifest(str(tmp_path))
     shaped = build_endpoint_manifest(str(tmp_path), response_model=model)
     assert "Response shapes" not in plain
-    assert "for Author {author, works, works_ids}; Library {library, books, books_ids}" in shaped
+    assert "(x* is x and x_ids) for Author {author, works*}; Library {library, books*}" in shaped
     assert "{{N.author.id}}" in shaped and "the bare record ({{N.id}})" in shaped
     # GET by id wraps the entity whose POST is bare too.
     assert 'also one whose POST is bare (GET /book/1/ -> {"book": {...}})' in shaped

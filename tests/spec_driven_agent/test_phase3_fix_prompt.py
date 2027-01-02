@@ -299,6 +299,26 @@ def test_a_repair_opens_with_the_main_loops_tools_and_system_prompt_byte_for_byt
     assert "return 0" in (tmp_path / router).read_text(encoding="utf-8"), orch._phase3_exit_reason
 
 
+def test_a_repair_is_told_which_listed_files_the_main_loop_deleted(tmp_path):
+    """The shared system prompt still lists them, with size and symbols."""
+    gone, broken = "backend/routers/book.py", "backend/routers/stats.py"
+    agent = ScriptedAgent(
+        str(tmp_path), [("delete_file", {"path": gone}),
+                        ("write_file", {"path": broken, "content": "def pages():\n    return total\n"})],
+        ["Add a stats endpoint"],
+        phase3_calls=[("modify_file", {"path": broken, "old_text": "return total", "new_text": "return 0"})])
+    run_scripted(tmp_path, agent, max_turns=12)
+
+    repair = next(request.kwargs for request in agent.transport.requests
+                  if "this is a repair" in json.dumps(plain(request.kwargs["messages"][0])))
+    assert not (tmp_path / gone).exists()
+    assert f"  - {gone} (" in json.dumps(plain(repair["system"])), "the prompt is the main loop's"
+    content = plain(repair["messages"][0])["content"]
+    message = content if isinstance(content, str) else content[0]["text"]
+    section = message.split("## Deleted since the system prompt was written", 1)[1].split("\n\n", 1)[0]
+    assert section.splitlines()[1:] == [f"  - {gone}"]
+
+
 class _CachingUsage(_Usage):
     pricing = {"input": 2.0, "output": 10.0, "cache_write": 2.5, "cache_read": 0.1}
 
@@ -321,6 +341,35 @@ def test_what_the_main_loops_prompt_does_not_hold_goes_in_the_repairs_message(tm
     assert "Guests can book." not in _first_message(call)
     assert "R1. A Café without a größe is rejected." in _first_message(call)
     assert "## Domain model and conversion losses" in _first_message(call)
+
+
+def test_a_deleted_file_is_named_in_the_shortened_message_too(tmp_path, monkeypatch):
+    """That one leaves the file list out, while the system prompt still lists the file. A file that only
+    dropped out of a list (``build_inventory`` caps it) is not called deleted."""
+    orch, _client = _after_main_loop(tmp_path)
+    orch._inventory = "  - app/größe (alt).py (1,234 bytes): load@1\n  - app/main.py (3 bytes)\n  - a note"
+    briefs = []
+    monkeypatch.setattr(orch, "_maybe_compact",
+                        lambda messages, *, brief, **_: briefs.append(brief) or messages)
+    monkeypatch.setattr("besser.spec_driven_agent.pipeline.phase3_repair.build_inventory", lambda *_: "")
+    orch._invoke_phase3_fix_loop([SYNTAX], is_first_attempt=True)
+
+    section = briefs[0].split("## Deleted since the system prompt was written", 1)[1].split("\n\n", 1)[0]
+    assert section.splitlines()[1:] == ["  - app/größe (alt).py"]
+
+
+def test_files_the_main_loops_prompt_lists_by_name_only_keep_their_line_in_the_message(tmp_path):
+    """On a small window that prompt holds directories, so an unchanged file's size and symbols are not in it."""
+    from besser.spec_driven_agent.agent.prompt_builder import build_inventory, recap_inventory
+
+    orch, client = _build(tmp_path)
+    inventory = build_inventory(str(tmp_path), orch.domain_model, None)
+    for system, sent in ((inventory, False), (recap_inventory(inventory, ""), True)):
+        orch, client = _after_main_loop(tmp_path, system)
+        orch._inventory = inventory
+        orch._invoke_phase3_fix_loop([SYNTAX], is_first_attempt=True)
+        assert ("  - app/main.py (" in _first_message(client.calls[0])) is sent
+        assert "## Deleted since" not in _first_message(client.calls[0])
 
 
 @pytest.mark.parametrize("change", ["resumed", "model", "tools", "no cheaper cache", "small window"])

@@ -46,7 +46,7 @@ from besser.spec_driven_agent.planning.action_inventory import (
     collect_action_endpoints,
     format_action_inventory,
 )
-from besser.spec_driven_agent.agent.prompt_builder import DROPPED_RULES_NOTE, build_inventory
+from besser.spec_driven_agent.agent.prompt_builder import _INVENTORY_FILE_LINE, DROPPED_RULES_NOTE, build_inventory
 from besser.spec_driven_agent.agent.design_system import find_design_css
 from besser.spec_driven_agent.agent.tools import (
     DESIGNED_PAGE_EXCEPTION, EDIT_RECOVERY_LADDER,
@@ -1594,13 +1594,20 @@ class Phase3RepairMixin:
                 # Only what the shared prompt does not say already.
                 if not all(line in shared for line in body.splitlines()):
                     prompt_parts += [heading, body, ""]
+            listed = filter(None, map(_INVENTORY_FILE_LINE.match, self._inventory.splitlines()))
+            deleted = [line["path"] for line in listed
+                       if not os.path.exists(os.path.join(self.output_dir, line["path"]))]
+            if deleted:
+                prompt_parts += ["## Deleted since the system prompt was written (what it says of these files no "
+                                 "longer holds)", *(f"  - {path}" for path in deleted), ""]
         # The workspace context the reduced prompt (``_reduced_fix_prompt``) points to instead.
         context_at = len(prompt_parts)
         inventory = build_inventory(self.output_dir, self.domain_model, self._generator_used)
         if shared:
-            listed_before = set(self._inventory.splitlines())
+            # The prompt itself, not ``_inventory``: on a small window it lists only directories.
+            listed_before = set(shared.splitlines())
             prompt_parts += [
-                "## Files and symbols new or changed since the system prompt's file list (the others are as listed there)",
+                "## Files and symbols the system prompt does not list as they are now (the others are as listed there)",
                 "\n".join(line for line in inventory.splitlines() if line not in listed_before), "",
             ]
         else:

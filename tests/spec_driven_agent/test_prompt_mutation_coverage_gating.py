@@ -1,7 +1,8 @@
 """The relationship-mutation coverage block is left out only when nothing can need it.
 
 ``build_endpoint_manifest`` appended ~3.3k chars of mutation coverage to every Phase 2
-prompt. It is now omitted when the requirements ledger is KNOWN to be empty (this
+prompt. The prompt now holds ``WRITE_ROUTES_NOTE`` in its place, how to list the write routes
+a rule must cover, and the block is rendered for Phase 3. Either is omitted when the requirements ledger is KNOWN to be empty (this
 process extracted it) and the model holds no constraint, rejected constraint or lower
 bound on a to-many end. Any requirement keeps it: the extractor's ``kind`` label flips
 between runs of one request (the p8 rules were ``rule`` in 6 saved runs and ``action``
@@ -14,7 +15,7 @@ import pytest
 
 from besser.BUML.metamodel.structural import Constraint
 from besser.spec_driven_agent.agent.prompt_builder import (
-    build_endpoint_manifest, build_system_prompt, mutation_coverage_applies,
+    WRITE_ROUTES_NOTE, build_endpoint_manifest, build_system_prompt, mutation_coverage_applies,
 )
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from tests.spec_driven_agent.shelf_app import GENERATOR, generate_backend, shelf_model
@@ -36,7 +37,7 @@ def _orch(tmp_path, model, requirements, extracted=True):
 def test_known_empty_ledger_and_no_model_rule_drop_the_coverage_but_keep_the_request_shapes(tmp_path):
     orch = _orch(tmp_path, shelf_model(author=True), [])
     prompt = orch._build_system_prompt("Build the app")
-    assert COVERAGE not in prompt
+    assert COVERAGE not in prompt and WRITE_ROUTES_NOTE not in prompt
     assert SHAPES in prompt and "- BookCreate: " in prompt
     # The full block is still what the manifest renders by default (Phase 3, acceptance).
     assert COVERAGE in build_endpoint_manifest(str(tmp_path))
@@ -46,18 +47,18 @@ def test_known_empty_ledger_and_no_model_rule_drop_the_coverage_but_keep_the_req
 def test_any_requirement_keeps_the_coverage_whatever_its_kind(tmp_path, kind):
     orch = _orch(tmp_path, shelf_model(author=True),
                  [{"id": 1, "text": "A library holds at most 100 books.", "kind": kind}])
-    assert COVERAGE in orch._build_system_prompt("Build the app")
+    assert WRITE_ROUTES_NOTE in orch._build_system_prompt("Build the app")
 
 
 def test_failed_extraction_keeps_the_coverage(tmp_path):
     orch = _orch(tmp_path, shelf_model(author=True), None)
-    assert COVERAGE in orch._build_system_prompt("Build the app")
+    assert WRITE_ROUTES_NOTE in orch._build_system_prompt("Build the app")
 
 
 def test_an_empty_ledger_restored_on_resume_is_unknown(tmp_path):
     # A checkpoint restores the list but not whether this process extracted it.
     orch = _orch(tmp_path, shelf_model(author=True), [], extracted=False)
-    assert COVERAGE in orch._build_system_prompt("Build the app")
+    assert WRITE_ROUTES_NOTE in orch._build_system_prompt("Build the app")
 
 
 def test_model_facts_that_keep_the_coverage():

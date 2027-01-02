@@ -75,8 +75,8 @@ def _served_input_tokens(kwargs: dict) -> int:
     return (len(tools) + text(plain(kwargs.get("system") or "")) + text(messages)) // 4 + 4 * len(messages)
 
 
-# A pasted specification: since the customization prompt recaps its inventory and routes on a
-# small window (``recap_sections``), a 60-class model alone leaves devstral's history its room.
+# A pasted specification: since the customization prompt recaps its inventory and routes,
+# a 60-class model alone leaves devstral's history its room.
 _AUDIT_NOTE = "Every record keeps an audit note of who changed it, when, and why it changed. "
 
 
@@ -140,12 +140,10 @@ def test_oversized_recapped_prefix_stops_before_customization(tmp_path, monkeypa
         return send_fitted(self, system, *args, **kwargs)
 
     monkeypatch.setattr(LLMOrchestrator, "_send_fitted", spy)
-    # With its inventory and routes recapped the 120-class prompt fits (~16.9k tokens): kept
-    # whole here, so the run still reaches the stop these tests are about.
-    monkeypatch.setattr(orchestrator_module, "_PHASE2_ROOMY_HISTORY_TOKENS", float("-inf"))
+    # The recapped 120-class prompt alone fits (~16.9k tokens): the pasted specification does not.
     orch, _, log = _served_window_run(
         tmp_path, monkeypatch, isolate_validation=True, model_id="devstral:24b", window=32_000,
-        domain_model=big_model(120), phase2_calls=[("list_files", {})] * 3)
+        domain_model=big_model(120), phase2_calls=[("list_files", {})] * 3, request=_AUDIT_NOTE * 600)
     assert systems and _RECAP_LINE in systems[0]
     assert not any(r.kind == "phase2" and r.phase == "phase2" for r in log)
     assert any(r.phase == "phase3" for r in log)

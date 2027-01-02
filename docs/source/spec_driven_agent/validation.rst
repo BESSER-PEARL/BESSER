@@ -1597,7 +1597,8 @@ in a file the judge did not look at. An attempt whose blockers are all unverifie
 file text. A repair sends the tools and the system prompt of the Phase 2 loop
 unchanged, so the provider can serve them from its prompt cache. Its message then
 says to act only on the blockers listed, names the files deleted since that prompt,
-and carries the files new or changed since, the blockers, the excerpts and whatever
+and carries the size and symbols of the files that prompt lists by name only and of
+those new or changed since, the blockers, the excerpts and whatever
 that prompt lacks (the inspection handoff, for example). If the cache has expired
 before the repair (slow checks after the loop, for example), the repair stores that
 longer prompt again and costs more than with one of its own: about 16,000

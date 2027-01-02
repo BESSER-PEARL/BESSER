@@ -86,7 +86,7 @@ def test_without_a_client_the_section_is_the_route_manifest(tmp_path):
     with_flag = build_endpoint_manifest(str(tmp_path), response_model=model, use_client=True)
 
     assert with_flag == build_endpoint_manifest(str(tmp_path), response_model=model)
-    assert "verbatim" in with_flag
+    assert "by its exact path" in with_flag
 
 
 def test_the_validators_still_see_every_served_route(tmp_path):

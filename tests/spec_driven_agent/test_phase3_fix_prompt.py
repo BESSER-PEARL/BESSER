@@ -273,7 +273,7 @@ def test_a_repair_opens_with_the_main_loops_tools_and_system_prompt_byte_for_byt
     router = "backend/routers/stats.py"
     agent = ScriptedAgent(
         str(tmp_path), [("write_file", {"path": router, "content": "def pages():\n    return total\n"})],
-        ["Add a stats endpoint"],
+        ["Add a stats endpoint that reads the tables of backend/sql_alchemy.py"],
         phase3_calls=[
             ("modify_file", {"path": "README.md", "old_text": "#", "new_text": "##", "replace_all": True}),
             ("modify_file", {"path": router, "old_text": "return total", "new_text": "return 0"})])
@@ -291,7 +291,11 @@ def test_a_repair_opens_with_the_main_loops_tools_and_system_prompt_byte_for_byt
     assert "Act only on the blockers and findings listed in this message" in message
     assert "undefined name 'total'" in message
     assert f"  - {router} (" in message, "a file written since is listed"
-    assert "backend/sql_alchemy.py (" not in message, "an unchanged file is in the system prompt's list"
+    assert "  - backend/sql_alchemy.py (" in json.dumps(plain(repair["system"])), "a task names the file"
+    assert "  - backend/sql_alchemy.py (" not in message, "an unchanged file is in the system prompt's list"
+    # The prompt lists the other files by name only: their size and symbols are in the message.
+    assert "  - backend/main_api.py (" not in json.dumps(plain(repair["system"]))
+    assert "  - backend/main_api.py (" in message
     # The limit on files holds as before.
     assert (tmp_path / "README.md").read_text(encoding="utf-8") == "# Shelf\n"
     refused = json.dumps(plain(loop[opening + 1]["messages"]))
@@ -300,7 +304,7 @@ def test_a_repair_opens_with_the_main_loops_tools_and_system_prompt_byte_for_byt
 
 
 def test_a_repair_is_told_which_listed_files_the_main_loop_deleted(tmp_path):
-    """The shared system prompt still lists them, with size and symbols."""
+    """The shared system prompt still lists them by name."""
     gone, broken = "backend/routers/book.py", "backend/routers/stats.py"
     agent = ScriptedAgent(
         str(tmp_path), [("delete_file", {"path": gone}),
@@ -312,7 +316,9 @@ def test_a_repair_is_told_which_listed_files_the_main_loop_deleted(tmp_path):
     repair = next(request.kwargs for request in agent.transport.requests
                   if "this is a repair" in json.dumps(plain(request.kwargs["messages"][0])))
     assert not (tmp_path / gone).exists()
-    assert f"  - {gone} (" in json.dumps(plain(repair["system"])), "the prompt is the main loop's"
+    listed = [line for line in "".join(block["text"] for block in plain(repair["system"])).splitlines()
+              if line.startswith("  - backend/routers/ (")]
+    assert len(listed) == 1 and "book.py" in listed[0], "the prompt is the main loop's"
     content = plain(repair["messages"][0])["content"]
     message = content if isinstance(content, str) else content[0]["text"]
     section = message.split("## Deleted since the system prompt was written", 1)[1].split("\n\n", 1)[0]
@@ -359,11 +365,14 @@ def test_a_deleted_file_is_named_in_the_shortened_message_too(tmp_path, monkeypa
 
 
 def test_files_the_main_loops_prompt_lists_by_name_only_keep_their_line_in_the_message(tmp_path):
-    """On a small window that prompt holds directories, so an unchanged file's size and symbols are not in it."""
+    """That prompt lists directories, so an unchanged file's size and symbols are not in it."""
     from besser.spec_driven_agent.agent.prompt_builder import build_inventory, recap_inventory
 
     orch, client = _build(tmp_path)
+    for number in range(40):   # enough that the list of names is the shorter one
+        (tmp_path / "app" / f"part_{number}.py").write_text(f"def load_part_{number}():\n    return 1\n", encoding="utf-8")
     inventory = build_inventory(str(tmp_path), orch.domain_model, None)
+    assert len(recap_inventory(inventory, "")) < len(inventory)
     for system, sent in ((inventory, False), (recap_inventory(inventory, ""), True)):
         orch, client = _after_main_loop(tmp_path, system)
         orch._inventory = inventory

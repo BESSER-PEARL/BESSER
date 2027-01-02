@@ -109,7 +109,8 @@ def _run(tmp_path, model):
                  told.append(status) if tool == "__second_model__" else None).run(REQUEST)
     sent = [request.kwargs for request in fake.requests]
     loops = [kwargs for kwargs in sent if len(kwargs.get("tools") or []) > 1]
-    assert len({str(kwargs["system"]) for kwargs in loops}) == 2, "the main loop and the repair"
+    # A repair sends the main loop's system prompt; its first message tells them apart.
+    assert len({"this is a repair" in str(kwargs["messages"][0]) for kwargs in loops}) == 2, "the main loop and the repair"
     return loops, [kwargs for kwargs in sent if kwargs["model"] != model], told
 
 

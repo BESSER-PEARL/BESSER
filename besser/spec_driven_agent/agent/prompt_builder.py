@@ -9,15 +9,19 @@ import ast
 import json
 import logging
 import os
+import posixpath
 import re
 import tempfile
 from collections import Counter
+from pathlib import Path
 from typing import Any
 
 from besser.generators.registry import agent_tools
 from besser.spec_driven_agent.validation.contract_checks import build_data_contract
 from besser.spec_driven_agent.execution.process import COMMAND_OUTPUT_DIR
-from besser.spec_driven_agent.planning.mutation_inventory import build_mutation_manifest
+from besser.spec_driven_agent.planning.mutation_inventory import (
+    build_mutation_manifest, include_prefixes, router_bindings, source_files,
+)
 from besser.spec_driven_agent.model_serializer import (
     serialize_agent_model,
     serialize_bpmn_model,
@@ -103,17 +107,29 @@ MODEL_RECAP_NOTE = (
 )
 # Closes the route counts of a recapped endpoint section (``build_endpoint_manifest(recap=True)``).
 ENDPOINT_RECAP_NOTE = (
-    "  Routes are counted per path group to fit this model's context window. Search the backend "
-    "for a group's path (search_in_files, e.g. \"/<group>/\") for its exact routes and handlers "
-    "before you call or test them."
+    "  Routes are counted per path group. Before you call or test a group's routes, list them: "
+    "search_in_files with pattern `@.*\\.(get|post|put|patch|delete)\\(|prefix=` and the group's file as path "
+    "(context_lines 1 where a route's path is on the next line). A route's path is its mount, if its group has "
+    "one, then the router's prefix and the path the search shows; keep a trailing slash."
+)
+# In place of the relationship write catalog (``build_mutation_manifest``) in a recapped endpoint section.
+WRITE_ROUTES_NOTE = (
+    "A rule must hold on every route that writes its records or their links: those of its class, its subclasses "
+    "and each class linked to it, bulk and delete included. List them all: search_in_files with "
+    "file_glob `*.py` and pattern `@.*\\.(post|put|patch|delete|api_route)\\(`. One call shows 50: when it says "
+    "truncated, call it per method (`@.*\\.(post|api_route)\\(`, `@.*\\.(put|patch)\\(`, `@.*\\.(delete)\\(`), and one "
+    "still truncated per half of the files (file_glob `[a-l]*.py`, `[!a-l]*.py`). Not by class path: a route like "
+    "/checkout/ can write a class too. Test valid, boundary and refused cases on them with test_api: after a "
+    "refusal nothing is saved, links included; after moving a link the totals on both sides are right."
 )
 # Heads the file list of a recapped inventory (``recap_inventory``).
 INVENTORY_RECAP_NOTE = (
-    "File list recapped to directories to fit this model's context window; files the checklist or the "
-    "issues name keep their top-level symbols with line numbers. list_files and search_in_files show "
-    "the rest."
+    "Files per directory; those the checklist or the issues name keep their top-level symbols with line "
+    "numbers. One call finds the rest: search_in_files with pattern `(class|def|const|function|type|interface|enum) "
+    "<name>` finds a symbol, with pattern `^(class|def|async def|export) ` and a file or directory as path all of its symbols; "
+    "list_files with a directory as path shows its files and sizes."
 )
-_INVENTORY_FILE_LINE = re.compile(r"^  - (?P<path>\S.*?) \([\d,]+ bytes\)(?::.*)?$")
+_INVENTORY_FILE_LINE = re.compile(r"^  - (?P<path>\S.*?) \([\d,]+ bytes\)(?::.*?(?P<cards>\w+\{.*)?)?$")
 # File names listed per directory in a recapped inventory.
 _RECAP_NAMES_PER_DIRECTORY = 30
 # In place of the runtime runbook in a modify run whose tasks are all frontend work.
@@ -155,7 +171,6 @@ def build_system_prompt(
     scaffold_family: str | None = None,
     runbook_in_scope: bool = True,
     recap_model: bool = False,
-    recap_sections: bool = False,
     architecture: str = "",
     generated_stack: bool = True,
 ) -> str:
@@ -226,11 +241,6 @@ def build_system_prompt(
             the model is past the repair prompt's share of the window.
         architecture: The run's planned architecture section (``planning/architecture.py``). Not part of
             ``inventory``, whose text says that a scaffold exists.
-        recap_sections: Recap the inventory to directories (``recap_inventory``);
-            the files the checklist or the issues name keep their whole line.
-            The orchestrator also builds ``endpoint_manifest`` with
-            ``recap=True``. Set only on a known served window whose history
-            budget beside the whole prefix is small.
 
     Returns:
         The full system prompt string.
@@ -419,11 +429,10 @@ def build_system_prompt(
 
     # Build inventory section
     inventory_section = ""
-    if inventory and recap_sections:
+    if inventory:
         inventory = recap_inventory(inventory, "\n".join(
             [task.get("text", "") if isinstance(task, dict) else str(task) for task in gap_tasks or []]
             + [str(issue) for issue in scoped_issues or []]))
-    if inventory:
         inventory_section = f"\n## What was already generated\n\n{inventory}\n"
 
     # Exact backend endpoint manifest — removes the frontend's URL-reconstruction
@@ -432,7 +441,7 @@ def build_system_prompt(
     endpoint_section = ""
     if endpoint_manifest:
         endpoint_section = (
-            "\n## Backend REST API — the EXACT routes the generated backend serves\n\n"
+            "\n## Backend REST API: the routes the backend serves\n\n"
             f"{endpoint_manifest}\n"
         )
 
@@ -1256,10 +1265,71 @@ def _norm_path(*parts: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"/{2,}", "/", path)).strip()[:200]
 
 
+def _counted_routes(output_dir: str, found: list[tuple[str, str, str, str, str]]) -> tuple[str, bool]:
+    """Routes counted per served path, with the files that hold them and the mount those files do not show,
+    and whether the listed paths can stand as they are.
+
+    ``found``: (file, router name, method, listed path, decorator path) each. A mount is stated only when
+    ``include_prefixes`` read its whole chain up to the app. Any other group says that its mount is unknown and
+    where routers are mounted; its paths are the router's own.
+    """
+    root = Path(output_dir).resolve()
+    parsed, _ = source_files(root)
+    bindings = {path: router_bindings(tree) for path, tree in parsed.items()}
+    served = include_prefixes(parsed, bindings, [])
+    sites, names_an_app = [], False
+    for path, tree in parsed.items():
+        lines = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            # mount() with a call as its app is StaticFiles() and the like.
+            mounts_app = node.func.attr == "mount" and not any(
+                isinstance(arg, ast.Call) for arg in [*node.args, *(keyword.value for keyword in node.keywords)])
+            names_an_app = names_an_app or mounts_app
+            if mounts_app or node.func.attr == "include_router":
+                lines.append(node.lineno)
+        if lines:
+            last = f"-{max(lines)}" if max(lines) > min(lines) else ""
+            sites.append(f"{path.relative_to(root).as_posix()}:{min(lines)}{last}")
+    more = f" and {len(sites) - 5} more files" if len(sites) > 5 else ""
+    unknown = ", mount unknown, paths are local to the router" + (
+        f": read include_router/mount at {', '.join(sites[:5])}{more}" if sites else "")
+    # Two apps at the root beside a mount(): one of them may be the mounted one, in a form not read.
+    roots = [key for key, mounts in served.items()
+             if mounts == [""] and bindings.get(key[0], {}).get(key[1], ("",))[0] == "FastAPI"]
+    unread_app = names_an_app and len(roots) > 1
+    as_listed = True
+    by_source: dict[tuple[str, str], set[tuple[str, str]]] = {}  # (file, mount note) -> its (method, served path)s
+    for file, name, method, full, raw in found:
+        key = (root / file, name)
+        own_prefix = bindings.get(key[0], {}).get(name, ("", None))[1]
+        for mount in served.get(key, [None]):
+            known = mount is not None and own_prefix is not None and not unread_app
+            note = unknown if not known else f", mounted at {_norm_path(mount)}" if mount else ""
+            path = _norm_path(mount if known else "", own_prefix or "", raw)
+            # Without a mounting call and a FastAPI router (Flask, say) there is no mount to warn of.
+            as_listed = as_listed and path == full and (known or (not sites and key not in served))
+            by_source.setdefault((file, note), set()).add((method, path))
+    counts: Counter[tuple[str, str]] = Counter()
+    files: dict[tuple[str, str], set[str]] = {}
+    for (file, note), routes in by_source.items():
+        static = {path: path.split("{")[0] for _, path in routes}
+        common = posixpath.commonpath(static.values())
+        for _, path in routes:
+            # The router's own paths say little without the mount: one line per file, not one per path.
+            unmounted = sites and note == unknown
+            group = common if common != "/" or unmounted else "/" + static[path].split("/")[1]
+            counts[group, note] += 1
+            files.setdefault((group, note), set()).add(file)
+    return "\n".join(f"  {group}: {count} route{'s' if count != 1 else ''} in {', '.join(sorted(files[group, note]))}{note}"
+                     for (group, note), count in sorted(counts.items())), as_listed
+
+
 def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
                             response_model=None, mutation_coverage: bool = True,
                             use_client: bool = False, recap: bool = False, generated: bool = True) -> str:
-    """List the EXACT HTTP routes the generated backend serves.
+    """List the HTTP routes the generated backend serves.
 
     The LLM-authored frontend otherwise reconstructs each URL from the router
     file + where it is mounted and drifts — pluralizes (``/books``), adds an
@@ -1277,14 +1347,14 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
     ``use_client``: with a generated typed client in the workspace, the section
     leads with its functions (``api_client_section``) and lists only the
     routes they do not cover; the checks that parse the routes leave it off.
-    ``recap``: for a small context window, routes counted per path group
-    (``ENDPOINT_RECAP_NOTE``) and the mutation inventory cut to its request
-    shapes, each only where that is shorter. ``generated``: False for a
+    ``recap``: for the customization prompt, routes counted per served path
+    (``_counted_routes``, ``ENDPOINT_RECAP_NOTE``) and the mutation inventory cut to its request
+    shapes and ``WRITE_ROUTES_NOTE``, each only where that is shorter. ``generated``: False for a
     backend no BESSER generator wrote, whose framework is not named.
     """
     port = None
     app_prefix_by_module: dict[str, str] = {}
-    router_files: list[tuple[str, str]] = []  # (module_basename, content)
+    router_files: list[tuple[str, str, str]] = []  # (module_basename, content, workspace path)
 
     for root, dirs, files in walk_plain(output_dir):
         dirs[:] = [d for d in dirs if d not in _SNAPSHOT_SKIP_DIRS]
@@ -1317,11 +1387,13 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
                     app_prefix_by_module[mod] = inc.group("prefix")
 
             if _ENDPOINT_DECORATOR_RE.search(content):
-                router_files.append((os.path.splitext(fname)[0], content))
+                router_files.append((os.path.splitext(fname)[0], content,
+                                     os.path.relpath(fpath, output_dir).replace("\\", "/")))
 
     # (method, path) -> collected, deduped
     methods_by_path: dict[str, set[str]] = {}
-    for module, content in router_files:
+    found: list[tuple[str, str, str, str, str]] = []  # _counted_routes' rows
+    for module, content, rel_path in router_files:
         rp = _APIROUTER_PREFIX_RE.search(content)
         router_prefix = rp.group(1) if rp else ""
         include_prefix = app_prefix_by_module.get(module, "")
@@ -1330,6 +1402,7 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
             raw = m.group("path")
             full = _norm_path(include_prefix, router_prefix, raw)
             methods_by_path.setdefault(full, set()).add(method)
+            found.append((rel_path, m.group("var"), method, full, raw))
 
     if not methods_by_path:
         return ""
@@ -1354,12 +1427,12 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
             )
     else:
         header = (
-            "The backend already serves the routes below, read from its source: call them "
-            "verbatim, a request to any other path will 404."
+            "The backend already serves the routes below, read from its source: call each by "
+            "its exact path, a request to any other path will 404."
             if not generated else
             "The FastAPI backend is ALREADY generated and serves only the routes below "
-            f"(base URL {base_url}); a request to any other path will 404. Call them "
-            "from the frontend verbatim: do NOT add an `/api` prefix, do NOT "
+            f"(base URL {base_url}); a request to any other path will 404. Call each "
+            "from the frontend by its exact path: do NOT add an `/api` prefix, do NOT "
             "pluralize entity names, and keep the trailing slash."
         )
 
@@ -1389,16 +1462,15 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
     if truncated:
         body += f"\n\n  ... and {truncated} more routes (same conventions)."
     if recap:
-        counts: dict[str, int] = {}
-        for path, methods in methods_by_path.items():
-            counts[_group_key(path)] = counts.get(_group_key(path), 0) + len(methods)
-        counted = "\n".join([f"  {group}: {count} route{'s' if count != 1 else ''}"
-                             for group, count in sorted(counts.items())] + ["", ENDPOINT_RECAP_NOTE])
-        body = min(body, counted, key=len)
+        listed = [row for row in found if row[2] in methods_by_path.get(row[3], ())]
+        counted, as_listed = _counted_routes(output_dir, listed)
+        counted = f"{counted}\n\n{ENDPOINT_RECAP_NOTE}"
+        body = min(body, counted, key=len) if as_listed else counted
     shapes = _response_shape_note(response_model) if response_model is not None else ""
     mutations = build_mutation_manifest(output_dir, coverage=mutation_coverage)
     if recap and mutation_coverage and mutations:
-        mutations = min(mutations, build_mutation_manifest(output_dir, coverage=False), key=len)
+        request_shapes = build_mutation_manifest(output_dir, coverage=False)
+        mutations = min(mutations, f"{request_shapes}\n\n{WRITE_ROUTES_NOTE}".strip(), key=len)
     return "\n\n".join(part for part in (header, body, shapes, mutations) if part)
 
 
@@ -1756,10 +1828,12 @@ def _props_cards(text: str) -> list[str]:
 
 def recap_inventory(inventory: str, named: str) -> str:
     """``inventory`` (``build_inventory``'s text and the notes appended to it) with its
-    file lines grouped per directory, names only. A file whose path or name ``named``
-    mentions keeps its line (size and symbols). Every other line is kept as it is."""
+    file lines grouped per directory: names, and the property lists of components. A file
+    whose path or name ``named`` mentions keeps its line (size and symbols). Every other line
+    is kept as it is. ``inventory`` itself where that is shorter."""
     out: list[str] = []
     directories: dict[str, list[str]] = {}
+    components: dict[str, list[str]] = {}
     kept: list[str] = []
     anchor = None
     for line in inventory.split("\n"):
@@ -1773,16 +1847,22 @@ def recap_inventory(inventory: str, named: str) -> str:
         directory, _, name = path.rpartition("/")
         if path in named or re.search(rf"(?<![\w./-]){re.escape(name)}(?!\w)", named):
             kept.append(line)
+            continue
+        directories.setdefault(directory, [])
+        if match.group("cards"):
+            components.setdefault(directory, []).append(f"{name} {match.group('cards')}")
         else:
-            directories.setdefault(directory, []).append(name)
+            directories[directory].append(name)
     if anchor is None:
         return inventory
     grouped = []
     for directory, names in directories.items():
-        shown = ", ".join(names[:_RECAP_NAMES_PER_DIRECTORY])
+        cards = components.get(directory, [])
+        count = len(cards) + len(names)
+        shown = ", ".join(cards + names[:_RECAP_NAMES_PER_DIRECTORY])
         more = f" (+{len(names) - _RECAP_NAMES_PER_DIRECTORY} more)" if len(names) > _RECAP_NAMES_PER_DIRECTORY else ""
-        grouped.append(f"  - {directory or '.'}/ ({len(names)} file{'s' if len(names) != 1 else ''}): {shown}{more}")
-    return "\n".join(out[:anchor] + [INVENTORY_RECAP_NOTE] + grouped + kept + out[anchor:])
+        grouped.append(f"  - {directory or '.'}/ ({count} file{'s' if count != 1 else ''}): {shown}{more}")
+    return min(inventory, "\n".join(out[:anchor] + [INVENTORY_RECAP_NOTE] + grouped + kept + out[anchor:]), key=len)
 
 
 # The generators whose output serves create, read, update and delete for every class.

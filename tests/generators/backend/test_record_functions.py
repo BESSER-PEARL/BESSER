@@ -10,7 +10,9 @@ from besser.BUML.metamodel.structural import (
     Generalization, IntegerType, Multiplicity, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
-from besser.generators.backend.api_generator import functions_not_run, rules_without_class
+from besser.generators.backend.api_generator import (
+    functions_not_run, rules_with_other_parameters, rules_without_class,
+)
 
 EXTENSIONS = textwrap.dedent("""
     from fastapi import HTTPException
@@ -367,6 +369,58 @@ def test_a_function_for_a_class_that_the_model_does_not_have_is_found(tmp_path, 
     with caplog.at_level(logging.WARNING):
         generator.generate()
     assert all(f"{name} is not run" in caplog.text for _, _, name in found)
+
+
+def test_a_rule_whose_parameters_do_not_fit_is_named_with_those_that_work(run, tmp_path, caplog):
+    """Before: the generation said nothing, and the app never offered the form with ``before``."""
+    (tmp_path / "rules.py").write_text("def after_change_Line(line, db, before):\n    pass\n", encoding="utf-8")
+    with caplog.at_level(logging.WARNING):
+        found = run("""
+            import importlib
+            importlib.reload(main_api)  # the log of this process starts after the first import
+            print(json.dumps([sorted(main_api.database_module.FUNCTIONS),
+                              sorted(line.split(": ", 1)[1] for line in log.lines if "extensions.py" in line)]))
+        """, """
+            import functools
+            from rules import *
+
+
+            def check_Invoice(invoice, database, before):
+                pass
+
+
+            def check_Line(line):
+                pass
+
+
+            async def check_Customer(customer, db):
+                pass
+
+
+            def check_Tag(tag, s, before=None):  # fits, as (tag, s)
+                pass
+
+
+            def before_delete_Invoice(invoice, *others):
+                pass
+
+
+            @functools.lru_cache
+            def before_delete_Line(line):
+                pass
+
+
+            def check_password(password):
+                pass
+        """)
+
+    other = [("check_Customer", "(record, db)"), ("check_Invoice", "(record, db, before)"), ("check_Line", "(record, db)")]
+    said = [f"{name} is not run by its name: write it as def {name}{works}" for name, works in other]
+    last = "after_change_Line is not run by its name: write it as def after_change_Line(record, db)"
+    assert found == [["before_delete_Invoice", "check_Tag"], sorted([*said, last])]
+    assert all(f"extensions.py: {line}" in caplog.text for line in said) and f"rules.py: {last}" in caplog.text
+    assert sorted((file, name, works) for file, _, name, works in rules_with_other_parameters(str(tmp_path))) == [
+        *(("extensions.py", *one) for one in other), ("rules.py", "after_change_Line", "(record, db)")]
 
 
 @pytest.mark.parametrize("extensions", ["from money import *\n", "import money\n\ncheck_Line = money.check_Line\n"])

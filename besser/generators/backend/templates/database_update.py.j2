@@ -427,7 +427,8 @@ class Steps:
         had = {**self.now, **({} if has_code else {"code": self.noted["code"]}), **({"copy": copy} if copy else {})}
         if had != self.noted:
             self.connection.exec_driver_sql(f"DROP VIEW IF EXISTS {STEPS}")
-            self.connection.exec_driver_sql(f"CREATE VIEW {STEPS} AS SELECT '{json.dumps(had).replace("'", "''")}' AS done")
+            noted = json.dumps(had).replace("'", "''")
+            self.connection.exec_driver_sql(f"CREATE VIEW {STEPS} AS SELECT '{noted}' AS done")
 
     def tell_unused(self, name):
         if self.has_new_code:

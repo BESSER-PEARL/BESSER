@@ -341,8 +341,8 @@ The records stay when the model changes
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Change the model, generate the backend or the web app over its old version and start it: an SQLite or PostgreSQL database
-gets the new classes, attributes and links, after a copy of the SQLite file. Nothing is deleted. Before, requests on a
-changed class answered 500.
+gets the new classes, attributes and links. Nothing is deleted. Before, requests on a changed class answered 500. An SQLite
+file is copied beside itself first (``data/<name>.backup-1.db``). A PostgreSQL database is not: back it up yourself.
 
 When the records do not fit the model, for example because a new required attribute has no default value, the application
 does not start, changes nothing and says what to do. The same goes for a model with another name, whose SQLite file would
@@ -354,8 +354,8 @@ be a new one. ``besser migrate`` makes the changes that need your answer, such a
   model in the web editor loses the note: start the application first.
 * **Your own code can convert old records**, for example to split one field into two. Write a function
   ``update(connection)`` in ``old_records.py``, beside ``database_update.py``. It runs once, when the model has changed, and
-  when it fails nothing is changed. After that, leave the file as it is or remove it: with other content it can run again.
-  See :ref:`your own code for old records <old-records>`.
+  when it fails nothing is changed, unless it committed: ``executescript`` does. After that, leave the file as it
+  is or remove it: with other content it can run again. See :ref:`your own code for old records <old-records>`.
 
 .. _v910-accounts:
 
@@ -463,7 +463,8 @@ Generated web apps
   imports: follow :ref:`the new steps <regenerating-editor-downloads>`, which find it before you commit.
 * **A save is confirmed.** The table says ``Customer "Ada" saved.``, turns to the page of the record and marks its row.
 * **Your own content can stand at the top of a generated page**, with ``pageTops`` in ``src/extensions.tsx``; ``pageSections``
-  still puts it at the end. ``besser info`` shows the name of the page to use.
+  still puts it at the end. ``besser info`` shows the name of the page to use. A page that you edited directly under its menu
+  does not show ``pageTops`` by itself: the generation names the line to add.
 * **The app says when its API does not answer,** tries again by itself, and keeps what you typed in an open form.
 * **Tables and forms fit a phone.** A table shows each record as a card, forms have one column, and buttons and fields
   are large enough to touch.
@@ -548,8 +549,8 @@ follows it when the app starts after you generate it again; before, the rule was
 **Rules in Python need no listener.** ``check_Invoice``, ``before_delete_Invoice`` and ``after_change_Invoice`` in
 ``extensions.py`` run by their name. ``check_Invoice(invoice, db, before)`` also gets the record as it was before the request,
 or ``None`` for a new one, so a rule can say that a paid invoice stays paid. See :ref:`backend-record-functions`.
-``besser model rename`` names them, and ``besser apply`` names each one that is for a class the model does not have, with its
-file and line, in its result line.
+``besser model rename`` names them, and ``besser apply`` names each one that is for a class the model does not have, or whose
+parameters do not fit, with its file and line, in its result line.
 
 **The API contract lists the sign-in routes** of an app with accounts, in ``api_contract.json`` and ``API.md``.
 
@@ -576,7 +577,8 @@ the errors of its items, and 422 when an item names a list of links or its class
    * Code that checks for 400 after it sent an unknown id, or an empty list for a required link, now gets 404 or 422. The
      standalone REST API answers 404 to an unknown record too.
    * The answers to get one, create and change also have the ids of a link to many under the name you send them with:
-     ``authors`` beside ``author_ids``, which stays. Code that compares whole answers sees a new key.
+     ``authors`` beside ``author_ids``, which stays. Code that compares whole answers sees a new key, and a
+     client that refuses unknown keys has to allow it.
    * In a chart, write a filter on an enumeration as in the model: ``ACTIVE``, not ``active``.
    * The backend needs FastAPI 0.110 or newer.
    * ``BackendGenerator`` refuses an ``http_methods`` value that is no method of an API; it was ignored with a warning.

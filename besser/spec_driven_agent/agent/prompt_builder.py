@@ -52,7 +52,7 @@ _FRONTEND_FILE_RE = re.compile(r"\.(?:jsx?|tsx?|html|vue|svelte)\b|package\.json
 # The pages of a generated frontend in ``build_inventory``'s text, whose file list may be cut or recapped.
 _GENERATED_PAGES_RE = re.compile(
     rf"^Generator `(?:{'|'.join(tool.name for tool in agent_tools() if 'gui_model' in tool.inputs)})` produced "
-    r".*(?:/(?:pages|templates)/|^Frontend pages: )", re.M | re.S)
+    r".*^(?:  - \S+/(?:pages|templates)/|Frontend pages: )", re.M | re.S)
 
 # Rule 15 once a generator wrote the frontend: what a page or form added to it needs.
 _GENERATED_FRONTEND_RULE = """\

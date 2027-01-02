@@ -31,7 +31,7 @@ def test_signature_fields(spec):
 
     # The associations are reflexive over LinkedListNode: only the navigable ends (next, previous) become fields
     assert len(spec.fields["LinkedListNode"]) == 3
-    assert "LinkedListNode_value: Int" in spec.fields["LinkedListNode"]
+    assert "LinkedListNode_value: lone Int" in spec.fields["LinkedListNode"]
     assert "LinkedListNode_next: lone LinkedListNode" in spec.fields["LinkedListNode"]
     assert "LinkedListNode_previous: lone LinkedListNode" in spec.fields["LinkedListNode"]
 

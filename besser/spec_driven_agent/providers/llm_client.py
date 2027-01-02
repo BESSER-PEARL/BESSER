@@ -2158,7 +2158,7 @@ def _reasoning_chars(message) -> int:
         if isinstance(value, str) and value:
             return len(value)
     content = getattr(message, "content", None)
-    return sum(len(_reply_text(chunk.get("thinking"))) for chunk in content
+    return sum(len(_reply_text(chunk.get("thinking")) or "") for chunk in content
                if chunk.get("type") == "thinking") if isinstance(content, list) else 0
 
 

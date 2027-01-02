@@ -116,8 +116,8 @@ config endpoint reports ``free_tier.available``. See :doc:`models`.
   means fewer output tokens, and possibly weaker code or more repairs. Unset,
   nothing is sent and each model works at its own default. One value holds for
   the whole run; calls on the planning model and on a second model keep their
-  default. Which model takes which value is in :ref:`spec-driven-effort`. Any
-  other value stops the backend or the command at the start, with an error that
+  default. :ref:`This table <spec-driven-effort>` lists which model takes which
+  value. Any other value stops the backend or the command at the start, with an error that
   names the allowed ones.
 - ``BESSER_LLM_ALLOW_CUSTOM_BASE_URL`` (**off**) -- Permit a request to carry
   its own OpenAI-compatible ``base_url``. Having the server open a

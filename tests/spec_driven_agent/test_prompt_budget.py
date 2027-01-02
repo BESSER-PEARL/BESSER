@@ -31,44 +31,40 @@ HEADROOM = 0.06
 # list_files (path/glob), and search_in_files (path/context_lines/output_mode) to cut multi-turn loops.
 # -192 tools_chars with a domain model (December 2026): test_api's description reworded without
 # dropping a rule (test_long_tool_descriptions.py); run_command, not in these shell-less fixtures, -316.
-# -3,400 to -21,400 system_chars with a scaffold (January 2027): every model gets the short file and route
-# lists, and the rule on building a CRUD frontend goes only to apps without a generated one.
+# -3,400 to -21,400 system_chars with a scaffold (January 2027): every window that is not small gets short
+# file and route lists, and the rule on building a CRUD frontend goes only to apps without a generated one.
 BASELINES = {
-    "shelf": {"system_chars": 15_530, "tools_chars": 12_613},
+    "shelf": {"system_chars": 15_666, "tools_chars": 12_613},
     # shelf with the generated typed client: its section replaces the client's routes in the manifest.
-    "shelf_client": {"system_chars": 19_881, "tools_chars": 12_613},
-    "shelf_no_requirements": {"system_chars": 14_656, "tools_chars": 12_613},
-    "conference": {"system_chars": 22_606, "tools_chars": 12_613},
+    "shelf_client": {"system_chars": 19_814, "tools_chars": 12_613},
+    "shelf_no_requirements": {"system_chars": 14_775, "tools_chars": 12_613},
+    "conference": {"system_chars": 22_813, "tools_chars": 12_613},
     "state_machine": {"system_chars": 13_374, "tools_chars": 7_827},
 }
 
 # Per-section and per-tool sizes at the same point, only to name what grew.
 BASELINE_SECTIONS = {
     "shelf": {"role_plan": 1589, "rules": 9635, "tail_header": 31, "models": 803,
-              "data_contract": 1618, "inventory": 1614, "endpoint_manifest": 2149, "requirements": 351,
+              "data_contract": 1618, "inventory": 1530, "endpoint_manifest": 2369, "requirements": 351,
               "request": 302, "checklist": 1098, "phase2_appendix": 613},
     "shelf_client": {"role_plan": 1589, "rules": 9635, "tail_header": 31, "models": 803,
-                     "data_contract": 1618, "inventory": 1677, "endpoint_manifest": 3120, "requirements": 351,
+                     "data_contract": 1618, "inventory": 1593, "endpoint_manifest": 3137, "requirements": 351,
                      "request": 302, "checklist": 516, "phase2_appendix": 613},
     "shelf_no_requirements": {"role_plan": 1589, "rules": 9635, "tail_header": 31,
-                              "models": 803, "data_contract": 1618, "inventory": 1614,
-                              "endpoint_manifest": 1626, "request": 302, "checklist": 1098,
+                              "models": 803, "data_contract": 1618, "inventory": 1530,
+                              "endpoint_manifest": 1829, "request": 302, "checklist": 1098,
                               "phase2_appendix": 613},
     "conference": {"role_plan": 1589, "rules": 9635, "tail_header": 31, "models": 5205,
-                   "data_contract": 1725, "inventory": 1938, "endpoint_manifest": 4392, "requirements": 351,
+                   "data_contract": 1725, "inventory": 1854, "endpoint_manifest": 4683, "requirements": 351,
                    "request": 302, "checklist": 1202, "phase2_appendix": 613},
     "state_machine": {"role_plan": 993, "rules": 9821, "tail_header": 32, "models": 464, "requirements": 351,
                       "request": 275, "checklist": 1009, "phase2_appendix": 429},
 }
 BASELINE_TOOLS = {
     "generate_python_classes": 195, "generate_java_classes": 170, "generate_rdf": 156, "generate_supabase": 358,
-    "list_files": 493, "read_file": 734, "write_file": 895, "modify_file": 1518, "replace_file_lines": 1113,
-    "search_in_files": 1282, "delete_file": 462, "read_model": 458, "test_api": 3422, "validate_app": 1016, "task_list": 985,
+    "list_files": 493, "read_file": 734, "write_file": 780, "modify_file": 1403, "replace_file_lines": 998,
+    "search_in_files": 1282, "delete_file": 347, "read_model": 458, "test_api": 3422, "validate_app": 795, "task_list": 985,
 }
-# +681 tools_chars across all fixtures (January 2027): needed_for always declared on the write tools, so a
-# repair reads the whole prefix from the provider's cache, and validate_app(done=...), which saves a call.
-for _baseline in BASELINES.values():
-    _baseline["tools_chars"] += 681
 
 
 @pytest.fixture(scope="module")

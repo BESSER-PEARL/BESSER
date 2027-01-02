@@ -271,9 +271,7 @@ at the end is reported as closed with no check. A later edit by the agent
 (``write_file``, ``modify_file``, ``delete_file`` or ``run_command``) that leaves
 a source no check passed makes such an item unverified again, until the next
 passing check. The harness's own writes (run instructions, deployment files) do
-not. ``validate_app`` takes ``done`` too: it closes the named items on the check it
-just ran, without a ``task_list`` call, and refuses one whose verifier fails and,
-while it reports a blocker, one that has no verifier. When Phase 3 restores an earlier tree, what a check of the discarded tree
+not. When Phase 3 restores an earlier tree, what a check of the discarded tree
 verified is unverified again. ``add`` is for work no listed item covers: when the list already
 held items, its result says so and asks the model to drop an added item that
 repeats one.

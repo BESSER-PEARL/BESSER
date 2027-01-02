@@ -444,10 +444,9 @@ def collect_endpoint_coherence_issues(
         else:
             sample = ", ".join(list(routes)[:4])
             detail = f"no generated backend route matches it (examples: {sample})"
-        fix = ("Call the route through its function in src/api/generated/client.ts; for a route the client does "
-               "not have, copy" if has_client else "Copy") + (
-            " the method and path from the route's decorator in the backend, after the prefixes of its router "
-            "and its include_router call.")
+        fix = ("Call the route through its function in src/api/generated/client.ts; a route the client does "
+               "not have is listed with its exact path and method in the backend endpoint manifest."
+               if has_client else "Copy the exact path and method from the backend endpoint manifest.")
         issues.append(
             f"endpoint coherence: {call.file} line {call.line} calls "
             f"{call.method} {call.path}, but {detail}. {fix}"

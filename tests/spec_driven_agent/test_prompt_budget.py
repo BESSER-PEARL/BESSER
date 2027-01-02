@@ -11,7 +11,7 @@ import re
 import pytest
 
 from besser.BUML.metamodel.gui import GUIModel, Module, Screen, Text
-from besser.spec_driven_agent.agent.prompt_builder import build_inventory, build_system_prompt
+from besser.spec_driven_agent.agent.prompt_builder import WRITE_ROUTES_NOTE, build_inventory, build_system_prompt
 from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
 from besser.spec_driven_agent.agent.tools import get_all_tools_including_generators
 from besser.spec_driven_agent.planning.target import BACKEND, WEB_APP, Target
@@ -31,29 +31,31 @@ HEADROOM = 0.06
 # list_files (path/glob), and search_in_files (path/context_lines/output_mode) to cut multi-turn loops.
 # -192 tools_chars with a domain model (December 2026): test_api's description reworded without
 # dropping a rule (test_long_tool_descriptions.py); run_command, not in these shell-less fixtures, -316.
+# -3,400 to -21,400 system_chars with a scaffold (January 2027): every model gets the short file and route
+# lists, and the rule on building a CRUD frontend goes only to apps without a generated one.
 BASELINES = {
-    "shelf": {"system_chars": 23_002, "tools_chars": 12_613},
+    "shelf": {"system_chars": 15_530, "tools_chars": 12_613},
     # shelf with the generated typed client: its section replaces the client's routes in the manifest.
-    "shelf_client": {"system_chars": 23_310, "tools_chars": 12_613},
-    "shelf_no_requirements": {"system_chars": 19_981, "tools_chars": 12_613},
-    "conference": {"system_chars": 44_028, "tools_chars": 12_613},
+    "shelf_client": {"system_chars": 19_881, "tools_chars": 12_613},
+    "shelf_no_requirements": {"system_chars": 14_656, "tools_chars": 12_613},
+    "conference": {"system_chars": 22_606, "tools_chars": 12_613},
     "state_machine": {"system_chars": 13_374, "tools_chars": 7_827},
 }
 
 # Per-section and per-tool sizes at the same point, only to name what grew.
 BASELINE_SECTIONS = {
     "shelf": {"role_plan": 1589, "rules": 9635, "tail_header": 31, "models": 803,
-              "data_contract": 1618, "inventory": 2071, "endpoint_manifest": 4747, "requirements": 351,
+              "data_contract": 1618, "inventory": 1614, "endpoint_manifest": 2149, "requirements": 351,
               "request": 302, "checklist": 1098, "phase2_appendix": 613},
     "shelf_client": {"role_plan": 1589, "rules": 9635, "tail_header": 31, "models": 803,
-                     "data_contract": 1618, "inventory": 2660, "endpoint_manifest": 5192, "requirements": 351,
+                     "data_contract": 1618, "inventory": 1677, "endpoint_manifest": 3120, "requirements": 351,
                      "request": 302, "checklist": 516, "phase2_appendix": 613},
     "shelf_no_requirements": {"role_plan": 1589, "rules": 9635, "tail_header": 31,
-                              "models": 803, "data_contract": 1618, "inventory": 2071,
-                              "endpoint_manifest": 2077, "request": 302, "checklist": 1098,
+                              "models": 803, "data_contract": 1618, "inventory": 1614,
+                              "endpoint_manifest": 1626, "request": 302, "checklist": 1098,
                               "phase2_appendix": 613},
     "conference": {"role_plan": 1589, "rules": 9635, "tail_header": 31, "models": 5205,
-                   "data_contract": 1725, "inventory": 5758, "endpoint_manifest": 17310, "requirements": 351,
+                   "data_contract": 1725, "inventory": 1938, "endpoint_manifest": 4392, "requirements": 351,
                    "request": 302, "checklist": 1202, "phase2_appendix": 613},
     "state_machine": {"role_plan": 993, "rules": 9821, "tail_header": 32, "models": 464, "requirements": 351,
                       "request": 275, "checklist": 1009, "phase2_appendix": 429},
@@ -124,10 +126,10 @@ def test_tool_order_is_the_canonical_order(prefixes, fixture):
 
 
 def test_both_mutation_coverage_paths_are_measured(prefixes):
-    """The fixtures with requirements carry the coverage block; the known-empty ledger omits it."""
+    """The fixtures with requirements are told how to list a rule's write routes; the known-empty ledger is not."""
     def system(name):
         return prefixes[name][1][0]
-    block = "Relationship mutation coverage"
+    block = WRITE_ROUTES_NOTE
     assert block in system("shelf") and block in system("conference")
     assert block not in system("shelf_no_requirements")
     assert "Request shapes (inherited fields included):" in system("shelf_no_requirements")
@@ -163,7 +165,7 @@ def _rule_15(inventory, gui, target=WEB, **kwargs):
 
 
 @pytest.mark.parametrize("generator", ["generate_web_app", "generate_react"])
-@pytest.mark.parametrize("run", [{}, {"modify_mode": True}, {"recap_sections": True}])
+@pytest.mark.parametrize("run", [{}, {"modify_mode": True}])
 def test_a_generated_frontend_gets_only_what_a_new_page_needs(generated, generator, run):
     gui = _gui(Text("title", content="Shelf"))
     rule = _rule_15(generated(generator, gui), gui, **run)

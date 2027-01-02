@@ -421,16 +421,14 @@ reading a trace and wondering why a run did what it did.
        window at usual prompt sizes reserves the whole request). Before its first request, a customization
        prompt whose whole domain model would leave too little room for history
        carries the model recap and ``read_model`` instead (see :doc:`tools`).
-       Where the served window leaves under 40,000 tokens for history beside
-       the whole customization prompt and the reply reserve (a 60,000-token
-       window; qwen4's 100,000 only past a ~44k-token prompt, a 128k window
-       past ~55k; a lower
-       ``BESSER_LLM_COMPACT_THRESHOLD`` does not count), the prompt also recaps its file inventory to
-       directories and file names (files the checklist or the issues name keep
-       their symbols) and its backend routes to counts per path group, and
-       cuts the relationship write catalog to the request shapes, each only
-       where that is shorter; ``search_in_files`` and ``list_files`` show the
-       rest. Other windows get the prompt byte for byte unchanged.
+       Whatever the window, the prompt lists the generated files as names per
+       directory with the property lists of components (files the checklist or
+       the issues name keep their symbols), and counts per path group the
+       backend routes that the generated API client does not cover. In place of
+       the relationship write catalog it holds the request shapes and how to
+       list the write routes a rule must cover. Each is used only where it is
+       shorter; the prompt names the ``search_in_files`` and ``list_files``
+       calls that show the rest.
        When less than 4,096 tokens would remain
        for the reply, the request is not sent. Customization then stops with
        the ``context_window`` stop reason, naming the window, the size of the
@@ -561,8 +559,7 @@ reading a trace and wondering why a run did what it did.
        Phase 2 call resends is made of: characters per system prompt section
        (``sections``: rules, models, inventory, endpoint manifest,
        requirements, ...) and per tool schema (``tools``), their totals,
-       ``recap_model``, ``recap_sections`` (inventory and routes recapped) and
-       the estimated ``prefix_tokens``. Every Phase 2
+       ``recap_model`` and the estimated ``prefix_tokens``. Every Phase 2
        turn, the closing reply included, and every Phase 3 fix turn
        (``phase: "phase3_fix"``) writes a ``turn_start`` and a ``cost_update``
        with the cumulative token counters (and ``reasoning_chars`` and

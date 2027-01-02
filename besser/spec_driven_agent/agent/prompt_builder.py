@@ -1317,7 +1317,9 @@ def _counted_routes(output_dir: str, found: list[tuple[str, str, str, str, str]]
         static = {path: path.split("{")[0] for _, path in routes}
         common = posixpath.commonpath(static.values())
         for _, path in routes:
-            group = common if common != "/" else "/" + static[path].split("/")[1]
+            # The router's own paths say little without the mount: one line per file, not one per path.
+            unmounted = sites and note == unknown
+            group = common if common != "/" or unmounted else "/" + static[path].split("/")[1]
             counts[group, note] += 1
             files.setdefault((group, note), set()).add(file)
     return "\n".join(f"  {group}: {count} route{'s' if count != 1 else ''} in {', '.join(sorted(files[group, note]))}{note}"

@@ -329,7 +329,8 @@ def test_routers_that_share_a_file_name_say_where_they_are_mounted(tmp_path):
         "".join(f"from app.{name}.router import router as {name}\n" for name in ROOMS) + "app = FastAPI()\n"
         + "".join(f"app.include_router({name}, prefix='/{name}')\n" for name in ROOMS), encoding="utf-8")
     recapped = build_endpoint_manifest(str(tmp_path), recap=True, generated=False)
-    assert recapped.count(f"router.py, {UNKNOWN_MOUNT}app/main.py:8-13\n") == 13 and "mounted at" not in recapped
+    files = ", ".join(sorted(f"app/{name}/router.py" for name in ROOMS))
+    assert f"  /: 78 routes in {files}, {UNKNOWN_MOUNT}app/main.py:8-13\n" in recapped and "mounted at" not in recapped
 
 
 @pytest.mark.parametrize("unread", ["own prefix", "mounted app"])

@@ -2,8 +2,8 @@
 
 What a tool does to the workspace is spread over hand-kept name sets: the
 orchestrator's ``_serial_key`` and ``_WRITE_TOOLS``, ``_WRITE_TOOLS_ON_RECORD``,
-``_READONLY_TOOLS``, ``_EDIT_TOOLS``, the executor's file-tool guard, the scope
-widening in ``agent/tools.py`` and the trace model's write set. A tool added the
+``_READONLY_TOOLS``, ``_EDIT_TOOLS``, the executor's file-tool guard, the
+``needed_for`` argument in ``agent/tools.py`` and the trace model's write set. A tool added the
 documented "three edits" way (schema, requirements, handler) reached none of them:
 its serial key was ``id:``, so it could run in parallel with a ``modify_file`` on
 the same path (last writer wins), and its writes were not on record.
@@ -60,7 +60,8 @@ EXEMPT_WRITERS.update({
 WRITE_SETS = {
     "_WRITE_TOOLS_ON_RECORD": lambda: constants._WRITE_TOOLS_ON_RECORD,
     "LLMOrchestrator._WRITE_TOOLS": lambda: LLMOrchestrator._WRITE_TOOLS,
-    "agent.tools._SCOPED_WRITE_TOOLS": lambda: agent_tools_module._SCOPED_WRITE_TOOLS,
+    "agent.tools needed_for": lambda: {
+        name for name, tool in _offered().items() if "needed_for" in tool["input_schema"].get("properties", {})},
     "trace_model._WRITE_TOOLS": lambda: trace_model._WRITE_TOOLS,
 }
 

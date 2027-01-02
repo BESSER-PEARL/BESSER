@@ -2645,6 +2645,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._report_checklist()
 
         system, prefix_tokens = self._phase2_system_prompt(instructions, scoped_issues, gap_tasks, messages[:1])
+        # A repair starts from the same prompt and tools, which the provider has cached.
+        self._main_loop_prefix = (getattr(self.client, "model", None), system, self.tools)
         _cost_warning_fired = False
         start_turn = self._resume_from_turn if resumed else 0
         # Clear resume state so a subsequent run() on the same instance

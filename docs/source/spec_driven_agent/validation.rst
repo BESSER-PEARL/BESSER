@@ -1594,11 +1594,19 @@ identical ``read_file`` of a shown file in that attempt returns a short
 its verdict cites or asked to read are shown in the same way, and they do not
 limit what the attempt may edit, because a missing behaviour is often repaired
 in a file the judge did not look at. An attempt whose blockers are all unverified evidence gets no
-file text. The parts that are fixed for the
+file text. A repair sends the tools and the system prompt of the Phase 2 loop
+unchanged, so the provider can serve them from its prompt cache. Its message then
+says to act only on the blockers listed, names the files deleted since that prompt,
+and carries the files new or changed since, the blockers, the excerpts and whatever
+that prompt lacks (the inspection handoff, for example). If the cache has expired
+before the repair (slow checks after the loop, for example), the repair stores that
+longer prompt again and costs more than with one of its own: about 16,000
+instead of 1,000 characters of system prompt in a small scripted app (sizes only,
+nothing was paid). Where the cache cannot help (a resumed repair, another model or
+tool list than Phase 2's, a model whose cached input costs no less) or that prompt takes over half of a known context window, the parts that are fixed for the
 run (the original specification, the inspection handoff, the domain model and the
-requirements ledger) form the system prompt, identical in every repair round so
-the provider can serve it from its prompt cache; each round's message carries the
-files, the blockers and the excerpts. The action handlers and the relationship
+requirements ledger) form a shorter system prompt of the repair's own, identical in
+every round, and the message lists all current files. The action handlers and the relationship
 mutation coverage are sent only when a blocker concerns behaviour, not for a round
 whose blockers are all syntax, import, lint, compiler or dependency errors. The
 prompt lists at most 30 blockers in repair order, counts the rest by kind, cuts a

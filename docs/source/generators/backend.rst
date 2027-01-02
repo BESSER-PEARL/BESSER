@@ -813,7 +813,9 @@ Copy it out, migrate it, and copy it back, in the folder of ``docker-compose.yml
   renames, and before the comparison. So it uses the new names of what was renamed. The comparison then adds the rules, such as
   that ``first`` is required: keep a new attribute required, and fill it here.
 - All of it is one transaction. When the code fails, or the records still do not fit, nothing was changed, the application
-  does not start, and the message has the error and its line. The code must not commit.
+  does not start, and the message has the error and its line. The code must not commit. ``executescript`` of ``sqlite3`` commits.
+- When it committed and then fails, the changes stay in the SQLite file. The message names the copy from before, and the
+  application does not start again while that copy is there and not put back (see **Copies** below).
 - It runs once for each content of the file, which the database notes. So leave the file as it is once it has run, also when you
   rename what it names, or remove it. For the next change of the model, replace the content: code that stays would run again
   with the new one. A database that fits the model already starts without it: the log says so at each

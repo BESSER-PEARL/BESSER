@@ -128,7 +128,7 @@ def _has_records(file):
 
 def _fit(engine, opened, file, base):
     """fit_database for a database that can be changed, through ``opened``; ``file`` is that of SQLite."""
-    name, comparison, new_copy = _name_of(engine.url), None, None
+    name, comparison, steps, new_copy = _name_of(engine.url), None, None, None
     if _has_tables(opened):
         try:
             import alembic  # noqa: F401
@@ -151,6 +151,7 @@ def _fit(engine, opened, file, base):
             if not file:  # wait for a process that changes the database before reading what it may need to change
                 connection.execute(sa.select(sa.func.pg_advisory_xact_lock_shared(LOCK_NUMBER)))
             comparison, steps = Comparison(connection, base), Steps(connection, base)
+        steps.refuse_half_done(name, file)
         if not steps.waiting:
             _refuse(comparison, name, engine)
         if not (comparison.changes or comparison.problems or comparison.marks or steps.renames_differ
@@ -172,6 +173,7 @@ def _fit(engine, opened, file, base):
                 return None
             # Again: another process may have made the changes meanwhile.
             comparison, steps = Comparison(connection, base), Steps(connection, base)
+            steps.refuse_half_done(name, file)
             fits = not comparison.changes and not comparison.problems
             # Two names that changed places fit the model, and their values do not.
             differs = not fits or steps.renames
@@ -194,11 +196,13 @@ def _fit(engine, opened, file, base):
             connection.commit()
             if new_copy and not done and not comparison.changes:
                 new_copy.unlink(missing_ok=True)
-    except SystemExit:
+    except SystemExit as exc:
+        _refuse_committed(steps, opened, name, file, copy, "; ".join(comparison.problems) if done else exc)
         if new_copy:
             new_copy.unlink(missing_ok=True)
         raise
     except (SQLAlchemyError, sqlite3.Error, OSError, CannotChange) as exc:
+        _refuse_committed(steps, opened, name, file, copy, exc)
         if new_copy:
             new_copy.unlink(missing_ok=True)
         if comparison and not differs:  # the app works without the marks, in a file that it may only read
@@ -219,6 +223,35 @@ def _fit(engine, opened, file, base):
         logger.warning("The %s was changed for this version of the app, and its records are kept: %s.%s", name,
                        "; ".join([*done, *comparison.changes]), f" As it was before: {copy}" if copy else "")
     return None
+
+
+def _refuse_committed(steps, opened, name, file, copy, reason):
+    """End the app with the copy of the SQLite file kept, when OWN_FILE has committed changes and the start then failed."""
+    if not (file and steps and steps.ran_code):
+        return
+    try:
+        now, is_new = _copy(file)
+        if is_new:
+            now.unlink()
+        if now == copy:
+            return
+        with opened.connect() as connection:
+            _lock(connection)
+            steps.connection = connection
+            steps.note(has_code=False, copy=copy.name)
+            connection.commit()
+    except (SQLAlchemyError, sqlite3.Error, OSError) as exc:
+        logger.warning("The %s could not note that %s failed: %s", name, OWN_FILE.name, _reason(exc))
+    raise _half_done(f"The {name} was created from an earlier version of the model, and could not be changed: "
+                     f"{_reason(reason)}", file, copy)
+
+
+def _half_done(what, file, copy):
+    return SystemExit(
+        f"{what}\n{OWN_FILE.name} committed changes before that, so they are in the database, and the app did not start. "
+        f"As it was before: {copy}\n"
+        f"To go back, stop the app and give this copy the name {file.name}. Then correct {OWN_FILE.name}, without a commit "
+        "(executescript commits too), and start the app again.")
 
 
 def _reason(exc):
@@ -379,13 +412,22 @@ class Steps:
         known = next((number for number, (old, now) in enumerate(itertools.zip_longest(
             self.noted["renames"], self.now["renames"])) if old != now), len(RENAMES))
         self.renames = self.now["renames"][known:]  # those after the ones that the database has had
+        self.ran_code = False
 
-    def note(self, has_code):
-        """``has_code``: whether the database has had the code. One that did not run yet can be for the next change."""
-        had = self.now if has_code else {**self.now, "code": self.noted["code"]}
+    def refuse_half_done(self, name, file):
+        """End the app when the database has changes of an OWN_FILE that failed, as long as the copy from before is there."""
+        copy = file and "copy" in self.noted and file.with_name(self.noted["copy"])
+        if copy and copy.exists():
+            raise _half_done(f"The {name} has only a part of the changes of {OWN_FILE.name}, which failed at an earlier "
+                             "start.", file, copy)
+
+    def note(self, has_code, copy=None):
+        """``has_code``: whether the database has had the code. One that did not run yet can be for the next change.
+        ``copy``: the name of the copy from before the code, when it failed after a commit."""
+        had = {**self.now, **({} if has_code else {"code": self.noted["code"]}), **({"copy": copy} if copy else {})}
         if had != self.noted:
             self.connection.exec_driver_sql(f"DROP VIEW IF EXISTS {STEPS}")
-            self.connection.exec_driver_sql(f"CREATE VIEW {STEPS} AS SELECT '{json.dumps(had)}' AS done")
+            self.connection.exec_driver_sql(f"CREATE VIEW {STEPS} AS SELECT '{json.dumps(had).replace("'", "''")}' AS done")
 
     def tell_unused(self, name):
         if self.has_new_code:
@@ -399,6 +441,7 @@ class Steps:
             self.connection.exec_driver_sql("PRAGMA legacy_alter_table = OFF")
         done = self._rename()
         if runs_code:
+            self.ran_code = True
             self._run_code()
             done.append(f"ran {OWN_FILE.name}")
         if is_sqlite:

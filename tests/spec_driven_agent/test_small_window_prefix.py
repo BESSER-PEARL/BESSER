@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -41,7 +42,7 @@ def test_a_60k_window_recaps_inventory_and_routes_and_still_names_every_entity(t
     assert prompt_builder.INVENTORY_RECAP_NOTE in system and prompt_builder.ENDPOINT_RECAP_NOTE in system
     for cls in fixture.domain_model.get_classes():
         assert cls.name in sections["inventory"], cls.name
-        assert f"  {cls.name.lower()}: " in sections["endpoint_manifest"], cls.name
+        assert f"  /{cls.name.lower()}: " in sections["endpoint_manifest"], cls.name
     # The model, the request, the checklist and the requirements stay whole.
     for task in prompt_budget.GAP_TASKS:
         assert task in system
@@ -95,17 +96,30 @@ def _patterns(note: str) -> list[str]:
     return re.findall(r"`([^`]*\([^`]*)`", note)
 
 
-def test_one_named_call_lists_every_write_route_of_a_class_and_its_links(web_app):
-    executor, _, whole = web_app
-    written = re.findall(r"^- W\d+ (\w+) (/(\w+)/\S*) .*@(\S+):\d+(?: \[.*)?$", whole, re.M)
-    assert len(written) > 50  # more than one search shows, so the note's narrowing is needed
-    decorators, narrowed = _patterns(prompt_builder.WRITE_ROUTES_NOTE)
-    for classes in ({"talk", "session", "speaker", "review"}, {"invoice", "attendee", "payment"}):
-        matches = _search(executor, file_glob="*.py",
-                          pattern=decorators + narrowed.replace("book|author", "|".join(sorted(classes))))
-        listed = {(match["text"].split("(")[0].rpartition(".")[2].upper(), match["text"].split('"')[1], match["file"])
-                  for match in matches}
-        assert listed == {(method, path, file) for method, path, group, file in written if group in classes}
+def _write_routes(executor, pattern: str, file_glob: str) -> set[tuple[str, str, str]]:
+    return {(match["text"].split("(")[0].rpartition(".")[2].upper(), match["text"].split('"')[1], match["file"])
+            for match in _search(executor, file_glob=file_glob, pattern=pattern)}
+
+
+def test_the_named_calls_list_every_write_route_also_one_under_another_path(web_app):
+    """Over 50 write routes: one call is cut, the named parts are not, and /checkout/ is among them."""
+    executor, _, _ = web_app
+    extra = Path(executor.workspace, "web_app", "backend", "routers", "extra.py")
+    extra.write_text('from fastapi import APIRouter\nrouter = APIRouter()\n'
+                     '@router.post("/checkout/")\ndef checkout(): ...\n', encoding="utf-8")
+    try:
+        whole = build_endpoint_manifest(executor.workspace)
+        written = set(re.findall(r"^- W\d+ (\w+) (/\S*) .*@(\S+):\d+(?: \[.*)?$", whole, re.M))
+        every, *parts = _patterns(prompt_builder.WRITE_ROUTES_NOTE)
+        assert len(written) > 50 and any(path == "/checkout/" for _, path, _ in written)
+        assert json.loads(executor.execute("search_in_files", {"file_glob": "*.py", "pattern": every}))["truncated"]
+        assert len(parts) == 3
+        assert set().union(*(_write_routes(executor, part, "*.py") for part in parts)) == written
+        halves = re.findall(r"`(\[[^`]*\.py)`", prompt_builder.WRITE_ROUTES_NOTE)
+        assert len(halves) == 2
+        assert set().union(*(_write_routes(executor, part, half) for part in parts for half in halves)) == written
+    finally:
+        extra.unlink()
 
 
 def test_one_named_call_finds_every_symbol_and_page_the_long_list_named(web_app):
@@ -187,8 +201,8 @@ def test_the_route_recap_counts_every_route_and_is_never_longer(tmp_path):
     assert sum(map(int, counted.values())) == routes
     # The named call on the named file lists the group's routes.
     pattern, = _patterns(prompt_builder.ENDPOINT_RECAP_NOTE)
-    path, = re.findall(r"^  book: \d+ routes? in (\S+)$", recapped, re.M)
-    assert len(_search(ToolExecutor(str(tmp_path)), pattern=pattern, path=path)) == int(counted["book"])
+    path, = re.findall(r"^  /book: \d+ routes? in (\S+)$", recapped, re.M)
+    assert len(_search(ToolExecutor(str(tmp_path)), pattern=pattern, path=path)) == int(counted["/book"])
 
 
 def test_an_operator_compaction_cap_does_not_change_the_prompt(tmp_path, monkeypatch):
@@ -207,7 +221,96 @@ def test_a_hand_written_backend_names_the_call_that_shows_its_routes(tmp_path):
     (tmp_path / "order items.py").write_text('router = APIRouter(prefix="/orders")\n' + "".join(
         f'@router.post(\n    "/step{n}",\n)\ndef step{n}(): ...\n' for n in range(12)), encoding="utf-8")
     recapped = build_endpoint_manifest(str(tmp_path), recap=True, generated=False)
-    assert "  orders: 12 routes in order items.py" in recapped
+    assert "  /orders: 12 routes in order items.py" in recapped
     pattern, = _patterns(prompt_builder.ENDPOINT_RECAP_NOTE)
     shown = json.dumps(_search(ToolExecutor(str(tmp_path)), pattern=pattern, path="order items.py", context_lines=1))
     assert "/orders" in shown and all(f"/step{n}" in shown for n in range(12))
+
+
+ROOMS = ("rooms", "bookings", "guests", "invoices", "staff", "keys")
+MOUNTS = {
+    # app/main.py, app/api/v1.py, the router's own prefix
+    "in the app's file": ("from app.api.routes import {name}\n",
+                          "app.include_router({name}.router, prefix='/api/v1/{name}')\n", None, ""),
+    "router imported by name": ("from app.api.routes.{name} import router as {name}_router\n",
+                                "app.include_router({name}_router, prefix='/api/v1/{name}')\n", None, ""),
+    "through a parent router": ("from app.api.v1 import router as api_router\n",
+                                "app.include_router(api_router, prefix='/api/v1')\n",
+                                "router.include_router({name}.router)\n", "prefix='/{name}'"),
+}
+
+
+def _mounted_project(root, style: str, names=ROOMS) -> None:
+    """A FastAPI project whose route files do not show where they are mounted."""
+    imports, mount, parent, own = MOUNTS[style]
+    routes = root / "app" / "api" / "routes"
+    routes.mkdir(parents=True)
+
+    def lines(template: str) -> str:
+        return "".join(dict.fromkeys(template.format(name=name) for name in names))
+
+    (root / "app" / "main.py").write_text(
+        "from fastapi import FastAPI\n" + lines(imports) + "app = FastAPI()\n" + lines(mount), encoding="utf-8")
+    if parent:
+        (root / "app" / "api" / "v1.py").write_text(
+            "from fastapi import APIRouter\n" + lines("from app.api.routes import {name}\n")
+            + "router = APIRouter()\n" + lines(parent), encoding="utf-8")
+    for name in names:
+        (routes / f"{name}.py").write_text(
+            f"from fastapi import APIRouter\nrouter = APIRouter({own.format(name=name)})\n" + "".join(
+                f"@router.{method}('{path}')\ndef {method}{n}(): ...\n" for n, (method, path) in enumerate([
+                    ("get", "/"), ("post", "/"), ("get", "/{id}"), ("put", "/{id}"), ("delete", "/{id}"),
+                    *(("post", f"/{{id}}/step{step}") for step in range(1, 9))])), encoding="utf-8")
+
+
+@pytest.mark.parametrize("names", [ROOMS, ROOMS[:1]], ids=["six routers", "one router"])
+@pytest.mark.parametrize("style", MOUNTS)
+def test_a_mount_in_another_file_is_in_the_prompt(tmp_path, style, names):
+    _mounted_project(tmp_path, style, names)
+    recapped = build_endpoint_manifest(str(tmp_path), recap=True, generated=False)
+    if len(names) == 1 and "parent" not in style and "by name" not in style:
+        # Resolved by the plain list too, which is shorter here.
+        assert " /api/v1/rooms/{id}/step8" in recapped and prompt_builder.ENDPOINT_RECAP_NOTE not in recapped
+        return
+    for name in names:
+        mount = "/api/v1" if "parent" in style else f"/api/v1/{name}"
+        assert (f"  /api/v1/{name}: 13 routes in app/api/routes/{name}.py, mounted at {mount}\n") in recapped
+    # Mount, the router's prefix and the path the named search shows: the served path.
+    pattern, = _patterns(prompt_builder.ENDPOINT_RECAP_NOTE)
+    shown = [match["text"] for match in _search(ToolExecutor(str(tmp_path)), pattern=pattern,
+                                                path="app/api/routes/rooms.py")]
+    assert sum("@router" in text for text in shown) == 13
+    assert any("prefix='/rooms'" in text for text in shown) == ("parent" in style)
+
+
+def test_a_mount_that_cannot_be_read_is_said(tmp_path):
+    _mounted_project(tmp_path, "in the app's file")
+    main = tmp_path / "app" / "main.py"
+    main.write_text(main.read_text().replace("prefix='/api/v1/rooms'", "prefix=settings.ROOMS"), encoding="utf-8")
+    recapped = build_endpoint_manifest(str(tmp_path), recap=True, generated=False)
+    assert "app/api/routes/rooms.py, mount not found: read its include_router call" in recapped
+    assert "  /api/v1/keys: 13 routes in app/api/routes/keys.py, mounted at /api/v1/keys\n" in recapped
+    # Said for a single router too, where the exact list would be shorter but without the mount.
+    _mounted_project(tmp_path / "one", "through a parent router", ROOMS[:1])
+    (tmp_path / "one" / "app" / "main.py").unlink()
+    recapped = build_endpoint_manifest(str(tmp_path / "one"), recap=True, generated=False)
+    assert "  /rooms: 13 routes in app/api/routes/rooms.py, mount not found: read its include_router call" in recapped
+
+
+def test_nothing_sends_the_agent_to_exact_routes_the_prompt_does_not_hold(tmp_path):
+    from besser.spec_driven_agent.validation.endpoint_coherence import collect_endpoint_coherence_issues
+
+    _mounted_project(tmp_path, "in the app's file")
+    page = tmp_path / "frontend" / "src" / "Rooms.tsx"
+    page.parent.mkdir(parents=True)
+    page.write_text('export const load = () => fetch("/room/");\n', encoding="utf-8")
+    issue, = collect_endpoint_coherence_issues(str(tmp_path))
+    assert "manifest" not in issue and "from the route's decorator in the backend" in issue
+    for generated in (True, False):
+        section = build_endpoint_manifest(str(tmp_path), recap=True, generated=generated)
+        prompt = prompt_builder.build_system_prompt(
+            domain_model=None, gui_model=None, agent_model=None, instructions="Add a page",
+            max_turns=5, inventory="The existing project has 8 files:",
+            endpoint_manifest=section)
+        assert "Backend REST API" in prompt and "/api/v1/rooms: 13 routes" in prompt
+        assert "EXACT routes" not in prompt and "verbatim, a request" not in prompt

@@ -75,7 +75,8 @@ def _served_input_tokens(kwargs: dict) -> int:
     return (len(tools) + text(plain(kwargs.get("system") or "")) + text(messages)) // 4 + 4 * len(messages)
 
 
-# A pasted specification: since the customization prompt recaps its inventory and routes, a 60-class model alone leaves devstral's history its room.
+# A pasted specification: since the customization prompt recaps its inventory and routes,
+# a 60-class model alone leaves devstral's history its room.
 _AUDIT_NOTE = "Every record keeps an audit note of who changed it, when, and why it changed. "
 
 

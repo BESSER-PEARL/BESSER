@@ -9,15 +9,19 @@ import ast
 import json
 import logging
 import os
+import posixpath
 import re
 import tempfile
 from collections import Counter
+from pathlib import Path
 from typing import Any
 
 from besser.generators.registry import agent_tools
 from besser.spec_driven_agent.validation.contract_checks import build_data_contract
 from besser.spec_driven_agent.execution.process import COMMAND_OUTPUT_DIR
-from besser.spec_driven_agent.planning.mutation_inventory import build_mutation_manifest
+from besser.spec_driven_agent.planning.mutation_inventory import (
+    build_mutation_manifest, include_prefixes, router_bindings, source_files,
+)
 from besser.spec_driven_agent.model_serializer import (
     serialize_agent_model,
     serialize_bpmn_model,
@@ -105,14 +109,17 @@ MODEL_RECAP_NOTE = (
 ENDPOINT_RECAP_NOTE = (
     "  Routes are counted per path group. Before you call or test a group's routes, list them: "
     "search_in_files with pattern `@.*\\.(get|post|put|patch|delete)\\(|prefix=` and the group's file as path "
-    "(context_lines 1 where a route's path is on the next line)."
+    "(context_lines 1 where a route's path is on the next line). A route's path is its mount, if its group has "
+    "one, then the router's prefix and the path the search shows; keep a trailing slash."
 )
 # In place of the relationship write catalog (``build_mutation_manifest``) in a recapped endpoint section.
 WRITE_ROUTES_NOTE = (
     "A rule must hold on every route that writes its records or their links: those of its class, its subclasses "
-    "and each class linked to it, bulk and delete included. One call lists them: search_in_files with "
-    "file_glob `*.py` and pattern `@.*\\.(post|put|patch|delete|api_route)\\(`, followed by `./(book|author)/` with "
-    "those classes' paths when over 50 match. Test valid, boundary and refused cases on them with test_api: after a "
+    "and each class linked to it, bulk and delete included. List them all: search_in_files with "
+    "file_glob `*.py` and pattern `@.*\\.(post|put|patch|delete|api_route)\\(`. One call shows 50: when it says "
+    "truncated, call it per method (`@.*\\.(post|api_route)\\(`, `@.*\\.(put|patch)\\(`, `@.*\\.(delete)\\(`), and one "
+    "still truncated per half of the files (file_glob `[a-l]*.py`, `[!a-l]*.py`). Not by class path: a route like "
+    "/checkout/ can write a class too. Test valid, boundary and refused cases on them with test_api: after a "
     "refusal nothing is saved, links included; after moving a link the totals on both sides are right."
 )
 # Heads the file list of a recapped inventory (``recap_inventory``).
@@ -434,7 +441,7 @@ def build_system_prompt(
     endpoint_section = ""
     if endpoint_manifest:
         endpoint_section = (
-            "\n## Backend REST API — the EXACT routes the generated backend serves\n\n"
+            "\n## Backend REST API: the routes the backend serves\n\n"
             f"{endpoint_manifest}\n"
         )
 
@@ -1258,10 +1265,45 @@ def _norm_path(*parts: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"/{2,}", "/", path)).strip()[:200]
 
 
+def _counted_routes(output_dir: str, found: list[tuple[str, str, str, str, str, str, str]]) -> tuple[str, bool]:
+    """Routes counted per served path, with the files that hold them and the mount those files do not show,
+    and whether each is served at its listed path.
+
+    ``found``: (file, router name, method, listed path, include prefix, router prefix, decorator path) each.
+    The mount is the whole ``include_router`` chain (``include_prefixes``), else the include prefix.
+    """
+    root = Path(output_dir).resolve()
+    parsed, _ = source_files(root)
+    bindings = {path: router_bindings(tree) for path, tree in parsed.items()}
+    served = include_prefixes(parsed, bindings, [])
+    as_listed = True
+    by_source: dict[tuple[str, str], set[tuple[str, str]]] = {}  # (file, mount note) -> its (method, served path)s
+    for file, name, method, full, include_prefix, router_prefix, raw in found:
+        own_prefix = bindings.get(root / file, {}).get(name, ("", router_prefix))[1] or ""
+        for resolved in served.get((root / file, name), [include_prefix]):
+            mount = include_prefix if resolved is None else resolved
+            note = (f", mounted at {_norm_path(mount)}" if mount
+                    else ", mount not found: read its include_router call" if resolved is None else "")
+            path = _norm_path(mount, own_prefix, raw)
+            as_listed = as_listed and path == full and (bool(mount) or resolved is not None)
+            by_source.setdefault((file, note), set()).add((method, path))
+    counts: Counter[tuple[str, str]] = Counter()
+    files: dict[tuple[str, str], set[str]] = {}
+    for (file, note), routes in by_source.items():
+        static = {path: path.split("{")[0] for _, path in routes}
+        common = posixpath.commonpath(static.values())
+        for _, path in routes:
+            group = common if common != "/" else "/" + static[path].split("/")[1]
+            counts[group, note] += 1
+            files.setdefault((group, note), set()).add(file)
+    return "\n".join(f"  {group}: {count} route{'s' if count != 1 else ''} in {', '.join(sorted(files[group, note]))}{note}"
+                     for (group, note), count in sorted(counts.items())), as_listed
+
+
 def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
                             response_model=None, mutation_coverage: bool = True,
                             use_client: bool = False, recap: bool = False, generated: bool = True) -> str:
-    """List the EXACT HTTP routes the generated backend serves.
+    """List the HTTP routes the generated backend serves.
 
     The LLM-authored frontend otherwise reconstructs each URL from the router
     file + where it is mounted and drifts — pluralizes (``/books``), adds an
@@ -1279,8 +1321,8 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
     ``use_client``: with a generated typed client in the workspace, the section
     leads with its functions (``api_client_section``) and lists only the
     routes they do not cover; the checks that parse the routes leave it off.
-    ``recap``: for the customization prompt, routes counted per path group
-    (``ENDPOINT_RECAP_NOTE``) and the mutation inventory cut to its request
+    ``recap``: for the customization prompt, routes counted per served path
+    (``_counted_routes``, ``ENDPOINT_RECAP_NOTE``) and the mutation inventory cut to its request
     shapes and ``WRITE_ROUTES_NOTE``, each only where that is shorter. ``generated``: False for a
     backend no BESSER generator wrote, whose framework is not named.
     """
@@ -1324,7 +1366,7 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
 
     # (method, path) -> collected, deduped
     methods_by_path: dict[str, set[str]] = {}
-    files_by_path: dict[str, set[str]] = {}
+    found: list[tuple[str, str, str, str, str, str, str]] = []  # _counted_routes' rows
     for module, content, rel_path in router_files:
         rp = _APIROUTER_PREFIX_RE.search(content)
         router_prefix = rp.group(1) if rp else ""
@@ -1334,7 +1376,7 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
             raw = m.group("path")
             full = _norm_path(include_prefix, router_prefix, raw)
             methods_by_path.setdefault(full, set()).add(method)
-            files_by_path.setdefault(full, set()).add(rel_path)
+            found.append((rel_path, m.group("var"), method, full, include_prefix, router_prefix, raw))
 
     if not methods_by_path:
         return ""
@@ -1359,12 +1401,12 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
             )
     else:
         header = (
-            "The backend already serves the routes below, read from its source: call them "
-            "verbatim, a request to any other path will 404."
+            "The backend already serves the routes below, read from its source: call each by "
+            "its exact path, a request to any other path will 404."
             if not generated else
             "The FastAPI backend is ALREADY generated and serves only the routes below "
-            f"(base URL {base_url}); a request to any other path will 404. Call them "
-            "from the frontend verbatim: do NOT add an `/api` prefix, do NOT "
+            f"(base URL {base_url}); a request to any other path will 404. Call each "
+            "from the frontend by its exact path: do NOT add an `/api` prefix, do NOT "
             "pluralize entity names, and keep the trailing slash."
         )
 
@@ -1394,14 +1436,10 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
     if truncated:
         body += f"\n\n  ... and {truncated} more routes (same conventions)."
     if recap:
-        counts: Counter[str] = Counter()
-        files: dict[str, set[str]] = {}
-        for path, methods in methods_by_path.items():
-            counts[_group_key(path)] += len(methods)
-            files.setdefault(_group_key(path), set()).update(files_by_path[path])
-        counted = "\n".join([f"  {group}: {count} route{'s' if count != 1 else ''} in {', '.join(sorted(files[group]))}"
-                             for group, count in sorted(counts.items())] + ["", ENDPOINT_RECAP_NOTE])
-        body = min(body, counted, key=len)
+        listed = [row for row in found if row[2] in methods_by_path.get(row[3], ())]
+        counted, as_listed = _counted_routes(output_dir, listed)
+        counted = f"{counted}\n\n{ENDPOINT_RECAP_NOTE}"
+        body = min(body, counted, key=len) if as_listed else counted
     shapes = _response_shape_note(response_model) if response_model is not None else ""
     mutations = build_mutation_manifest(output_dir, coverage=mutation_coverage)
     if recap and mutation_coverage and mutations:

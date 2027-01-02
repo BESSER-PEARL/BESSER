@@ -24,7 +24,8 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner im
 
 SEEN = [
     "endpoint coherence: src/pages/Settings.tsx line 12 calls GET /api/shop/, but no generated backend "
-    "route matches it (examples: /order/). Copy the exact path and method from the backend endpoint manifest.",
+    "route matches it (examples: /order/). Copy the method and path from the route's decorator in the "
+    "backend, after the prefixes of its router and its include_router call.",
     "screen warning: [frontend] route /orders (src/pages/Orders.tsx): uncaught exception TypeError: x is undefined",
     "screen warning: [frontend] route /: a 5xx from the backend: GET /api/order/ -> 500",
     "form field type: src/pages/OrderForm.tsx field quantity is a text input for an integer",

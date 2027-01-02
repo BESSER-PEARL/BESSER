@@ -201,6 +201,8 @@ class App:
     def connection(self):
         engine = sa.create_engine(self.url or f"sqlite:///{self.file}", poolclass=sa.NullPool)
         with engine.begin() as connection:
+            if not self.is_sqlite:  # a lock that the app left behind fails the test, which would wait for ever
+                connection.exec_driver_sql("SET LOCAL lock_timeout = '30s'")
             yield connection
 
     def sql(self, statement):
@@ -1528,6 +1530,39 @@ def test_when_the_own_code_fails_the_records_are_as_before(app, code, says):
     assert "its content changed" not in stopped.value.code  # its first content
     app.old_records(SPLIT)
     assert app.updated(PERSONS)[0][1]["last"] == "Turing"
+
+
+@pytest.mark.skipif(not POSTGRESQL_URL, reason="BESSER_TEST_POSTGRESQL_URL is not set")
+@pytest.mark.parametrize("app", ["postgresql"], indirect=True)
+def test_own_code_that_changes_an_enumeration_that_also_gets_a_value(app):
+    """The value is added on a second connection, which waited for ever for the transaction of its own process."""
+    def book(*literals):
+        genre = enumeration("Genre", *literals)
+        return app.generate(genre, cls("Book", text("title"), Property("genre", genre)))
+
+    book("NOVEL", "ESSAY").first(["POST", "/book/", {"title": "Dune", "genre": "NOVEL"}])
+    before = app.dump()
+    book("STORY", "ESSAY", "POEM")
+    app.old_records("""
+        def update(connection):
+            connection.exec_driver_sql("ALTER TYPE genre RENAME VALUE 'NOVEL' TO 'STORY'")
+    """)
+    source = app.folder / "database_update.py"
+    code = source.read_text(encoding="utf-8")
+    source.write_text(code.replace("WAIT_SECONDS = 60\n", "WAIT_SECONDS = 1\n"), encoding="utf-8")
+    with app.process() as process:
+        try:
+            _, log = process.communicate("[]", timeout=60)
+        finally:
+            process.kill()
+    assert process.returncode == 1 and "lock timeout" in log, log
+    assert "start the app once without the new value in the model, then add it" in log
+    assert app.dump() == before
+    # One after the other, both are made.
+    book("STORY", "ESSAY")
+    assert app.updated(BOOKS)[0][0]["genre"] == "STORY"
+    book("STORY", "ESSAY", "POEM")
+    app.updated(["POST", "/book/", {"title": "Emma", "genre": "POEM"}])
 
 
 def test_own_code_that_leaves_a_link_to_nothing_is_refused(sqlite_app):

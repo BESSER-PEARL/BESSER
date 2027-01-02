@@ -162,6 +162,7 @@ def _fit(engine, opened, file, base):
     copy, done, fits, differs = None, [], False, comparison and (comparison.changes or comparison.problems)
     try:
         with opened.connect() as connection:
+            connection.detach()  # closed at the end: after a commit in OWN_FILE, the pool would keep the transaction open
             _lock(connection)
             if not _has_tables(connection):
                 base.metadata.create_all(connection)
@@ -1260,11 +1261,19 @@ class Comparison:
         """PostgreSQL uses a new literal only once it is committed. It harms nothing if the rest then fails."""
         if self.new_literals:
             with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+                connection.detach()  # the app's own connections do not get the limit
+                # When OWN_FILE changed the type, this waits for its own process: without a limit, for ever.
+                connection.exec_driver_sql(f"SET lock_timeout = '{WAIT_SECONDS}s'")
                 for type_, literal in self.new_literals:
                     quoted = connection.dialect.identifier_preparer.quote(type_.name)
                     value = literal.replace("'", "''")
-                    connection.exec_driver_sql(f"ALTER TYPE {quoted} ADD VALUE IF NOT EXISTS '{value}'".replace(
-                        "%", "%%"))
+                    try:
+                        connection.exec_driver_sql(f"ALTER TYPE {quoted} ADD VALUE IF NOT EXISTS '{value}'".replace(
+                            "%", "%%"))
+                    except SQLAlchemyError as exc:
+                        raise CannotChange(
+                            f"{type_.name} did not get the value {literal}: {_reason(exc)}. If {OWN_FILE.name} changes "
+                            "this type, start the app once without the new value in the model, then add it") from exc
 
     def _drop_emptied_tables(self):
         """A table that the model does not have any more loses its link to a column that is gone; it named no record.

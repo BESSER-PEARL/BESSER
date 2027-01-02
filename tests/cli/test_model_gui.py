@@ -928,6 +928,27 @@ def test_apply_names_a_rule_of_no_class_and_goes_on(starter, change, besser, wri
     assert fixed.returncode == 0 and "not run" not in fixed.stdout
 
 
+def test_apply_names_a_rule_whose_parameters_do_not_fit_and_goes_on(starter, besser, write):
+    """Before: only the log of the app said that they never run."""
+    toml = (starter.parent / "besser.toml").read_text(encoding="utf-8")
+    write("besser.toml", re.sub("^(# )?test = .*$", "test = 'python -c \"print(1)\"'", toml, flags=re.M))
+    write("web_app/backend/extensions.py",
+          "def check_Book(book, database, before):\n    pass\n\n\ndef before_delete_Book(book):\n    pass\n")
+    said = ("not run, because of the parameters: check_Book (web_app/backend/extensions.py:1) works as "
+            "def check_Book(record, db, before), before_delete_Book (web_app/backend/extensions.py:5) works as "
+            "def before_delete_Book(record, db); 'before' needs a second parameter with db or session in its name "
+            "(a helper can stay)")
+    named = besser("apply", output=None)
+    assert named.returncode == 0 and len(named.stdout.splitlines()) == 1, named.stdout
+    assert said in named.stdout and named.stdout.endswith("; tests: 1\n")
+    answer = json.loads(besser("--json", "apply").stdout)
+    assert answer["ok"] and said in answer["notes"]
+    write("web_app/backend/extensions.py",
+          "def check_Book(book, db, before):\n    pass\n\n\ndef before_delete_Book(book, db):\n    pass\n")
+    fixed = besser("apply", output=None)
+    assert fixed.returncode == 0 and "not run" not in fixed.stdout
+
+
 def test_a_member_with_a_common_name_lists_the_lines_that_name_its_class_and_counts_the_others(starter, change, besser,
                                                                                                write):
     """Before: removing Agent.id printed 20 of the 100 lines of the folder with the word ``id``, none about Agent."""

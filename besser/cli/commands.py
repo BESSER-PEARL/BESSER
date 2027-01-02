@@ -3187,11 +3187,8 @@ def apply(config_path: str = CONFIG_FILENAME) -> Result:
     except ConfigError as exc:  # build read the same file: only a change in between gets here
         return _tests_not_run(result, built, str(exc), EXIT_USAGE, exc)
     command, config_name = test.command, Path(config_path).name
-    lost = _rules_without_class(config_path)
-    if lost:
-        # In the one line of every outcome: the app starts and its tests pass without the rule.
-        said = (f"not run, as the model has no such class: {', '.join(lost)}; name each after the class it is for, or "
-                "delete it (a helper can stay)")
+    # In the one line of every outcome: the app starts and its tests pass without the rule.
+    for said in _rules_not_run(config_path):
         result.notes.append(said)
         built = dataclasses.replace(built, text=f"{built.text}\n{said}", brief=f"{built.brief}; {said}")
     noted = len(result.notes)
@@ -3282,13 +3279,26 @@ def _packages_missing(config_path: str, output: list[str]) -> list[str]:
     return said
 
 
-def _rules_without_class(config_path: str) -> list[str]:
-    """The functions of each output that are written as rules of a class the model does not have, and where they are."""
-    from besser.generators.backend.api_generator import rules_without_class
+def _rules_not_run(config_path: str) -> list[str]:
+    """What to say of the functions of each output that are written as rules and do not run, and where they are: those of
+    a class the model does not have, and those with other parameters than the app gives."""
+    from besser.generators.backend.api_generator import rules_with_other_parameters, rules_without_class
 
-    return [f"{name} ({(folder / file).as_posix()}:{line})" for output in load_config(config_path)
-            for folder in (Path(output.output_dir), Path(output.output_dir, "backend"))
+    folders = [folder for output in load_config(config_path)
+               for folder in (Path(output.output_dir), Path(output.output_dir, "backend"))]
+    lost = [f"{name} ({(folder / file).as_posix()}:{line})" for folder in folders
             for file, line, name in rules_without_class(str(folder))]
+    other = [f"{name} ({(folder / file).as_posix()}:{line}) works as def {name}{works}" for folder in folders
+             for file, line, name, works in rules_with_other_parameters(str(folder))]
+    said = []
+    if lost:
+        said.append(f"not run, as the model has no such class: {', '.join(lost)}; name each after the class it is for, or "
+                    "delete it (a helper can stay)")
+    if other:
+        said.append(f"not run, because of the parameters: {', '.join(other)}" + (
+            "; 'before' needs a second parameter with db or session in its name" if any("before)" in one for one in other) else "")
+            + " (a helper can stay)")
+    return said
 
 
 def _tests_not_run(result: Result, built: Result, error: str, exit_code: int, cause: BaseException) -> Result:

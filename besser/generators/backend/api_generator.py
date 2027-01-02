@@ -315,6 +315,8 @@ def _has_record_functions(read: Callable[[str], Optional[str]], class_names: Lis
     for file, _, name in _rules_without_class(read, class_names):
         if name not in nearly:
             logger.warning("%s: %s is not run, as the model has no class %s", file, name, _RULE_NAME.fullmatch(name)[2])
+    for file, _, name, works in _rules_with_other_parameters(read, class_names):
+        logger.warning("%s: %s is not run by its name: write it as def %s%s", file, name, name, works)
     return found or bool(nearly)
 
 
@@ -327,6 +329,21 @@ def _rules_without_class(read: Callable[[str], Optional[str]], class_names: Coll
     return [(bound.file, bound.line, name) for name, bound in _module_names(read).items()
             if (rule := _RULE_NAME.fullmatch(name)) and rule[2] not in class_names and not bound.is_given_away
             and _is_rule(rule[1], rule[2], bound.value)]
+
+
+def _rules_with_other_parameters(read: Callable[[str], Optional[str]],
+                                 class_names: Collection[str]) -> List[Tuple[str, int, str, str]]:
+    """The file, line and name of each function named after a class of the model that the app cannot call, and the
+    parameters that work. What a decorator returns is not known. ``main_api.py.j2`` says the same when the app starts."""
+    found = []
+    for name, bound in _module_names(read).items():
+        rule, function = _RULE_NAME.fullmatch(name), bound.value
+        if (rule and rule[2] in class_names and not bound.is_given_away and function is not None
+                and not getattr(function, "decorator_list", ()) and not _takes_record_and_session(function, rule[1])):
+            given = sum(isinstance(node, ast.arg) for node in ast.iter_child_nodes(function.args))
+            works = "(record, db, before)" if rule[1] == "check" and given == 3 else "(record, db)"
+            found.append((bound.file, bound.line, name, works))
+    return found
 
 
 def _is_rule(kind: str, class_name: str, function: Optional[ast.AST]) -> bool:
@@ -359,6 +376,12 @@ def rules_without_class(folder: str) -> List[Tuple[str, int, str]]:
     """See ``_rules_without_class``, for the app in ``folder``; empty when it holds no backend."""
     models = text_on_disk(folder, "sql_alchemy.py")
     return _rules_without_class(partial(text_on_disk, folder), _class_names(models)) if models else []
+
+
+def rules_with_other_parameters(folder: str) -> List[Tuple[str, int, str, str]]:
+    """See ``_rules_with_other_parameters``, for the app in ``folder``; empty when it holds no backend."""
+    models = text_on_disk(folder, "sql_alchemy.py")
+    return _rules_with_other_parameters(partial(text_on_disk, folder), _class_names(models)) if models else []
 
 
 def functions_not_run(folder: str) -> bool:

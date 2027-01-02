@@ -280,7 +280,8 @@ for _name, _function in vars(extensions).items() if extensions else ():
         if "before" in _given:
             database_module.give_before(_name)
     elif _near == _name:
-        logger.warning("extensions.py: %s is not run by its name: write it as def %s(record, db)", _name, _name)
+        _before = ", before" if _name.startswith("check_") and len(inspect.signature(_function).parameters) == 3 else ""
+        logger.warning("extensions.py: %s is not run by its name: write it as def %s(record, db%s)", _name, _name, _before)
     elif _fits:
         logger.warning("extensions.py: %s is not run by its name. Is it meant to be %s?", _name, _near)
 {% endif %}

@@ -1532,6 +1532,57 @@ def test_when_the_own_code_fails_the_records_are_as_before(app, code, says):
     assert app.updated(PERSONS)[0][1]["last"] == "Turing"
 
 
+SCRIPT = """
+    def update(connection):
+        connection.connection.executescript(
+            "ALTER TABLE person ADD COLUMN first VARCHAR; ALTER TABLE person ADD COLUMN last VARCHAR;"
+            "UPDATE person SET first = name, last = name, name = '';{more}")
+"""
+
+
+@pytest.mark.parametrize("code, says", [
+    (SCRIPT.format(more="UPDATE person SET nope = 1;"), "old_records.py failed in line 3: OperationalError: no such column: nope"),
+    (SCRIPT.format(more="") + "        raise ValueError('late')", "old_records.py failed in line 6: ValueError: late"),
+    (SCRIPT.format(more="") + "        raise SystemExit('stop here')", "stop here"),
+    (SCRIPT.format(more="UPDATE person SET last = NULL;"), "Person.last is required now, and 2 records have no value for it"),
+    (SPLIT + "        connection.execute(sa.text('COMMIT'))\n        raise ValueError('late')", "ValueError: late"),
+])
+def test_when_the_own_code_commits_and_fails_the_copy_stays(sqlite_app, code, says):
+    """Before: the copy was deleted, and the message said that nothing was changed."""
+    split(sqlite_app).old_records(code)
+    before = sqlite_app.dump()
+    with pytest.raises(SystemExit) as stopped:
+        sqlite_app.start()
+    copy = sqlite_app.folder / "data" / "Shop.backup-1.db"
+    assert says in stopped.value.code and f"As it was before: {copy}" in stopped.value.code
+    assert "Nothing was changed" not in stopped.value.code and "still works" not in stopped.value.code
+    half, saved = sqlite_app.dump(), copy.read_bytes()
+    assert half != before
+
+    # The next start takes neither the changed records nor another copy, also with code that would run now.
+    for again in (code, "def update(connection): pass"):
+        sqlite_app.old_records(again)
+        with pytest.raises(SystemExit) as stopped:
+            sqlite_app.start()
+        assert f"As it was before: {copy}" in stopped.value.code and "Nothing was changed" not in stopped.value.code
+        assert sqlite_app.dump() == half and sqlite_app.copies() == [copy.name] and copy.read_bytes() == saved
+
+    copy.replace(sqlite_app.file)
+    assert sqlite_app.dump() == before
+    sqlite_app.old_records(SPLIT)
+    assert sqlite_app.updated(PERSONS)[0][1]["last"] == "Turing"
+
+
+def test_when_the_own_code_commits_nothing_and_fails_all_is_as_before(sqlite_app):
+    split(sqlite_app).old_records("def update(connection): connection.connection.executescript('nonsense;')")
+    before = sqlite_app.dump()
+    for _ in range(2):
+        with pytest.raises(SystemExit) as stopped:
+            sqlite_app.start()
+        assert "Nothing was changed" in stopped.value.code and "still works with this database" in stopped.value.code
+        assert sqlite_app.dump() == before and sqlite_app.copies() == []
+
+
 @pytest.mark.skipif(not POSTGRESQL_URL, reason="BESSER_TEST_POSTGRESQL_URL is not set")
 @pytest.mark.parametrize("app", ["postgresql"], indirect=True)
 def test_own_code_that_changes_an_enumeration_that_also_gets_a_value(app):

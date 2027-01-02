@@ -667,8 +667,9 @@ create, change and delete one record or many, and by your own routes. ``Invoice`
   are found when the app starts. The app itself cannot warn about this, ``besser run`` does. The
   editor's download never sees your ``extensions.py``: generate in the folder of the app.
 - A name that nearly fits (``check_invoices``), or a function that does not take the record and the session, is not run.
-  Both the generation and the start of the app log a warning that says so. A listener that you give to SQLAlchemy
-  (``listens_for``, ``listen``) is left to SQLAlchemy, whatever its name.
+  Both the generation and the start of the app log a warning that says so. ``besser apply`` also names a function of a
+  class whose parameters do not fit, with its file and line and the parameters that work. ``async def`` does not fit
+  either. A listener that you give to SQLAlchemy (``listens_for``, ``listen``) is left to SQLAlchemy, whatever its name.
 - A function for a class that the model does not have, as after a rename, is not run either. The generation logs a
   warning, and ``besser apply`` names it with its file and line, also when it is decorated, assigned
   (``check_Invoice = positive``) or imported, with ``from my_rules import *`` too. Both only read the source: a name
@@ -813,7 +814,9 @@ Copy it out, migrate it, and copy it back, in the folder of ``docker-compose.yml
   renames, and before the comparison. So it uses the new names of what was renamed. The comparison then adds the rules, such as
   that ``first`` is required: keep a new attribute required, and fill it here.
 - All of it is one transaction. When the code fails, or the records still do not fit, nothing was changed, the application
-  does not start, and the message has the error and its line. The code must not commit.
+  does not start, and the message has the error and its line. The code must not commit. ``executescript`` of ``sqlite3`` commits.
+- When it committed and then fails, the changes stay in the SQLite file. The message names the copy from before, and the
+  application does not start again while that copy is there and not put back (see **Copies** below).
 - It runs once for each content of the file, which the database notes. So leave the file as it is once it has run, also when you
   rename what it names, or remove it. For the next change of the model, replace the content: code that stays would run again
   with the new one. A database that fits the model already starts without it: the log says so at each

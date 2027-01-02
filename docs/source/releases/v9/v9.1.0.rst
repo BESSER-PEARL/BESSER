@@ -62,8 +62,8 @@ step cannot wait, and if you edited an app that you want to generate again, do :
    your own code filled such an attribute, copy the database first and compare. See
    :ref:`computed values <backend-computed-attributes>`.
 #. Look in ``extensions.py`` for functions named ``check_X``, ``before_delete_X`` or ``after_change_X``, where ``X`` is a
-   class of the model. With the parameters (record, session) they now run by themselves on every write. Rename those that
-   are not meant to. See :ref:`backend-record-functions`.
+   class of the model. With the parameters (record, session) they now run by themselves on every write, and ``check_X``
+   also with a third parameter. Rename those that are not meant to. See :ref:`backend-record-functions`.
 #. Screens designed in the page editor look different once generated. See :ref:`v910-gui`.
 #. A Django project in a container needs two passwords set before it starts, and one ``--build``. See
    :ref:`v910-django`.
@@ -253,7 +253,7 @@ rename an attribute, the rules, methods and tables that use it follow.
      - ``besser apply``, or ``besser generate`` and ``besser regenerate`` for one generator
    * - Start the app, or talk to a generated agent
      - ``besser run``, ``besser run --chat``
-   * - Keep the records after a rename or another change only you can decide
+   * - Keep the records after a rename by hand or another change only you can decide
      - ``besser migrate``
    * - Convert a model to and from the editor's format or PlantUML, or import draw.io, CSV, RDF and Python code
      - ``besser convert``
@@ -273,7 +273,8 @@ share of each group. Each is written only when you ask for it. See :ref:`backend
 
 **It is made for coding agents too.** ``besser init`` writes a short guide to ``AGENTS.md``, so an agent does not have to read
 the documentation or the generated code; ``besser guide TOPIC`` prints the rest when a task needs it. ``besser info`` shows the model without its file, ``besser model`` changes it with
-one command, and ``besser apply`` answers in one line when all is well. A wrong command, a missing argument or a rule that
+one command, and ``besser apply`` answers in one line when all is well. When tests fail, it prints the line that failed and
+why, for the first three. A wrong command, a missing argument or a rule that
 writes an enumeration or ``null`` in another way is answered with the right form. ``--json`` gives every answer in one documented
 format, for CI jobs too. ``besser mcp`` offers the commands that change, check and generate as tools to an agent that speaks
 MCP. It reads ``.json`` models; for a ``.py`` model, as ``besser init`` writes it, start it with ``--exec-py``.
@@ -287,6 +288,7 @@ Good to know:
 * After ``npm install``, ``besser apply`` installs the npm packages that a model change adds, such as Recharts for the first
   chart.
 * ``besser run`` starts a web app with Docker. Without Docker, use ``python3 start.py`` in the folder of the app.
+  ``besser run --check`` works without Docker too: it tries the backend and the frontend, each on its own, and says so.
 * ``besser migrate`` changes an SQLite database and asks before it drops a value. For another database, ``--dry-run`` prints
   the SQL to run yourself. The database of a web app in Docker is
   :ref:`copied out first and back afterwards <migrate-docker>`.
@@ -339,13 +341,21 @@ The records stay when the model changes
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Change the model, generate the backend or the web app over its old version and start it: an SQLite or PostgreSQL database
-gets the new classes, attributes and links, after a copy of the SQLite file. Nothing is deleted. Before, requests on a
-changed class answered 500.
+gets the new classes, attributes and links. Nothing is deleted. Before, requests on a changed class answered 500. An SQLite
+file is copied beside itself first (``data/<name>.backup-1.db``). A PostgreSQL database is not: back it up yourself.
 
 When the records do not fit the model, for example because a new required attribute has no default value, the application
 does not start, changes nothing and says what to do. The same goes for a model with another name, whose SQLite file would
-be a new one. ``besser migrate`` makes the changes that need your answer, such as a rename. See
+be a new one. ``besser migrate`` makes the changes that need your answer, such as a rename by hand. See
 :ref:`backend-database-after-a-model-change`.
+
+* **A rename by command keeps the values.** After ``besser model rename`` of a class, an attribute or an association end, the
+  application renames it in the database at its next start. The command notes the rename in the model file. Saving the
+  model in the web editor loses the note: start the application first.
+* **Your own code can convert old records**, for example to split one field into two. Write a function
+  ``update(connection)`` in ``old_records.py``, beside ``database_update.py``. It runs once, when the model has changed, and
+  when it fails nothing is changed, unless it committed: ``executescript`` does. After that, leave the file as it
+  is or remove it: with other content it can run again. See :ref:`your own code for old records <old-records>`.
 
 .. _v910-accounts:
 
@@ -452,6 +462,9 @@ Generated web apps
   :ref:`react-components`. **If you merge editor downloads with git, the merge deletes them**, also one that your own code
   imports: follow :ref:`the new steps <regenerating-editor-downloads>`, which find it before you commit.
 * **A save is confirmed.** The table says ``Customer "Ada" saved.``, turns to the page of the record and marks its row.
+* **Your own content can stand at the top of a generated page**, with ``pageTops`` in ``src/extensions.tsx``; ``pageSections``
+  still puts it at the end. ``besser info`` shows the name of the page to use. A page that you edited directly under its menu
+  does not show ``pageTops`` by itself: the generation names the line to add.
 * **The app says when its API does not answer,** tries again by itself, and keeps what you typed in an open form.
 * **Tables and forms fit a phone.** A table shows each record as a card, forms have one column, and buttons and fields
   are large enough to touch.
@@ -534,8 +547,10 @@ computes and stores it on every change, also of linked records. See
 follows it when the app starts after you generate it again; before, the rule was checked or left as a TODO.
 
 **Rules in Python need no listener.** ``check_Invoice``, ``before_delete_Invoice`` and ``after_change_Invoice`` in
-``extensions.py`` run by their name. See :ref:`backend-record-functions`. ``besser model rename`` names them, and
-``besser apply`` names each one that is for a class the model does not have, with its file and line, in its result line.
+``extensions.py`` run by their name. ``check_Invoice(invoice, db, before)`` also gets the record as it was before the request,
+or ``None`` for a new one, so a rule can say that a paid invoice stays paid. See :ref:`backend-record-functions`.
+``besser model rename`` names them, and ``besser apply`` names each one that is for a class the model does not have, or whose
+parameters do not fit, with its file and line, in its result line.
 
 **The API contract lists the sign-in routes** of an app with accounts, in ``api_contract.json`` and ``API.md``.
 
@@ -561,6 +576,9 @@ the errors of its items, and 422 when an item names a list of links or its class
      ``sort`` or an enumeration to a list was ignored before, and is obeyed now.
    * Code that checks for 400 after it sent an unknown id, or an empty list for a required link, now gets 404 or 422. The
      standalone REST API answers 404 to an unknown record too.
+   * The answers to get one, create and change also have the ids of a link to many under the name you send them with:
+     ``authors`` beside ``author_ids``, which stays. Code that compares whole answers sees a new key, and a
+     client that refuses unknown keys has to allow it.
    * In a chart, write a filter on an enumeration as in the model: ``ACTIVE``, not ``active``.
    * The backend needs FastAPI 0.110 or newer.
    * ``BackendGenerator`` refuses an ``http_methods`` value that is no method of an API; it was ignored with a warning.

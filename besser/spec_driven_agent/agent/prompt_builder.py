@@ -14,6 +14,7 @@ import tempfile
 from collections import Counter
 from typing import Any
 
+from besser.generators.registry import agent_tools
 from besser.spec_driven_agent.validation.contract_checks import build_data_contract
 from besser.spec_driven_agent.execution.process import COMMAND_OUTPUT_DIR
 from besser.spec_driven_agent.planning.mutation_inventory import build_mutation_manifest
@@ -47,6 +48,26 @@ logger = logging.getLogger(__name__)
 
 # Without a decided target a run needs a frontend when the scaffold has one.
 _FRONTEND_FILE_RE = re.compile(r"\.(?:jsx?|tsx?|html|vue|svelte)\b|package\.json")
+
+# The pages of a generated frontend in ``build_inventory``'s text, whose file list may be cut or recapped.
+_GENERATED_PAGES_RE = re.compile(
+    rf"^Generator `(?:{'|'.join(tool.name for tool in agent_tools() if 'gui_model' in tool.inputs)})` produced "
+    r".*(?:/(?:pages|templates)/|^Frontend pages: )", re.M | re.S)
+
+# Rule 15 once a generator wrote the frontend: what a page or form added to it needs.
+_GENERATED_FRONTEND_RULE = """\
+15. **The frontend is generated: extend it, never rebuild it.** A page or form you
+    add looks like the generated ones, has a working route and a menu link, and:
+    - One control per writable field of the create request, typed by the field,
+      never raw text or JSON for all: number (sent as a number), checkbox,
+      `date`, `datetime-local`, `email`, a `<select>` of an enum's literals or of
+      the records a reference can point to, sending the chosen id.
+    - Submit saves through the backend, then refreshes the list or goes back.
+      Create makes a new record; only an existing record's id is updated.
+    - Loading, empty and error states are shown.
+    - A field that becomes server-owned loses its controls and client
+      validation in every form, not its read-only display.
+"""
 
 
 def _target_rule(target: Target) -> str:
@@ -717,6 +738,11 @@ def build_system_prompt(
       that collects input but submits nowhere is worse than no form.
 {shared_handler_bullet}{dead_link}
 {url_join_bullet}{react_bullet}""" if needs_frontend else ""
+    # Blank screens, or another frontend than the generated one, still have to be built whole.
+    blank = gui_json and not any(screen["components"] for module in gui_json["modules"] for screen in module["screens"])
+    if (crud_rule and not changed and not blank and frontend in ("React", "Django")
+            and _GENERATED_PAGES_RE.search(inventory)):
+        crud_rule = _GENERATED_FRONTEND_RULE
     if builds_other or (target is not None and target.kind == BACKEND and not generated_stack):
         crud_rule = _target_rule(target)
     if has_scaffold:

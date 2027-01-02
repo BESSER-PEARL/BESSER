@@ -737,7 +737,7 @@ def test_evidence_that_adds_an_observed_failure_ends_the_loop(tmp_path):
     assert len(client.requests) == 2
 
 
-# ---------------------------------------------------------------- needed_for only where it means something
+# ---------------------------------------------------------------- needed_for is part of every request's tools
 
 WRITE_TOOLS = {"write_file", "modify_file", "replace_file_lines", "delete_file"}
 
@@ -746,19 +746,18 @@ def _offers_needed_for(tools) -> set[str]:
     return {tool["name"] for tool in tools if "needed_for" in tool["input_schema"].get("properties", {})}
 
 
-def test_needed_for_is_offered_only_while_an_attempts_edits_are_limited(tmp_path):
+def test_every_attempt_sends_the_tools_of_the_main_loop_unchanged(tmp_path):
     client = _Client()
     orch = _build(tmp_path, client)
-    assert _offers_needed_for(orch.tools) == set(), "every Phase 2 turn re-sends the schemas"
+    assert _offers_needed_for(orch.tools) == WRITE_TOOLS
 
     orch._invoke_phase3_fix_loop([IN_ORDER], is_first_attempt=True)
     orch._invoke_phase3_fix_loop([ROUTE_500], is_first_attempt=True)  # names no file: scope open
 
-    assert _offers_needed_for(client.requests[0]["tools"]) == WRITE_TOOLS
-    assert _offers_needed_for(client.requests[1]["tools"]) == set()
+    assert client.requests[0]["tools"] == client.requests[1]["tools"] == orch.tools
 
 
-def test_needed_for_where_it_is_not_offered_is_ignored(tmp_path):
+def test_needed_for_outside_a_limited_attempt_is_ignored(tmp_path):
     orch = _build(tmp_path, _Client())
 
     result = orch.executor.execute_typed("modify_file", {

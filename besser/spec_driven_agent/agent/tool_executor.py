@@ -2333,7 +2333,7 @@ class ToolExecutor:
                 "Nothing was done; resend the call with every required field."
             )})
         declared = schema.get("properties") or {}
-        ignored = [name for name in arguments if name not in declared and name != "needed_for"
+        ignored = [name for name in arguments if name not in declared
                    and not (tool_name == "task_list" and "action" in arguments
                             and name in _TASK_LIST_ACTION_ARGUMENTS)]
         required_override = None
@@ -4881,6 +4881,9 @@ class ToolExecutor:
             result = {**result, "citations": cited}
         if isinstance(result, dict) and result.get("verified") is True:
             self._record_passing_check()
+        if args.get("done") and isinstance(result, dict):
+            # After the check, so an item without its own closes verified by it.
+            result = {**result, "done": self._close_checked(args["done"], result)}
         if isinstance(result, dict) and result.get("blocker_count") == 0 and self._tasks:
             # The ids task_list(done) needs: without them the next turn was a task_list 'list' alone.
             # Not only on verified: a check this server never runs withholds that on every call.
@@ -4888,6 +4891,24 @@ class ToolExecutor:
             result = {**result, "open_items": [
                 {"id": t["id"], "label": _task_label(t["text"])} for t in self.open_tasks()]}
         return result
+
+    def _close_checked(self, ids: list, result: dict) -> dict:
+        """``validate_app(done=...)``: task_list's ``done``, on the check that just ran. An item
+        without its own check needs this one to report no blocker."""
+        refused = []
+        if not (result.get("blocker_count") == 0 or result.get("verified") is True):
+            wanted, _bad = self._requested_task_ids({"ids": ids})
+            refused = [task["id"] for task in self._tasks
+                       if task["id"] in wanted and task.get("verify") is None and not task["done"]]
+        rest = [value for value in ids if _task_id(value) not in refused]
+        closed = self._do_done({"ids": rest}) if rest else {"status": "refused", "done_ids": []}
+        if refused:
+            closed["refused"] = closed.get("refused", []) + [
+                {"id": task_id, "reason": "validate_app still reports a blocker"} for task_id in refused]
+        # No list of open items (a passing result has it) and no request for a check: one just ran.
+        for key in ("open_items", "check_needed", "advice"):
+            closed.pop(key, None)
+        return closed
 
     def _add_component(self, args: dict) -> dict:
         if self.component_adder is None:

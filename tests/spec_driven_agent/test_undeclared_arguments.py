@@ -7,7 +7,7 @@ intent the model stated was lost without a word: ``old_text`` on a range edit
 """
 
 from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
-from besser.spec_driven_agent.agent.tools import with_scope_widening, FILE_TOOLS
+from besser.spec_driven_agent.agent.tools import FILE_TOOLS
 
 
 def _executor(tmp_path):
@@ -47,7 +47,7 @@ def test_declared_arguments_leave_no_note(tmp_path):
 
 def test_the_scope_argument_of_a_limited_fix_attempt_is_not_reported(tmp_path):
     executor = _executor(tmp_path)
-    assert "needed_for" in str(with_scope_widening(FILE_TOOLS))
+    assert "needed_for" in str(FILE_TOOLS)
     executor.execute_typed("read_file", {"path": "app.py"})
 
     result = executor.execute_typed("write_file", {

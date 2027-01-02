@@ -41,25 +41,10 @@ EDIT_RECOVERY_LADDER = ("When a refused edit returns a located_range, call repla
 # A designed page is never written over (see design_system.py); stated after the ladder.
 DESIGNED_PAGE_EXCEPTION = "A designed page is the exception: replace_file_lines on the block instead."
 
-# The write tools' argument for a file outside a fix attempt's files. Offered only
-# while an attempt's edits are limited (``with_scope_widening``), not on every turn.
+# The write tools' argument for a file outside a repair's files. Always declared: a repair sends
+# the customization loop's tools unchanged, so the provider's prompt cache serves them.
 _NEEDED_FOR = {"type": "string", "description": (
-    "Only when this fix attempt refused the file as outside its files: the listed "
-    "blocker the file is needed to fix. Omit it otherwise.")}
-_SCOPED_WRITE_TOOLS = frozenset({"write_file", "modify_file", "replace_file_lines", "delete_file"})
-
-
-def with_scope_widening(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """``tools`` with ``needed_for`` on the write tools, for a fix attempt whose edits are
-    limited to its files."""
-    widened = []
-    for tool in tools:
-        if tool.get("name") in _SCOPED_WRITE_TOOLS:
-            schema = tool["input_schema"]
-            tool = {**tool, "input_schema": {
-                **schema, "properties": {**schema["properties"], "needed_for": _NEEDED_FOR}}}
-        widened.append(tool)
-    return widened
+    "Only for a file a repair refused: the listed blocker that needs it.")}
 
 FILE_TOOLS: list[dict[str, Any]] = [
     {
@@ -126,6 +111,7 @@ FILE_TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "path": {"type": "string", "description": "Relative path within the workspace"},
                 "content": {"type": "string", "description": "Full file content"},
+                "needed_for": _NEEDED_FOR,
             },
             "required": ["path", "content"],
         },
@@ -170,6 +156,7 @@ FILE_TOOLS: list[dict[str, Any]] = [
                         "true only when all matches intentionally need the same change."
                     ),
                 },
+                "needed_for": _NEEDED_FOR,
             },
             "required": ["path"],
         },
@@ -194,6 +181,7 @@ FILE_TOOLS: list[dict[str, Any]] = [
                 "start_line": {"type": "integer", "minimum": 1},
                 "end_line": {"type": "integer", "minimum": 1},
                 "new_text": {"type": "string"},
+                "needed_for": _NEEDED_FOR,
             },
             "required": ["path", "read_id", "start_line", "end_line", "new_text"],
             "additionalProperties": False,
@@ -251,6 +239,7 @@ FILE_TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
+                "needed_for": _NEEDED_FOR,
             },
             "required": ["path"],
         },
@@ -434,12 +423,16 @@ VALIDATION_TOOLS: list[dict[str, Any]] = [
             "code change, not again without one: ending your turn runs it too. Fix the "
             "returned blockers, then rerun. "
             "A passing result covers these checks only, not all business requirements. "
-            "citations: the whole line a 'requirement unverified' blocker asks you to cite."
+            "citations: the whole line a 'requirement unverified' blocker asks you to cite. "
+            "done: ids of finished checklist items to close on this check, without a task_list call; "
+            "refused while the item's check fails or, if it has none, while a blocker remains."
         ),
-        "input_schema": {"type": "object", "properties": {"citations": {"type": "array", "items": {
-            "type": "object", "required": ["requirement", "path", "line"],
-            "properties": {"requirement": {"type": "integer"}, "path": {"type": "string"},
-                           "line": {"type": "string"}}}}}},
+        "input_schema": {"type": "object", "properties": {
+            "done": {"type": "array", "items": {"type": "integer"}},
+            "citations": {"type": "array", "items": {
+                "type": "object", "required": ["requirement", "path", "line"],
+                "properties": {"requirement": {"type": "integer"}, "path": {"type": "string"},
+                               "line": {"type": "string"}}}}}},
     },
     {
         "name": "task_list",

@@ -49,7 +49,7 @@ from besser.spec_driven_agent.planning.action_inventory import (
 from besser.spec_driven_agent.agent.prompt_builder import DROPPED_RULES_NOTE, build_inventory
 from besser.spec_driven_agent.agent.design_system import find_design_css
 from besser.spec_driven_agent.agent.tools import (
-    DESIGNED_PAGE_EXCEPTION, EDIT_RECOVERY_LADDER, with_scope_widening,
+    DESIGNED_PAGE_EXCEPTION, EDIT_RECOVERY_LADDER,
 )
 from besser.spec_driven_agent.planning.model_rules import DROPPED
 from besser.spec_driven_agent.planning.mutation_inventory import build_mutation_manifest, route_serves
@@ -180,6 +180,13 @@ _AUTHORIZATION_REPAIR_NOTE = (
     "route named require that login and act only on the caller's own records (or, for an account record, only "
     "on the caller's own account); keep the route and what it does for its owner. A password changes only "
     "through a route that checks the current one, and no response returns a password or its hash.")
+
+
+# Opens an attempt's first message when its system prompt is the customization loop's, which
+# asks for the whole request.
+_REPAIR_START = (
+    "The customization work is over: this is a repair. Act only on the blockers and findings listed in this "
+    "message; do no other work of the request, its requirements or the checklist.")
 
 
 def clip_finding(text: str) -> str:
@@ -375,6 +382,8 @@ class Phase3RepairMixin:
     phase3_seconds: float | None = None
     #: What the last kept fix attempt did, for the next attempt's prompt.
     _repair_last_outcome: str | None = None
+    #: The customization loop's ``(model, system prompt, tools)``: what the provider has cached of this run.
+    _main_loop_prefix: tuple[str | None, str, list[dict]] | None = None
 
     def _complete_repair_if_verified(self) -> None:
         # A handoff with checklist items still open or blocked stays one: nothing did that work.
@@ -1576,15 +1585,29 @@ class Phase3RepairMixin:
         # The run-constant sections go in ``system``; this message holds only
         # what depends on the current tree and blockers.
         requirements = self._requirements_for_validation()
-        system = self._phase3_fix_system_prompt(requirements)
+        shared = self._cached_main_loop_system()
+        system = shared or self._phase3_fix_system_prompt(requirements)
         prompt_parts: list[str] = [self._dependencies_note, ""] if self._dependencies_note else []
+        if shared:
+            prompt_parts += [_REPAIR_START, self._repair_role(), ""]
+            for heading, body in self._repair_sections(requirements):
+                # Only what the shared prompt does not say already.
+                if not all(line in shared for line in body.splitlines()):
+                    prompt_parts += [heading, body, ""]
         # The workspace context the reduced prompt (``_reduced_fix_prompt``) points to instead.
         context_at = len(prompt_parts)
-        prompt_parts += [
-            "## Current files and symbols (use these paths; do not invent models/ or schemas/ folders)",
-            build_inventory(self.output_dir, self.domain_model, self._generator_used),
-            "",
-        ]
+        inventory = build_inventory(self.output_dir, self.domain_model, self._generator_used)
+        if shared:
+            listed_before = set(self._inventory.splitlines())
+            prompt_parts += [
+                "## Files and symbols new or changed since the system prompt's file list (the others are as listed there)",
+                "\n".join(line for line in inventory.splitlines() if line not in listed_before), "",
+            ]
+        else:
+            prompt_parts += [
+                "## Current files and symbols (use these paths; do not invent models/ or schemas/ folders)",
+                inventory, "",
+            ]
         # The action handlers and the model-wide mutation manifest describe
         # behaviour (a third of a measured prompt); a round that only has to
         # make the source compile or import does not need them.
@@ -1739,8 +1762,7 @@ class Phase3RepairMixin:
         opening = messages[0]
 
         edits = 0                 # successful write-tool calls this attempt
-        # needed_for is offered only while the attempt's edits are limited.
-        tools = with_scope_widening(self.tools) if scope is not None else self.tools
+        tools = self.tools
         prefix_tokens = estimate_prefix_tokens(system, tools)
         unconfirmed_at_reminder: set | None = None
         truncations = 0           # "emit less" retries after a max_tokens stop
@@ -1949,41 +1971,59 @@ class Phase3RepairMixin:
         its prompt cache instead of re-writing it with each round's blockers.
         The handoff is set by Phase 2 only, so it is constant here too.
         """
-        parts = [
+        parts = [self._repair_role(), f"{SYSTEM_CACHE_SPLIT} (per run)"]
+        for heading, body in self._repair_sections(requirements):
+            parts.extend([heading, body, ""])
+        return "\n".join(parts).rstrip("\n")
+
+    def _cached_main_loop_system(self) -> str | None:
+        """The customization loop's system prompt when the provider can serve it, with the tools
+        before it, from its prompt cache; else None, and the repair sends its own shorter prompt:
+        a resumed run, another model or tool list, a model whose cached input costs no less, or a
+        known window of which the loop's prompt takes more than half.
+        """
+        if self._main_loop_prefix is None:
+            return None
+        model, system, tools = self._main_loop_prefix
+        rates = getattr(getattr(self.client, "usage", None), "pricing", None)
+        if (model != getattr(self.client, "model", None) or tools != self.tools or not isinstance(rates, dict)
+                or rates.get("cache_read", 0.0) >= rates.get("input", 0.0)):
+            return None
+        window = served_window(model)
+        return system if window is None or 2 * estimate_prefix_tokens(system, tools) <= window else None
+
+    def _repair_role(self) -> str:
+        return (
             "You are fixing validation errors in generated code. "
             "Fix each issue concisely. Call validate_app after a coherent repair: it runs "
             "the checks that decide whether this attempt is kept, except the requirements "
             "judgment."
             + (" Use test_api for specification-based workflow assertions and invalid inputs."
-               if self._test_api_offered else ""),
-            f"{SYSTEM_CACHE_SPLIT} (per run)",
-        ]
+               if self._test_api_offered else ""))
+
+    def _repair_sections(self, requirements: list[dict]) -> list[tuple[str, str]]:
+        """``(heading, body)`` of the run-constant sections a repair needs."""
+        sections = []
         if self._instructions:
-            parts.extend([
-                "## Original request (the authority for required behavior)",
-                self._instructions, "",
-            ])
+            sections.append(("## Original request (the authority for required behavior)", self._instructions))
         if self._phase2_inspection_handoff:
-            parts.extend(["## Prior inspection handoff", self._phase2_inspection_handoff, ""])
+            sections.append(("## Prior inspection handoff", self._phase2_inspection_handoff))
         if self.domain_model is not None:
             serialized = serialize_domain_model(self.domain_model)
             full = to_prompt_json(serialized)
             recapped = not self._model_section_fits(full)
-            parts.extend([
+            sections.append(("\n".join([
                 "## Domain model and conversion losses",
                 "conversion_issues are NOT implemented constraints. Recover their "
                 "intended behavior using actual relationship names; the original "
                 "request takes precedence over conflicting model expressions.",
                 *([DROPPED_RULES_NOTE] if DROPPED in serialized else []),
-                *([_MODEL_RECAP_NOTE] if recapped else []),
-                to_prompt_json(model_recap(serialized, set())) if recapped else full, "",
-            ])
+                *([_MODEL_RECAP_NOTE] if recapped else [])]),
+                to_prompt_json(model_recap(serialized, set())) if recapped else full))
         if requirements:
-            parts.extend([
-                "## Requirements to verify (including conversion recovery)",
-                _requirements_ledger.render_requirements(self._marked_retired(requirements)),
-            ])
-        return "\n".join(parts).rstrip("\n")
+            sections.append(("## Requirements to verify (including conversion recovery)",
+                             _requirements_ledger.render_requirements(self._marked_retired(requirements))))
+        return sections
 
     def _model_section_fits(self, section: str) -> bool:
         """Whether the whole serialized model may go in the repair prompt: always on an

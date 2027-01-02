@@ -6,6 +6,7 @@ a single syntax error, and every blocker pasted verbatim.
 """
 from __future__ import annotations
 
+import json
 import os
 from unittest.mock import patch
 
@@ -14,6 +15,8 @@ import pytest
 from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
 from besser.spec_driven_agent.model_serializer import serialize_domain_model, to_prompt_json
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator, ValidationIssue
+from tests.spec_driven_agent.run_transport import plain
+from tests.spec_driven_agent.scripted_rig import ScriptedAgent, run_scripted
 from tests.spec_driven_agent.test_requirement_partial_counterexample import counterexample
 
 SYNTAX = ValidationIssue("blocker", "Syntax error in app/main.py line 1: invalid syntax")
@@ -261,3 +264,81 @@ def test_a_blocker_that_names_its_file_is_not_given_the_files_of_other_verdicts(
     orch._invoke_phase3_fix_loop([SYNTAX], is_first_attempt=True)
 
     assert "MARK_OTHER" not in _first_message(client.calls[0])
+
+
+# ---------------------------------------------------------------- the main loop's prompt and tools, from the cache
+
+def test_a_repair_opens_with_the_main_loops_tools_and_system_prompt_byte_for_byte(tmp_path):
+    """The provider reads tools, then the system prompt, from its cache only while every byte is the same."""
+    router = "backend/routers/stats.py"
+    agent = ScriptedAgent(
+        str(tmp_path), [("write_file", {"path": router, "content": "def pages():\n    return total\n"})],
+        ["Add a stats endpoint"],
+        phase3_calls=[
+            ("modify_file", {"path": "README.md", "old_text": "#", "new_text": "##", "replace_all": True}),
+            ("modify_file", {"path": router, "old_text": "return total", "new_text": "return 0"})])
+    (tmp_path / "README.md").write_text("# Shelf\n", encoding="utf-8")
+    orch = run_scripted(tmp_path, agent, max_turns=12)
+
+    loop = [request.kwargs for request in agent.transport.requests
+            if "task_list" in [tool["name"] for tool in request.kwargs.get("tools") or []]]
+    opening = len(agent.sent["phase2"])
+    main, repair = loop[opening - 1], loop[opening]
+    assert json.dumps(plain(repair["tools"])) == json.dumps(plain(main["tools"]))
+    assert json.dumps(plain(repair["system"])) == json.dumps(plain(main["system"]))
+
+    message = json.dumps(plain(repair["messages"][0]), ensure_ascii=False)
+    assert "Act only on the blockers and findings listed in this message" in message
+    assert "undefined name 'total'" in message
+    assert f"  - {router} (" in message, "a file written since is listed"
+    assert "backend/sql_alchemy.py (" not in message, "an unchanged file is in the system prompt's list"
+    # The limit on files holds as before.
+    assert (tmp_path / "README.md").read_text(encoding="utf-8") == "# Shelf\n"
+    refused = json.dumps(plain(loop[opening + 1]["messages"]))
+    assert "README.md is outside this fix attempt" in refused
+    assert "return 0" in (tmp_path / router).read_text(encoding="utf-8"), orch._phase3_exit_reason
+
+
+class _CachingUsage(_Usage):
+    pricing = {"input": 2.0, "output": 10.0, "cache_write": 2.5, "cache_read": 0.1}
+
+
+def _after_main_loop(tmp_path, system="MAIN PROMPT"):
+    orch, client = _build(tmp_path)
+    client.usage = _CachingUsage()
+    orch._instructions = "Every Café needs a größe.\nGuests can book."
+    orch._requirements = [{"id": 1, "kind": "rule", "text": "A Café without a größe is rejected."}]
+    orch._main_loop_prefix = (client.model, system, list(orch.tools))
+    return orch, client
+
+
+def test_what_the_main_loops_prompt_does_not_hold_goes_in_the_repairs_message(tmp_path):
+    orch, client = _after_main_loop(tmp_path, "MAIN PROMPT\nEvery Café needs a größe.\nGuests can book.")
+    orch._invoke_phase3_fix_loop([SYNTAX], is_first_attempt=True)
+
+    call = client.calls[0]
+    assert call["system"].startswith("MAIN PROMPT")
+    assert "Guests can book." not in _first_message(call)
+    assert "R1. A Café without a größe is rejected." in _first_message(call)
+    assert "## Domain model and conversion losses" in _first_message(call)
+
+
+@pytest.mark.parametrize("change", ["resumed", "model", "tools", "no cheaper cache", "small window"])
+def test_a_repair_the_cache_cannot_serve_keeps_its_own_shorter_prompt(tmp_path, monkeypatch, change):
+    from besser.spec_driven_agent.pipeline import phase3_repair
+
+    orch, client = _after_main_loop(tmp_path)
+    if change == "resumed":
+        orch._main_loop_prefix = None
+    elif change == "model":
+        client.model = "fallback-model"
+    elif change == "tools":
+        orch.tools = orch.tools[1:]
+    elif change == "no cheaper cache":
+        client.usage.pricing = {**_CachingUsage.pricing, "cache_read": 2.0}
+    else:
+        monkeypatch.setattr(phase3_repair, "served_window", lambda model: 4_000)
+    orch._invoke_phase3_fix_loop([SYNTAX], is_first_attempt=True)
+
+    assert client.calls[0]["system"].startswith("You are fixing validation errors")
+    assert "## Current files and symbols" in _first_message(client.calls[0])
